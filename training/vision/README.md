@@ -1,5 +1,7 @@
 # 本地视觉训练工具
 
+这是可选工具手册。下文运行编号、样本量和状态属于 2026 年 9 至 10 月的研究记录。训练工作已暂停，首版日常不依赖自训模型。当前范围见[规划索引](../../docs/planning/README.md)，恢复研究时查阅[数据规则](../../docs/reference/VISION_DATA_COLLECTION_PLAN.md)和[训练验收](../../docs/reference/VISION_MODEL_TRAINING_PLAN.md)。
+
 ## U 战场目标候选队列
 
 `U` 表示战场单位/单位群的原图框，不是卡槽身份。已预先逐帧规划的采集可通过 `scripts/collect_u_candidates.py --batch <batch.json> --output <新目录>` 建立待复核队列。对事前声明整场 TRAIN 候选用途或明确 development_validation 用途的普通 CLI 运行，可用 `scripts/produce_u_run_candidates.py --report <run.json> --launch <launch.json> --binding <binding.json> --prospective <声明.json> --output <新目录>` 导入**所有 battle observation 原图**，保留原帧 ID、原图 SHA、时间原值及整场分组；不解码图像或推测目标框。输出为 pending，`boxes` 和 `identity_labels` 均为 null。

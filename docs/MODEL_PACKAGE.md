@@ -73,7 +73,7 @@ python scripts/evaluate_model_package.py C:\models\AutoCOC\building --kind build
 
 场景行格式为 `{"image":"frame.png","label":"enemy_village"}`；建筑行格式为 `{"image":"frame.png","boxes":[{"class":"town_hall","bbox":[100,120,180,200]}]}`。图片路径相对于 JSONL 文件目录。工具报告场景每类 precision/recall/F1、混淆矩阵、覆盖率、拒识率、未知误接受数；建筑每类 precision/recall、AP50、中心和框角平均定位误差，以及 mAP50。有效真值遇到读图或推理失败时，场景结果记 `inference_error`、建筑计入对应类别 FN 与 AP50 真值分母；无效标签只报告错误，不凭空增加类别。覆盖率以全部尝试为分母，并另报有效标注样本分母。
 
-**建筑报告分为运行点与独立 AP。**运行点使用 `BuildingModel.detect()` 的最终阈值/NMS；独立路径使用原始预测和单独冻结的 `--evaluation-config`，报告 AP50/mAP50–95、定位 P95、分组/子集及截断状态。图内已过滤或缺少原始输出证明时只给诊断结果，不能用于正式准入。以 `--dataset-dir`、`--split test` 绑定数据快照，核对完整哈希、标签、图片与组级拆分；散装 JSONL 仅为未验证评估范围。验证集可用 `--stability-check` 检查更低分数下限、更高数量上限的 AP 变化。门槛见[训练计划](planning/VISION_MODEL_TRAINING_PLAN.md#7-验收层次与建议首轮门槛)；退出码 0 不代表精度或样本量通过。
+**建筑报告分为运行点与独立 AP。**运行点使用 `BuildingModel.detect()` 的最终阈值/NMS；独立路径使用原始预测和单独冻结的 `--evaluation-config`，报告 AP50/mAP50–95、定位 P95、分组/子集及截断状态。图内已过滤或缺少原始输出证明时只给诊断结果，不能用于正式准入。以 `--dataset-dir`、`--split test` 绑定数据快照，核对完整哈希、标签、图片与组级拆分；散装 JSONL 仅为未验证评估范围。验证集可用 `--stability-check` 检查更低分数下限、更高数量上限的 AP 变化。门槛见[训练计划](reference/VISION_MODEL_TRAINING_PLAN.md#7-验收层次与建议首轮门槛)；退出码 0 不代表精度或样本量通过。
 
 ## 发布与实机准入
 

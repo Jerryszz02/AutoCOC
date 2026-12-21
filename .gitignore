@@ -24,6 +24,7 @@ dist/
 # Local visual model packages and independent datasets are not source code.
 /models/
 /datasets/
+/训练素材/
 *.onnx
 *.pt
 *.pth
