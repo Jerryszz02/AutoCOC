@@ -1,5 +1,13 @@
 # Recognition samples and coverage
 
+The CLI's `capabilities` command reads the default catalog without connecting
+to the emulator. Check the version attached to each sample before use.
+
+`unit_templates_18_647_5.json` covers the 18.647.5 (180647006) army page,
+including the `army` and `army_hero` surfaces. It has no battle-bar entries.
+The [October pilot](../../docs/planning/PILOT_BATCH_0_1.md) verified the
+round trip to the army page. Deployment still needs its own evidence.
+
 `unit_templates.json` is a versioned list of *observed portraits*, not a list of
 unlocked or fully supported units. Its crops came from Clash of Clans
 18.600.7 (versionCode 180600008) in MuMu at a 1280 × 720 baseline. Each entry
@@ -24,8 +32,9 @@ troops, Sky Wagon, four heroes and two spells. They were cropped from
 `reports/completion-20261015/vision-collect-001-session/frames/00008-scout-camera-ready.png`;
 the later `00009-vision-collection-exit-fresh.png` supplies the independent,
 HUD-only replay in `tests/fixtures/battle_bar_heldout_18_647_2_20261015.png`.
-These samples verify portrait identity only. Deployed, gray, spent and hero
-ability phases remain unsampled on this client.
+These samples only establish portrait identity. Consult the separate state
+fixtures and the [progress record](../../docs/PROGRESS.md) for deployment,
+spent cards and hero abilities.
 
 The table below describes the original 18.600.7 catalog.
 
