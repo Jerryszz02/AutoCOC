@@ -4,7 +4,9 @@ Windows 和 MuMu 上的《部落冲突》日常助手。你可以在桌面窗口
 
 **当前仍需有人照看。** 历史版本做过自动收集、请求援军、检查军队和实战回村。最近一次有记录的游戏更新后，只重新验证了主村与军队页往返、敌村预览采集等局部流程。完整日常和长时间无人值守尚未验收。
 
-下一步优先让一套固定配兵完成一轮收集、请求、检查、对战和回村核账，遇到可核实的请求再捐兵。详见[实施计划（待确认）](docs/planning/STAGED_IMPLEMENTATION_PLAN.md)和[技术选型与成本](docs/planning/technical-design.md)。
+下一步优先让一套固定配兵完成一轮收集、请求、检查、对战和回村核账，遇到可核实的请求再捐兵。详见[实施计划](docs/planning/STAGED_IMPLEMENTATION_PLAN.md)和[技术选型与成本](docs/planning/technical-design.md)。
+
+计划增加[异常弹窗恢复](docs/planning/exception-recovery.md)。正常流程只用本地脚本。用户单独启用后，脚本处理不了的新弹窗才允许向 DeepSeek 发送脱敏局部图。程序仍要在本机确认按钮和操作结果。此功能尚未开发。
 
 ## 先离线预演
 

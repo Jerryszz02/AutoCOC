@@ -1,8 +1,10 @@
 # AutoCOC 当前进度
 
-2026-12-21 核对。代码基线为 `f3fa049`，已包含 [#8 游戏版本适配与试标](https://github.com/Jerryszz02/AutoCOC/pull/8) 和 [#9 工作规则](https://github.com/Jerryszz02/AutoCOC/pull/9)。本次核对了源码、本地历史报告和离线测试，没有连接模拟器。当前安装的游戏版本和配兵待确认。
+2026-12-21 核对。本次计划的代码基线为 `c31e2f3`，已包含 [#8 游戏版本适配与试标](https://github.com/Jerryszz02/AutoCOC/pull/8) 和 [#9 工作规则](https://github.com/Jerryszz02/AutoCOC/pull/9)。本次核对了源码、本地历史报告和离线测试，没有连接模拟器。当前安装的游戏版本和配兵待确认。
 
-**可以离线预演，完整日常仍待实机验证。** 本次用示例预演了 3 个任务，真实战斗为 0。定向离线回归 808 项通过、19 项跳过，范围见[验证说明](planning/README.md#当前行为和验证)。 优先目标见[单轮日常计划](planning/STAGED_IMPLEMENTATION_PLAN.md)。这轮只整理和规划，首版功能尚未按新方案开发。
+**可以离线预演，完整日常仍待实机验证。** 上轮用示例预演了 3 个任务，真实战斗为 0。定向离线回归 808 项通过、19 项跳过，范围见[验证说明](planning/README.md#当前行为和验证)。优先目标见[单轮日常计划](planning/STAGED_IMPLEMENTATION_PLAN.md)。
+
+**新增需求已纳入计划。** 已有本地断线重试和特定欢迎页处理。[陌生弹窗求助 DeepSeek](planning/exception-recovery.md)还没有实现。本次只检查现有流程及本地读图，没有调用 DeepSeek、发送游戏截图或启动实机。
 
 ## 已有能力和缺口
 
