@@ -40,6 +40,28 @@ def request_reinforcements(session: GameSession) -> TaskResult:
                 metrics["cooldown_seconds"] = cooldown
                 status, reason = "skipped", "request_cooldown"
                 return TaskResult("request", status, reason, started_at, time.monotonic() - started, evidence, metrics)
+            if session.client_version == "19.32.21":
+                disabled = session.config.vision.template_dir / "chat_disabled_19_32_21.png"
+                try:
+                    match = find_template(current.screenshot_path, disabled, threshold=.95,
+                                          roi=CHAT_REQUEST_REGION, roi_base_resolution=(1280, 720))
+                except LocatorError:
+                    pass
+                else:
+                    # Gray alone is ambiguous. Ask the game for the reason, never submit.
+                    session.click_template(current, "chat_disabled_19_32_21", roi=CHAT_REQUEST_REGION)
+                    time.sleep(.25)
+                    notice = session.observe("request-disabled-notice")
+                    evidence.append(notice.screenshot_path)
+                    _require_scene(notice, {"clan_chat"})
+                    messages = _ocr_in(notice, (300, 160, 980, 260))
+                    if not any(row["confidence"] >= .95 and row["text"].rstrip("！!") in {
+                            "部落城堡蛋糕块已免费为您的部落城堡补满增援", "部落城堡已满"} for row in messages):
+                        raise FlowError("Disabled request has no verified full-castle notice")
+                    metrics["full_notice"] = True
+                    metrics["disabled_score"] = match.confidence
+                    return TaskResult("request", "skipped", "clan_castle_full", started_at,
+                                      time.monotonic() - started, evidence, metrics)
             session.click_template(current, "chat_request", roi=CHAT_REQUEST_REGION)
             current = session.wait_for({"request"}, timeout_sec=45, label="request-dialog")
             evidence.append(current.screenshot_path)
@@ -52,6 +74,24 @@ def request_reinforcements(session: GameSession) -> TaskResult:
         if not body:
             raise FlowError("Existing request text unreadable; submission cannot be verified")
         metrics.update({"request_text": body, "gems_before": gems_before})
+        if session.client_version == "19.32.21":
+            rows = current.observations["ocr"]
+            texts = "".join("".join(row["text"].split()) for row in rows)
+            controls = [row for row in rows if row.get("bbox") and
+                        370 <= (row["bbox"][0] + row["bbox"][2]) / 2 <= 915 and
+                        445 <= (row["bbox"][1] + row["bbox"][3]) / 2 <= 560]
+            if (any(word in texts for word in ("宝石", "立即", "购买", "支付", "加速", "¥", "￥"))
+                    or any(re.search(r"\d", row["text"]) for row in controls)):
+                raise FlowError("Request may require payment")
+            if (current.observations.get("request_dialog") or {}).get("ready") is not True:
+                raise FlowError("Unverified request panel")
+            for name, label in (("send", "发送"), ("cancel", "取消")):
+                matches = session.buttons(current, name)
+                if (len(matches) != 1 or normalize_label(matches[0]["text"]) != label
+                        or not .95 <= matches[0].get("confidence", 0) <= 1):
+                    raise FlowError("Unverified request controls")
+        if getattr(session, "single_round", False) is True:
+            session.pending.begin("request")
         session.click(current, "send", region=SEND_REGION)
         metrics["send_actions"] = 1
         metrics["request_cost_gems"] = None
@@ -123,6 +163,9 @@ def donate_troops(session: GameSession) -> TaskResult:
             if buttons:
                 metrics["scan_stop_reason"] = "donation_request_found"
                 button = min(buttons, key=lambda item: (item["point"][1], item["point"][0]))
+                if getattr(session, "single_round", False) is True and not current.observations.get("donation_view"):
+                    status, reason = "not_supported", "donation_interaction_not_supported"
+                    break
                 session.tap(current, button["point"], reason="Open recognized clan donation request")
                 metrics["opened_request"] = True
                 current = session.wait_for({"donation"}, timeout_sec=30, label="donation-dialog")
@@ -187,7 +230,7 @@ def _open_chat(session: GameSession, current: SceneSnapshot, evidence: list[Path
     _require_scene(current, {"village", "clan_chat"})
     if current.scene == "village":
         version = getattr(session, "client_version", "unknown")
-        if version == "18.647.2":
+        if version in {"18.647.2", "19.32.21"}:
             template, region = "hud_chat_18_647_2", (35, 330, 115, 410)
         elif version == "18.600.7":
             template, region = "hud_chat", (0, 250, 130, 390)
@@ -238,7 +281,7 @@ def _ocr_in(snapshot: SceneSnapshot, region: tuple[int, int, int, int]) -> list[
 
 
 def _gems(snapshot: SceneSnapshot, *, client_version: str) -> int | None:
-    if client_version == "18.647.2":
+    if client_version in {"18.647.2", "19.32.21"}:
         # The new top-right resource stack moved gems up one row. A recognized
         # plus icon on that exact row anchors the OCR number to the live HUD.
         icon = Path(__file__).resolve().parents[2] / "assets/templates/hud_gems_plus_18_647_2.png"

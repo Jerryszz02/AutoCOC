@@ -1,6 +1,6 @@
 # AutoCOC 桌面界面
 
-桌面窗口使用 Python/Tk，与命令行共用日常任务、停止信号和报告。当前实测边界见[进度页](PROGRESS.md)，拟议的单轮预设见[实施计划](planning/STAGED_IMPLEMENTATION_PLAN.md)。
+桌面窗口使用 Python/Tk，与命令行共用日常任务、停止信号和报告。当前实测边界见[进度页](PROGRESS.md)，「单轮日常」使用[独立固定预设](single-round.md)，不读取勾选任务。
 
 ## 打开与操作
 

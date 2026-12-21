@@ -35,7 +35,12 @@ def inspect_army(session: GameSession) -> TaskResult:
         from .army_navigation import open_current_army
         army_frame = open_current_army(session, home, evidence)
         evidence.append(army_frame.screenshot_path)
-        metrics.update(_read_army(army_frame))
+        if getattr(session, "single_round", False) is True:
+            from .single_round import verify_army
+            army_frame, army = verify_army(session, army_frame, evidence)
+            metrics.update(army)
+        else:
+            metrics.update(_read_army(army_frame))
         home = return_to_village(session)
         evidence.append(home.screenshot_path)
         status, reason = "succeeded", "army_recipe_inspected_and_returned_home"
@@ -150,6 +155,12 @@ def run_battle(session: GameSession) -> TaskResult:
             if not path.is_absolute():
                 path = session.config.source_path.resolve().parent / path
             definition = load_strategy(path)
+            if getattr(session, "single_round", False) is True:
+                from .strategy_config import StrategyStep
+                if (definition.recipe is not None or definition.planner is not None
+                        or definition.army_mode != "captured" or definition.steps != (
+                            StrategyStep(action="deploy_troop", unit_id="*", count="all"),)):
+                    raise FlowError("Single round requires the original captured single-edge strategy")
             metrics["strategy"] = definition.id
         check_building_coverage(required_buildings)
         needs_terrain = definition is None or any(step.action in {"deploy_troop", "deploy_hero", "deploy_siege"}
@@ -207,10 +218,18 @@ def run_battle(session: GameSession) -> TaskResult:
         menu = session.wait_for({"search"}, timeout_sec=30, label="battle-menu")
         evidence.append(menu.screenshot_path)
         pending_cost = _search_price(menu)
+        if getattr(session, "single_round", False) is True:
+            if verified_before is None:
+                raise FlowError("Cannot confirm pre-search inventory")
+            session.validate_price(menu, 0, verified_before["gold"])
         session.click(menu, "find_match_regular")
         army_frame = session.wait_for({"training"}, timeout_sec=45, label="battle-army-confirmation")
         evidence.append(army_frame.screenshot_path)
-        army = _read_army(army_frame)
+        if getattr(session, "single_round", False) is True:
+            from .single_round import verify_army
+            army_frame, army = verify_army(session, army_frame, evidence)
+        else:
+            army = _read_army(army_frame)
         if getattr(session.config.battle, "line_execution_mode", "verified") == "continuous":
             army_frame, army = _read_continuous_line_army(session, army_frame, evidence)
         mixed_furnace = (definition is None and not vision_mode and
@@ -245,6 +264,10 @@ def run_battle(session: GameSession) -> TaskResult:
 
         total_search_cost = 0
         metrics["search_cost_gold"] = None
+        if getattr(session, "single_round", False) is True:
+            if verified_before is None or verified_before["gold"] < pending_cost:
+                raise FlowError("Cannot confirm pre-search gold")
+            session.reserve_search(pending_cost, 0)
         session.click(army_frame, "attack")
         progress("正在筛选对手")
         scout = _next_candidate(session)
@@ -358,6 +381,9 @@ def run_battle(session: GameSession) -> TaskResult:
                 return TaskResult("battle", "limited", "search_limit_reached_without_target",
                                   started_at, time.monotonic() - started, evidence, metrics)
             pending_cost = _search_price(scout)
+            if getattr(session, "single_round", False) is True:
+                session.validate_price(scout, total_search_cost, verified_before["gold"])
+                session.reserve_search(pending_cost, total_search_cost)
             metrics["search_cost_gold"] = None
             session.click(scout, "next")
             scout = _next_candidate(session, previous=scout)
@@ -482,7 +508,8 @@ def run_battle(session: GameSession) -> TaskResult:
                 and type(offensive) is int and offensive == 0
                 and exc.partial_receipt.get("input_sent") is not True
                 and not verified_partial)
-            if unstarted_continuous_line:
+            if unstarted_continuous_line or (getattr(session, "single_round", False) is True and not attempted_line
+                                             and not verified_partial):
                 # Freezing may consume the preview without placing anything.
                 # The old scout cannot authorize an exit after that delay.
                 metrics["deployment_error"] = str(exc)

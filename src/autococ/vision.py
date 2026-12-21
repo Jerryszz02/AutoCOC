@@ -313,6 +313,7 @@ class ScreenshotRecognizer:
         self.scene_model = scene_model
         self.building_model = building_model
         self.client_version = "unknown"
+        self.recognize_announcements = False
         from .battle_vision import BattleObserver
 
         self.battle_observer = BattleObserver(self)
@@ -515,7 +516,15 @@ class ScreenshotRecognizer:
                 # HUD text can be legible before the cloud transition has cleared.
                 scene, confidence, reasons = SCENE_UNKNOWN, 0.0, ["cloud_transition_obscures_interaction"]
         request_dialog = None
-        if scene == SCENE_CLAN_CHAT:
+        current_chat = (
+            self.client_version == "19.32.21" and scene in {SCENE_UNKNOWN, SCENE_CLAN_CHAT}
+            and not account_claim_visible and account_in_use is None
+            and all(any(item.text.rstrip("：:") == label and item.confidence >= .95
+                        and self._in_observed_roi(item, roi) for item in texts)
+                    for label, roi in (("在线", (280, 10, 345, 48)), ("部落消息", (12, 650, 125, 710)))))
+        if current_chat:
+            scene, confidence, reasons = SCENE_CLAN_CHAT, .9, ["online_and_clan_message_field"]
+        elif scene == SCENE_CLAN_CHAT:
             # The chat text appears before the sliding panel reaches its final
             # position; its fixed navigation regions are not usable yet.
             panel_open = any(normalize_label(item.text) in {"友谊战", "friendlychallenge", "friendlybattle"}
@@ -782,6 +791,13 @@ class ScreenshotRecognizer:
             "ocr": ocr_finished - decoded, "details": time.monotonic() - ocr_finished}
         from .battle_vision import attach_preparation_countdown
         snapshot = SceneSnapshot(scene, confidence, path, observations)
+        if (self.recognize_announcements and self.client_version == "19.32.21"
+                and scene == SCENE_UNKNOWN and not account_claim_visible):
+            # Only local geometry, title and icon checks can establish a popup.
+            from .overlay import candidate
+            if candidate(snapshot) is not None:
+                observations["matched_reasons"] = ["bounded_announcement_with_close_icon"]
+                snapshot = SceneSnapshot(SCENE_POPUP, .95, path, observations)
         self._recover_preparation_timer(snapshot, resolution)
         self._recover_preparation_heading(snapshot, resolution)
         attach_preparation_countdown(snapshot, self.baseline_resolution)
@@ -1015,7 +1031,7 @@ class ScreenshotRecognizer:
         # without treating weak full-frame OCR (or an older x1 box) as proof.
         # Only a high-confidence read from this frame and a gray portrait can
         # confirm zero; conflicting confident reads are rejected below.
-        if self.client_version == "18.647.2":
+        if self.client_version in {"18.647.2", "19.32.21"}:
             narrow_reader = getattr(self.provider, "recognize_line_image", None)
             if callable(narrow_reader):
                 color = cv2.resize(read_frame(path), self.baseline_resolution,
@@ -1676,7 +1692,7 @@ class ScreenshotRecognizer:
         local_count_conflicts: set[OCRText] = set()
         threshold = max(.9, self.ocr_config.confidence_threshold)
         line_reader = getattr(self.provider, "recognize_line_image", None)
-        if self.client_version == "18.647.2" and callable(line_reader):
+        if self.client_version in {"18.647.2", "19.32.21"} and callable(line_reader):
             for anchor in texts:
                 if (anchor.bbox is None or type(anchor.confidence) not in (int, float)
                         or not math.isfinite(anchor.confidence)
@@ -1820,7 +1836,7 @@ class ScreenshotRecognizer:
             if bottom is not None:
                 boxes.append((left, top + 595, right, bottom))
 
-        if self.client_version == "18.647.2":
+        if self.client_version in {"18.647.2", "19.32.21"}:
             # A connected blue toolbar can start a card at the preceding
             # card's *right* border. That edge has the wrong direction, yet
             # its wide coloured contour and count still look plausible.
@@ -2341,6 +2357,11 @@ class ScreenshotRecognizer:
                 if item.bbox is None:
                     continue
                 left, y1, right, y2 = item.bbox
+                # The green plus sits in the same band, outside the gem
+                # number ROI. It is a button, not a broken numeric fragment.
+                if (new_home_hud and name == "gems" and self.client_version == "19.32.21"
+                        and item.text.strip() == "+" and 1030 <= left < right <= 1110):
+                    continue
                 if (new_home_hud and item.confidence >= max(.9, self.ocr_config.confidence_threshold)
                         and width * .78 <= left < right <= line_rois[name][2]
                         and top * height <= (y1 + y2) / 2 <= bottom * height):

@@ -116,6 +116,15 @@ class GUITests(unittest.TestCase):
         self.controller.running = False
         self.app = AutoCOCApp(self.root, self.path, controller=self.controller)
 
+    def test_single_round_is_offline_and_advice_is_opt_in(self):
+        self.app.single_button.invoke()
+        self.controller.start.assert_not_called()
+        self.controller.start_single.assert_called_once_with(
+            self.path.resolve(), dry_run=True, serial=self.app.values["serial"].get(), recovery=False)
+        self.assertEqual(self.app.task_table.get_children(),
+                         ("launch", "collect", "request", "train", "battle", "donate"))
+        self.assertTrue(self.app.single_button.instate(["disabled"]))
+
     def test_opening_window_does_not_start_or_connect(self):
         self.controller.start.assert_not_called()
         self.assertEqual(self.app.mode.get(), "离线预演")

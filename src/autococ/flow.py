@@ -51,11 +51,18 @@ def return_to_village(session: GameSession, *, initial_snapshot: SceneSnapshot |
             snapshot = session.wait_for((exit_scenes | {"village", "settlement"}) - {"popup"},
                                         timeout_sec=20, label="welcome-home")
             continue
+        if getattr(session, "boundary", None) and snapshot.scene in {"unknown", "popup"}:
+            from .overlay import candidate
+            if snapshot.scene == "popup" or candidate(snapshot):
+                snapshot = session.recovery.recover(session, snapshot)
+                continue
         if snapshot.scene in exit_scenes:
             session.back(snapshot, reason=f"Return from {snapshot.scene} before selected task")
             snapshot = session.wait_for((exit_scenes | {"village", "settlement"}) - {snapshot.scene},
                                         timeout_sec=20, label="returning-home")
         elif snapshot.scene == "settlement":
+            if getattr(session, "single_round", False) is True and getattr(session, "boundary", None):
+                raise FlowError("Unexpected previous settlement at a Home checkpoint")
             session.click(snapshot, "return_home")
             snapshot = session.wait_for({"village"} | exit_scenes, timeout_sec=30, label="settlement-home")
         else:

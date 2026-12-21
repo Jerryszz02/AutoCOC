@@ -384,6 +384,11 @@ def _read_count(path, provider, texts, box, native_resolution, baseline_resoluti
             native_gray = cv2.cvtColor(native_image[nt:nb, nl:nr], cv2.COLOR_BGR2GRAY)
             variants.update({"native_gray": native_gray, "native_inverted": 255 - native_gray,
                              "native_threshold": cv2.threshold(native_gray, 170, 255, cv2.THRESH_BINARY)[1]})
+            if client_version == "19.32.21":
+                # The bright healer background overlaps the right of the header.
+                for width in (34, 37, 43, 46):
+                    crop = canonical_image[top:top + 28, left:left + width]
+                    variants[f"header_{width}"] = cv2.resize(crop, None, fx=2, fy=2)
             reads = []
             for variant, sample in variants.items():
                 output = reader(sample)

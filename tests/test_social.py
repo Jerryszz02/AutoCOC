@@ -182,6 +182,36 @@ class SocialTests(unittest.TestCase):
                 with self.assertRaises(LocatorError):
                     find_template(crop, legacy, threshold=.88)
 
+    def test_single_request_needs_exact_free_controls_and_postconditions(self):
+        from unittest.mock import Mock
+        box = [1176, 174, 1220, 200]
+        for case in ("free", "price", "duplicate", "fading", "payment"):
+            with self.subTest(case=case):
+                dialog = frame(0, "request", gems=216, gem_bbox=box)
+                dialog.observations["request_dialog"] = {"ready": case != "fading"}
+                buttons = dialog.observations["buttons"]
+                buttons[0]["confidence"] = .99
+                buttons[1] = dict(name="cancel", text="取消", point=[450, 494], confidence=.99)
+                if case == "duplicate":
+                    buttons.append(buttons[0])
+                if case in {"price", "payment"}:
+                    dialog.observations["ocr"].append(dict(text="15" if case == "price" else "宝 石",
+                                                           confidence=.7, bbox=[700, 480, 750, 516]))
+                session = FakeSession([dialog, frame(1, "clan_chat", cooldown="1分钟", record=True,
+                                                      gems=216, gem_bbox=box)], client_version="19.32.21")
+                session.single_round = True
+                session.pending = Mock()
+                with patch("autococ.social.find_template"):
+                    result = request_reinforcements(session)
+                if case == "free":
+                    session.pending.begin.assert_called_once_with("request")
+                    self.assertEqual(result.status, "succeeded")
+                    self.assertEqual(result.metrics["request_cost_gems"], 0)
+                else:
+                    session.pending.begin.assert_not_called()
+                    self.assertEqual(result.status, "failed")
+                self.assertEqual(len(session.taps), int(case == "free"))
+
     def test_current_request_uses_anchored_new_gem_row(self) -> None:
         box = [1176, 174, 1220, 200]
         session = FakeSession([frame(0, "request", gems=216, gem_bbox=box),

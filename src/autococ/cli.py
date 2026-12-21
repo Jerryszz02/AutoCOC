@@ -35,7 +35,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--strategy", choices=tuple(STRATEGIES), help="Override battle strategy for run")
     parser.add_argument("--strategy-file", type=Path, help="Local TOML deployment strategy for run")
     parser.add_argument("--routine", type=Path, help="Daily tasks in a TOML or JSON file (run only)")
+    parser.add_argument("--daily-once", action="store_true", help="Fixed MuMu daily, up to 3600 gold")
+    parser.add_argument("--single-search", action="store_true", help="Limit --daily-once to one preview")
+    parser.add_argument("--deepseek-recovery", action="store_true",
+                        help="Allow masked exception crops only (2/run, 3/day, 8s)")
     args = parser.parse_args(argv)
+    if args.daily_once and (args.command != "run" or args.routine or args.strategy or args.strategy_file):
+        parser.error("--daily-once is a fixed run without other strategy or routine options")
+    if (args.deepseek_recovery or args.single_search) and not args.daily_once:
+        parser.error("--single-search and --deepseek-recovery require --daily-once")
     if args.image is not None and args.command != "inspect":
         parser.error("--image is only valid with inspect")
     if (args.once or args.dry_run) and args.command != "run":
@@ -101,6 +109,9 @@ def main(argv: list[str] | None = None) -> int:
             config = replace(config, stop=replace(config.stop, max_runs=1))
         if args.dry_run:
             config = replace(config, runtime=replace(config.runtime, dry_run=True))
+        if args.daily_once:
+            from .single_round import preset, SingleRunner
+            config = preset(config, searches=1 if args.single_search else 2)
         if config.routine and args.command == "run":
             from .daily import validate_routine_files
             validate_routine_files(config, config.routine)
@@ -120,13 +131,28 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "run" and config.runtime.dry_run:
+            if args.daily_once:
+                return _print_run(SingleRunner(config, _DryRunADB(), "dry-run", logger=logger).run_profile("single"))
             runner = FlowRunner(config, _DryRunADB(), "dry-run", logger=logger)  # type: ignore[arg-type]
             return _print_run(runner.run_routine(config.routine) if config.routine else runner.run_profile(args.profile))
 
         manager = DeviceManager(config, logger=logger)
-        device = manager.connect()
+        try:
+            device = manager.connect()
+        except (AutoCOCError, OSError, ValueError) as exc:
+            if not args.daily_once:
+                raise
+            from .reporting import TaskResult, write_report
+            stats = RunStats(profile="single", mode="live", provenance={"single_round": {"core_complete": False}})
+            stats.stop_reason = f"Connection failed: {exc}"
+            stats.record_task(TaskResult("initialization", "failed", stats.stop_reason))
+            logger.info("Report: %s", write_report(config.runtime.report_dir, stats))
+            return _print_run(stats)
         if args.command == "run":
             print(f"Connected device: {device.serial}")
+            if args.daily_once:
+                runner = SingleRunner(config, manager.adb, device.serial, logger=logger, recovery=args.deepseek_recovery)
+                return _print_run(runner.run_profile("single"))
             runner = FlowRunner(config, manager.adb, device.serial, logger=logger)
             stats = runner.run_routine(config.routine) if config.routine else runner.run_profile(args.profile)
             return _print_run(stats)
@@ -181,10 +207,22 @@ def _print_run(stats: RunStats) -> int:
     print(f"Cycles: {stats.cycles}; attempts: {stats.attempts}; successes: {stats.successes}; "
           f"failures: {stats.failures}; skipped: {stats.skipped}; simulated: {stats.simulated}")
     print(f"Stop reason: {stats.stop_reason or 'not set'}")
-    if stats.profile == "daily":
-        print(f"Battles completed: {stats.battles_completed}; won: {stats.battles_won}; goals completed: {stats.goals_completed}")
     if "interrupted" in stats.stop_reason.lower():
         return 130
+    if stats.profile == "single" and "single_round" in stats.provenance:
+        from .desktop import TASK_LABELS, STATUS_LABELS
+        for result in stats.task_results:
+            print(f"{TASK_LABELS.get(result.task, result.task)}  {STATUS_LABELS.get(result.status, result.status)}"
+                  + (f"  {result.reason}" if result.status != "simulated" else ""))
+        summary = stats.provenance["single_round"]
+        if summary["core_complete"]:
+            net = summary["core_net"]
+            print(f"主流程完成  {'胜利' if summary['victory'] else '失败'}  {summary['stars']} 星  "
+                  f"金币 {net['gold']:+,}  圣水 {net['elixir']:+,}  黑油 {net['dark_elixir']:+,}  宝石 {net['gems']:+,}")
+        if stats.mode == "live" and not summary["core_complete"]:
+            return 1
+    if stats.profile == "daily":
+        print(f"Battles completed: {stats.battles_completed}; won: {stats.battles_won}; goals completed: {stats.goals_completed}")
     if stats.failures or any(result.status in {"failed", "not_supported"} for result in stats.task_results):
         return 1
     if stats.mode == "dry-run":
