@@ -4,7 +4,7 @@
 | --- | --- |
 | 如何启动、预演和停止 | [项目首页](../README.md) · [桌面操作](DESKTOP.md) |
 | 哪些有实机证据，哪些还没通过 | [当前进度](PROGRESS.md) · [整体验收](ACCEPTANCE.md) |
-| 第一版要做什么 | [单轮日常计划](planning/STAGED_IMPLEMENTATION_PLAN.md) · [技术方案与成本](planning/technical-design.md) |
+| 第一版要做什么 | [单轮日常计划](planning/STAGED_IMPLEMENTATION_PLAN.md) · [技术方案与成本](planning/technical-design.md) · [异常时怎样恢复](planning/exception-recovery.md) |
 | 如何设置任务、上限和打法 | [日常助手](DAILY_ASSISTANT.md) · [策略与局部识别](STRATEGIES.md) · [配置示例](../config.example.toml) · [任务示例](../routine.example.toml) |
 | 去哪里改、怎么测 | [开发指南](developer-guide.md) · [规划索引](planning/README.md) · [工作规则](../AGENTS.md) |
 | 如何核对识别素材 | [单位与界面](../assets/catalogs/README.md) · [建筑样本](../assets/catalogs/BUILDING_SAMPLES.md) · [模板](../assets/templates/README.md) · [离线评估](VISION_EVALUATION.md) |
