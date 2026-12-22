@@ -129,3 +129,20 @@ def test_single_edge_requires_long_supported_upper_sweep(monkeypatch):
     assert len(edges) == 2 and all(e["edge"] == 0 for e in edges)
     image[:] = 0
     assert not terrain.find_line_deployment_edges("empty", first_only=True)
+
+
+def test_blue_floor_requires_supported_ridge(monkeypatch):
+    import cv2
+    import numpy as np
+    from autococ import terrain
+
+    image = np.full((1440, 2560, 3), (180, 135, 5), dtype=np.uint8)
+    monkeypatch.setattr(terrain, "read_frame", lambda path: image)
+    assert terrain.blue_floor_probe("blank", (1280, 720)) is None
+    cv2.line(image, (740, 435), (820, 375), (105, 85, 104), 2)
+    assert terrain.blue_floor_probe("short", (1280, 720)) is None
+    cv2.line(image, (740, 435), (900, 315), (105, 85, 104), 2)
+    result = terrain.blue_floor_probe("line", (1280, 720))
+    x, y = result["point"]
+    assert 465 <= y + .75 * x <= 480
+    assert result["evidence"]["columns"] >= 108

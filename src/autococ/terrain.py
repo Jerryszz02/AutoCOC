@@ -283,6 +283,38 @@ def find_west_deployment_points(
     return candidates or _find_polyline_grass_points(hsv, gray, red, western_frontier, baseline_resolution, max_points)
 
 
+def blue_floor_probe(path, baseline_resolution):
+    """Nominate one point outside a thin red ridge on a blue isometric floor."""
+    import cv2
+    import numpy as np
+
+    image = read_frame(path)
+    if image.shape[:2] != (1440, 2560):
+        return None
+    # The translucent border mixes with blue tiles. Compare local red excess
+    # on both sides at native scale, before downsampling erases the ridge.
+    tile = image[220:660, 420:940].astype(np.float32)
+    red = tile[:, :, 2] - (tile[:, :, 0] + tile[:, :, 1]) * .5
+    peak = red[6:-6] - np.maximum(red[:-12], red[12:])
+    y, x = np.where((peak > 45) & (red[:-12] < -48) & (red[12:] < -48)
+                    & (tile[6:-6, :, 2] >= 60))
+    # Each column votes once per intercept of y = -.75*x + b, +/-2 pixels.
+    votes = np.zeros((1400, 520), np.uint8)
+    votes[np.rint(y + 226 + (x + 420) * .75).astype(int), x] = 1
+    hits = cv2.dilate(votes, np.ones((5, 1), np.uint8))
+    support = cv2.boxFilter(hits, cv2.CV_32F, (121, 1), normalize=False,
+                            borderType=cv2.BORDER_CONSTANT)
+    intercept, col = map(int, np.unravel_index(support.argmax(), support.shape))
+    x = col + 420
+    y = round(intercept - .75 * x)
+    if not (support[intercept, col] >= 108 and 780 <= intercept <= 1020
+            and 480 <= x <= 879 and 280 <= y <= 600):
+        return None
+    point = scale_point((x - 54, y), from_resolution=(2560, 1440), to_resolution=baseline_resolution)
+    return {"point": list(point), "evidence": {"method": "blue_floor_ridge",
+            "columns": int(support[intercept, col]), "intercept": intercept}}
+
+
 def find_clear_ground_probes(
     screenshot_path: str | Path,
     *,
