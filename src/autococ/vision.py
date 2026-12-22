@@ -452,12 +452,20 @@ class ScreenshotRecognizer:
                         frame_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
                     anchors = _current_home_full_ocr_resources(
                         texts, path, resolution, getattr(self.provider, "recognize_line", None))
+                    hud_recheck = None
+                    if (anchors is None and self.client_version == "19.32.21"
+                            and resolution == (2560, 1440)):
+                        hud_recheck = self._recheck_home_hud(path, texts, resolution)
+                        if hud_recheck:
+                            anchors, extra = hud_recheck
                     if anchors is not None:
                         resources, evidence = self._village_resources(
                             path, texts, resolution, new_home_hud=True)
                         if (all(resources.get(name) == anchors[name]["value"] and name in evidence
                                 for name in RESOURCE_NAMES) and
                                 hashlib.sha256(path.read_bytes()).hexdigest() == frame_sha256):
+                            if hud_recheck:
+                                texts = [*texts, *extra]
                             template = Path(str(village_type_evidence["template"]))
                             with template.open("rb") as source:
                                 template_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
@@ -472,6 +480,8 @@ class ScreenshotRecognizer:
                                 "ocr_sha256": ocr_sha256([asdict(item) for item in texts]),
                                 "builder": asdict(builder[0]), "resources": anchors,
                             }
+                            if hud_recheck:
+                                home_hud_proof["hud_roi_recheck"] = [1950, 0, 2560, 550]
                             current_home_resources = (resources, evidence)
                             scene, confidence, reasons = SCENE_VILLAGE, .9, [
                                 "home_battle_icon", "builder_hud", "four_full_resource_rows"]
@@ -2471,6 +2481,29 @@ class ScreenshotRecognizer:
                 "method": "template", "semantic": "navigation_only",
                 "bbox": list(box), "point": [(box[0] + box[2]) // 2, (box[1] + box[3]) // 2],
                 "confidence": match.confidence, "template": str(template)}
+
+    def _recheck_home_hud(self, path, texts, resolution):
+        """Recover a single missing row from four independently located HUD labels."""
+        region = (1950, 0, 2560, 550)
+        rows = [self._baseline_result(row, resolution) for row in self.provider.recognize(path, region)]
+        anchors = _current_home_full_ocr_resources(rows, path, resolution, None)
+        if not anchors:
+            return None
+        extra = []
+        missing = 0
+        for name, roi in RESOURCE_ROIS.items():
+            original = [item for item in texts if item.bbox and self._in_observed_roi(item, roi)
+                        and item.confidence >= .9]
+            if not original:
+                missing += 1
+            elif len(original) != 1 or parse_resource_number(original[0].text) != anchors[name]["value"]:
+                return None
+            if original and original[0].confidence >= .95:
+                anchors[name]["ocr"] = asdict(original[0])
+            item = OCRText(**anchors[name]["ocr"])
+            if item not in texts:
+                extra.append(item)
+        return (anchors, extra) if missing <= 1 else None
 
     def _village_resources(
         self, path: Path, results: list[OCRText], source_resolution: tuple[int, int],

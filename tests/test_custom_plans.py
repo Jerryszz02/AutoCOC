@@ -205,3 +205,18 @@ def test_spent_card_localizes_both_glyphs(tmp_path, last, expected):
     reader = ScreenshotRecognizer(provider=provider)
     reader.client_version = "19.32.21"
     assert reader.recognize_slot_count(frame, (113, 595, 201, 711))["count"] == expected
+
+
+def test_home_roi_recheck_needs_three_matching_rows_and_no_conflict(tmp_path):
+    from unittest.mock import Mock
+    from autococ.vision import ScreenshotRecognizer, OCRText
+    from autococ.home_evidence import RESOURCE_ROIS
+
+    provider = Mock()
+    reader = ScreenshotRecognizer(provider=provider)
+    rows = [OCRText(str(i+111), .99, roi) for i, roi in enumerate(RESOURCE_ROIS.values())]
+    provider.recognize.return_value = [replace(row, bbox=tuple(x*2 for x in row.bbox)) for row in rows]
+    check = lambda full: reader._recheck_home_hud(tmp_path / "hud.png", full, (2560, 1440))
+    assert check(rows[1:])[1] == rows[:1]
+    assert check(rows[2:]) is None
+    assert check([replace(rows[0], text="1234"), *rows[1:]]) is None
