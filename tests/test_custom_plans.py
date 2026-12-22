@@ -90,7 +90,8 @@ def test_goal_before_next_charge(tmp_path, monkeypatch, gold, goal, expected, re
 
 
 @pytest.mark.parametrize("second,expected", [("16063825", 16063825), ("26063825", None)])
-def test_truncated_gold_needs_matching_native_crops(second, expected, tmp_path, monkeypatch):
+@pytest.mark.parametrize("full_text", ["063 825", "669 6£2"])
+def test_truncated_gold_needs_matching_native_crops(second, expected, full_text, tmp_path, monkeypatch):
     import numpy as np
     from autococ.vision import ScreenshotRecognizer, OCRText
     from unittest.mock import Mock
@@ -111,7 +112,7 @@ def test_truncated_gold_needs_matching_native_crops(second, expected, tmp_path, 
     reader = ScreenshotRecognizer(config.ocr, (1280, 720), provider=provider)
     reader.client_version = "19.32.21"
     result, evidence = reader._village_resources(path, [
-        OCRText("063 825", .95, (1121, 22, 1221, 54))], (2560, 1440), new_home_hud=True)
+        OCRText(full_text, .95, (1121, 22, 1221, 54))], (2560, 1440), new_home_hud=True)
     assert result["gold"] == expected
     if expected:
         assert evidence["gold"]["digit_count"] == 8

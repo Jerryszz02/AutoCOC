@@ -2444,9 +2444,12 @@ class ScreenshotRecognizer:
                     candidates.append((item.confidence, value, item))
             # An adjacent malformed fragment cannot make the remaining numeric
             # fragment a complete balance by itself.
-            if new_home_hud and len(row_items) > len(candidates) and row_items:
-                continue
-            if not candidates or (new_home_hud and (name == "gold" or len(candidates) > 1)):
+            malformed = new_home_hud and len(row_items) > len(candidates)
+            if malformed:
+                # Only a complete native glyph count and two agreeing crops
+                # can recover this row. Never accept its remaining fragments.
+                candidates = []
+            elif not candidates or (new_home_hud and (name == "gold" or len(candidates) > 1)):
                 read_line = getattr(self.provider, "recognize_line", None)
                 if read_line is not None:
                     source_roi = scale_box(line_rois[name], from_resolution=(1280, 720), to_resolution=source_resolution)
