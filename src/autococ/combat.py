@@ -686,6 +686,11 @@ def run_battle(session: GameSession) -> TaskResult:
         session.check_deadline()
         _require_scene(settlement_frame, {"settlement"})
         progress("结算回村")
+        check_star_bonus = (getattr(session, "single_round", False) is True
+                            and getattr(session, "client_version", None) == "19.32.21"
+                            and settlement_error is None and settlement is not None
+                            and stable_line_result and (_verified_stars(settlement) or 0) > 0)
+        targets = {"village", "battle_reward"} if check_star_bonus else {"village"}
         if isinstance(settlement_frame.observations.get("battle_reward_claim"), dict):
             # A chest-bearing result has a distinct claim control.  Its free
             # chain must finish on new evidence before the old battle ledger
@@ -697,7 +702,7 @@ def run_battle(session: GameSession) -> TaskResult:
                 session, settlement_frame, evidence)
         else:
             session.click(settlement_frame, "return_home")
-            home_after = session.wait_for({"village", "popup"}, timeout_sec=45, label="battle-return-home")
+            home_after = session.wait_for(targets | {"popup"}, timeout_sec=45, label="battle-return-home")
         if home_after.scene == "popup":
             _require_scene(home_after, {"popup"})
             reward = [item for item in home_after.observations.get("ocr", [])
@@ -710,7 +715,18 @@ def run_battle(session: GameSession) -> TaskResult:
             # This receipt acknowledges rewards already received; never confirm
             # an arbitrary popup, or repeat the click while it animates away.
             session.click(home_after, "confirm")
-            home_after = session.wait_for({"village"}, timeout_sec=20, label="battle-reward-return-home")
+            home_after = session.wait_for(targets, timeout_sec=20, label="battle-reward-return-home")
+        if check_star_bonus:
+            if home_after.scene == "village":
+                # Star Bonus may cover the first HOME frame after the battle.
+                evidence.append(home_after.screenshot_path)
+                time.sleep(1)
+                home_after = session.wait_for(targets, timeout_sec=18,
+                                              label="star-bonus-check")
+            if home_after.scene == "battle_reward":
+                from .star_bonus import finish_star_bonus
+                progress("领取胜利之星奖励")
+                home_after = finish_star_bonus(session, home_after, evidence, metrics.setdefault("star_bonus", {}))
         evidence.append(home_after.screenshot_path)
         home_after = return_to_village(session, initial_snapshot=home_after)
         if home_after.screenshot_path not in evidence:
@@ -771,7 +787,7 @@ def run_battle(session: GameSession) -> TaskResult:
                         allow_capacity=(not provisional_outcome or
                                         _verified_regular_defeat_allows_capacity(
                                             settlement, getattr(session, "client_version", None))),
-                        chest_reward=metrics.get("battle_reward"))
+                        chest_reward=metrics.get("battle_reward") or metrics.get("star_bonus"))
                     metrics.update(ledger)
             if not metrics["inventory_reconciled"]:
                 raise FlowError("Provisional settlement rewards need exact inventory reconciliation" if provisional_outcome
@@ -1012,8 +1028,8 @@ def _reconcile_return_inventory(
     mismatched = [name for name in RESOURCES if after[name] != expected[name]]
     capacities: dict[str, int] = {}
     capacity_proofs: dict[str, object] = {}
-    if mismatched and allow_capacity and not any(chest.values()) and getattr(session, "client_version", None) in {"18.647.2", "19.32.21"} and all(
-        gross[name] > 0 and base[name] <= after[name] < expected[name] for name in mismatched
+    if mismatched and allow_capacity and getattr(session, "client_version", None) in {"18.647.2", "19.32.21"} and all(
+        not chest[name] and gross[name] > 0 and base[name] <= after[name] < expected[name] for name in mismatched
     ):
         for name in mismatched:
             proof, home, frames = read_resource_capacity(session, home, name)

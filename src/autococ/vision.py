@@ -429,6 +429,13 @@ class ScreenshotRecognizer:
                     baseline_resolution=self.baseline_resolution)
                 if battle_reward is not None:
                     scene, confidence, reasons = SCENE_BATTLE_REWARD, .95, ["current_battle_chest_page"]
+        if (self.client_version == "19.32.21" and scene in {SCENE_UNKNOWN, SCENE_POPUP}
+                and not account_claim_visible and account_in_use is None):
+            from .star_bonus import observe_star_bonus
+            battle_reward = observe_star_bonus(path, [asdict(item) for item in texts],
+                                               self.client_version, self.baseline_resolution)
+            if battle_reward:
+                scene, confidence, reasons = SCENE_BATTLE_REWARD, .96, ["star_bonus"]
         village_type_evidence = None
         home_hud_proof = None
         current_home_resources = None

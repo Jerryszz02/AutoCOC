@@ -66,8 +66,9 @@ def _confident_texts(ocr: list[dict]) -> set[str]:
             and math.isfinite(item["confidence"]) and item["confidence"] >= .95}
 
 
-def _image(path: str | Path, version: str, baseline: tuple[int, int], ocr: object):
-    if (version != CLIENT_VERSION or tuple(baseline) != BASELINE
+def _image(path: str | Path, version: str, baseline: tuple[int, int], ocr: object,
+           *, versions=(CLIENT_VERSION,)):
+    if (version not in versions or tuple(baseline) != BASELINE
             or not isinstance(ocr, list) or any(not isinstance(item, dict) for item in ocr)
             or _blocked(ocr)):
         return None
@@ -149,14 +150,8 @@ def _hammers(image: np.ndarray) -> tuple[int, list[float]] | None:
     return (count, bright) if states == [False] * (4 - count) + [True] * count else None
 
 
-def observe_battle_chest(frame_path: str | Path, ocr: list[dict], *,
-                         client_version: str, baseline_resolution: tuple[int, int] = BASELINE) -> dict | None:
-    """Recognize only the five captured closed/result pages; never infer a tap."""
-    image = _image(frame_path, client_version, baseline_resolution, ocr)
-    if image is None:
-        return None
-    frame = Path(frame_path)
-    frame_hash = _sha256(frame)
+def free_skip_confirmation(image, ocr, frame, frame_hash, client_version):
+    """Require the complete no-loss animation prompt and the matching dialog."""
     title = _exact(ocr, "跳过开箱动画", (545, 200, 735, 255))
     message = _exact(ocr, "您将获得奖励，但会跳过开箱动画。仍要跳过", (370, 280, 910, 335))
     question = _exact(ocr, "吗？", (600, 320, 680, 370))
@@ -176,6 +171,20 @@ def observe_battle_chest(frame_path: str | Path, ocr: list[dict], *,
                 "visual": {"dialog_template_score": score, "roi_at_1280x720": list(_SKIP_CONFIRM_ROI)},
                 "button": _button("confirm_free_battle_chest_skip", "是", tuple(yes[0]["bbox"]),
                                   min(yes[0]["confidence"], score))}
+    return None
+
+
+def observe_battle_chest(frame_path: str | Path, ocr: list[dict], *,
+                         client_version: str, baseline_resolution: tuple[int, int] = BASELINE) -> dict | None:
+    """Recognize only the five captured closed/result pages; never infer a tap."""
+    image = _image(frame_path, client_version, baseline_resolution, ocr)
+    if image is None:
+        return None
+    frame = Path(frame_path)
+    frame_hash = _sha256(frame)
+    confirmation = free_skip_confirmation(image, ocr, frame, frame_hash, client_version)
+    if confirmation is not None or _confident_texts(ocr) & {"跳过开箱动画", "吗？", "是", "您将获得奖励，但会跳过开箱动画。仍要跳过"}:
+        return confirmation
     potion = _exact(ocr, "英雄药水", (560, 180, 725, 245))
     storage = _exact(ocr, "仓库已满！存放不下的部分已运送到临时仓库。", (420, 495, 855, 565))
     continue_buttons = _exact(ocr, "继续", (555, 610, 735, 690))
@@ -231,7 +240,7 @@ def observe_battle_chest_currency_banner(frame_path: str | Path, ocr: list[dict]
                                          client_version: str,
                                          baseline_resolution: tuple[int, int] = BASELINE) -> dict | None:
     """Read one current HOME banner; its currency is separate from battle loot."""
-    image = _image(frame_path, client_version, baseline_resolution, ocr)
+    image = _image(frame_path, client_version, baseline_resolution, ocr, versions=(CLIENT_VERSION, "19.32.21"))
     if image is None:
         return None
     candidates = []
@@ -371,6 +380,38 @@ def _read_next(session, expected: tuple[str, int] | str, end: float, evidence: l
     raise FlowError(f"Battle reward did not reach two fresh {expected!r} frames")
 
 
+def record_chest_home(session, homes, receipt: dict, *, require_currency: bool) -> None:
+    """Bind a currency banner to the same two HOME captures used by the ledger."""
+    home = homes[-1]
+    if not homes[0].observations.get("frame_id") or not home.observations.get("frame_id") or (
+            homes[0].observations["frame_id"] == home.observations["frame_id"]):
+        raise FlowError("Battle chest HOME captures require distinct frame IDs")
+    if homes[0].screenshot_path == homes[1].screenshot_path:
+        raise FlowError("Battle chest HOME captures reused one frame path")
+    receipt["home_frames"] = [
+        {"frame": str(snapshot.screenshot_path), "frame_sha256": _sha256(snapshot.screenshot_path),
+         "frame_id": snapshot.observations["frame_id"],
+         "resources": snapshot.observations["resources"]} for snapshot in homes]
+    receipt.update(returned_home=True, home_frame=str(home.screenshot_path),
+                   home_frame_sha256=_sha256(home.screenshot_path))
+    banners = [observe_battle_chest_currency_banner(
+        snapshot.screenshot_path, snapshot.observations.get("ocr", []),
+        client_version=session.client_version,
+        baseline_resolution=session.config.game.baseline_resolution) for snapshot in homes]
+    observed = [banner for banner in banners if banner is not None]
+    if not observed and not require_currency:
+        receipt.update(status="ui_complete_home_verified")
+        return
+    if (not observed or any((banner["resource"], banner["amount"]) !=
+                            (observed[0]["resource"], observed[0]["amount"])
+                            for banner in observed)):
+        raise FlowError("Battle chest currency reward is missing or conflicting")
+    reward = observed[0]
+    receipt.update(status="ui_complete_home_currency_observed",
+                   reward_item=reward["resource"], reward_amount=reward["amount"],
+                   currency_reward_observed=True, currency_reward_evidence=reward)
+
+
 def finish_claimed_battle_reward(session, settlement, evidence: list[Path], *, timeout_sec: float = 100) -> tuple[object, dict]:
     """Claim one known free chest and return home, with no tap retry on uncertainty."""
     if not 0 < timeout_sec <= 120:
@@ -432,27 +473,7 @@ def finish_claimed_battle_reward(session, settlement, evidence: list[Path], *, t
         click_once(confirmation, "confirm_free_battle_chest_skip", "chest")
         homes = []
         home = _read_next(session, "home", end, evidence, "home", pair_out=homes)
-        if homes[0].screenshot_path == homes[1].screenshot_path:
-            raise FlowError("Battle chest HOME captures reused one frame path")
-        receipt["home_frames"] = [
-            {"frame": str(snapshot.screenshot_path), "frame_sha256": _sha256(snapshot.screenshot_path),
-             "frame_id": snapshot.observations["frame_id"],
-             "resources": snapshot.observations["resources"]} for snapshot in homes]
-        receipt.update(returned_home=True, home_frame=str(home.screenshot_path),
-                       home_frame_sha256=_sha256(home.screenshot_path))
-        banners = [observe_battle_chest_currency_banner(
-            snapshot.screenshot_path, snapshot.observations.get("ocr", []),
-            client_version=session.client_version,
-            baseline_resolution=session.config.game.baseline_resolution) for snapshot in homes]
-        observed = [banner for banner in banners if banner is not None]
-        if (not observed or any((banner["resource"], banner["amount"]) !=
-                                (observed[0]["resource"], observed[0]["amount"])
-                                for banner in observed)):
-            raise FlowError("Battle chest currency reward is missing or conflicting")
-        reward = observed[0]
-        receipt.update(status="ui_complete_home_currency_observed",
-                       reward_item=reward["resource"], reward_amount=reward["amount"],
-                       currency_reward_observed=True, currency_reward_evidence=reward)
+        record_chest_home(session, homes, receipt, require_currency=True)
         session._battle_reward_chain_incomplete = False
         return home, receipt
     for index, state in enumerate(_CHAIN):

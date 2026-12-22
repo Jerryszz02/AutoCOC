@@ -2285,6 +2285,40 @@ class BattleRewardIntegrationTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_daily_win_handles_direct_delayed_or_absent_star_bonus(self):
+        for arrival in ("direct", "delayed", "absent"):
+            with self.subTest(arrival=arrival):
+                frames = complete_frames()
+                frames[0].observations["village_type"] = frames[-1].observations["village_type"] = "home"
+                frames.insert(6, frame(50, "settlement", settlement=deepcopy(SETTLEMENT)))
+                if arrival != "absent":
+                    frames.insert(7, frame(51, "battle_reward"))
+                if arrival != "direct":
+                    frames.insert(7, frame(52, "village", resources=deepcopy(AFTER)))
+                session = FakeSession(frames)
+                session.single_round = True
+                session.client_version = "19.32.21"
+                session.config.battle = replace(session.config.battle, strategy="two_edge")
+                session.expected_balance = BEFORE
+                session.validate_price = Mock()
+                session.reserve_search = Mock()
+
+                def finish(active, chest, evidence, receipt):
+                    self.assertEqual(chest.scene, "battle_reward")
+                    receipt.update(returned_home=True)
+                    return active.observe("star-bonus-home-confirm")
+
+                with (
+                    patch("autococ.single_round.verify_army", return_value=(frames[2], _read_army(frames[2]))),
+                    patch("autococ.star_bonus.finish_star_bonus", side_effect=finish) as handler,
+                    patch("autococ.combat.time.sleep"),
+                ):
+                    result = battle(session)
+                self.assertEqual(result.status, "succeeded", result.reason)
+                self.assertEqual(handler.call_count, int(arrival != "absent"))
+                self.assertEqual("star_bonus" in result.metrics, arrival != "absent")
+                self.assertTrue(result.metrics["inventory_reconciled"])
+
     def test_claim_branch_keeps_battle_ledger_and_separate_potion_receipt(self):
         for completed in (True, False):
             with self.subTest(completed=completed):
