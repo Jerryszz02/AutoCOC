@@ -2501,7 +2501,9 @@ class ScreenshotRecognizer:
             for name, roi in RESOURCE_ROIS.items():
                 located = [row for row in rows if row.bbox and self._in_observed_roi(row, roi)
                            and .9 <= row.confidence <= 1]
-                if not located and len(regions) > 1 and name in candidates and candidates[name].confidence >= .95:
+                if not located:
+                    # A weak crop cannot replace a strong whole-frame row.
+                    # Require all four strong rows before returning below.
                     continue
                 if len(located) != 1 or parse_resource_number(located[0].text) is None:
                     return None
@@ -2513,6 +2515,15 @@ class ScreenshotRecognizer:
                     if previous.confidence >= item.confidence:
                         continue
                 candidates[name] = item
+            for name, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272)):
+                item = candidates.get(name)
+                if item is None or item.confidence >= .95:
+                    continue
+                native = self._native_amount(path, center, 2440, hud=True)
+                if native and native[0].confidence >= .95:
+                    if parse_resource_number(item.text) != parse_resource_number(native[0].text):
+                        return None
+                    candidates[name] = native[0]
             anchors = _current_home_full_ocr_resources(list(candidates.values()), path, resolution, None)
             if anchors:
                 break
