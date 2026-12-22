@@ -184,3 +184,24 @@ def test_dimmed_zero_needs_two_strong_rereads(tmp_path, last, expected):
     reader = ScreenshotRecognizer(provider=provider)
     reader.client_version = "19.32.21"
     assert reader.recognize_slot_count(frame, (15, 591, 105, 708))["count"] == expected
+
+
+@pytest.mark.parametrize("last,expected", [("x0", 0), ("x2", None)])
+def test_spent_card_localizes_both_glyphs(tmp_path, last, expected):
+    import cv2
+    import numpy as np
+    from unittest.mock import Mock
+    from autococ.vision import OCRText, ScreenshotRecognizer
+
+    frame = tmp_path / "gray.png"
+    pixels = np.full((1440, 2560, 3), 70, np.uint8)
+    pixels[1203:1229, 328:355] = 130
+    pixels[1197:1229, 358:387] = 130
+    cv2.imencode(".png", pixels)[1].tofile(frame)
+    provider = Mock()
+    provider.recognize.return_value = []
+    provider.recognize_line.return_value = []
+    provider.recognize_line_image.side_effect = [[], [OCRText("x0", .98, None)], [OCRText(last, .96, None)]]
+    reader = ScreenshotRecognizer(provider=provider)
+    reader.client_version = "19.32.21"
+    assert reader.recognize_slot_count(frame, (113, 595, 201, 711))["count"] == expected

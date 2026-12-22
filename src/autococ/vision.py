@@ -1046,6 +1046,7 @@ class ScreenshotRecognizer:
                                            to_resolution=resolution)
                     gray = read_frame(path, cv2.IMREAD_GRAYSCALE)[b:d, a:c]
                     refined = narrow_reader(cv2.threshold(gray, 95, 255, cv2.THRESH_BINARY)[1])
+                    zero_conflict = any(row.confidence >= .9 and row.text.strip().lower() != "x0" for row in refined)
                     if (len(refined) == 1 and refined[0].text.strip().lower() == "x0"
                             and math.isfinite(refined[0].confidence)
                             and max(.9, self.ocr_config.confidence_threshold) <= refined[0].confidence <= 1):
@@ -1060,6 +1061,7 @@ class ScreenshotRecognizer:
                         retry = []
                         for threshold in (100, 110):
                             rows = narrow_reader(cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY)[1])
+                            zero_conflict |= any(row.confidence >= .9 and row.text.strip().lower() != "x0" for row in rows)
                             if (len(rows) != 1 or rows[0].text.strip().lower() != "x0"
                                     or not max(.9, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1):
                                 break
@@ -1068,6 +1070,30 @@ class ScreenshotRecognizer:
                                           "threshold": threshold})
                         if len(retry) == 2:
                             reads.extend(retry)
+                    if (self.client_version == "19.32.21" and resolution == (2560, 1440)
+                            and self.baseline_resolution == (1280, 720) and 588 <= top <= 596
+                            and right - left >= 80 and not zero_conflict
+                            and not any(row["confidence"] >= .9 for row in reads)):
+                        # Ignore the moving map above a spent card. Locate the two
+                        # dim glyphs at native scale, then double-read those pixels.
+                        x = right * 2 - 90
+                        raw = read_frame(path, cv2.IMREAD_GRAYSCALE)
+                        header = raw[1188:1236, x:x+84]
+                        components = cv2.connectedComponentsWithStats((header > 100).astype(np.uint8))[2][1:]
+                        glyphs = sorted((int(u), int(w), int(h)) for u, _, w, h, _ in components
+                                        if 22 <= h <= 36 and 22 <= w <= 34)
+                        if (len(glyphs) == 2 and 26 <= glyphs[1][0] - glyphs[0][0] <= 34
+                                and glyphs[0][2] < glyphs[1][2] and 9 <= glyphs[0][0] <= 21):
+                            start = x + glyphs[0][0] - 16
+                            patch = raw[1184:1242, start:start+88]
+                            results = [narrow_reader(cv2.threshold(patch, t, 255, cv2.THRESH_BINARY)[1])
+                                       for t in (100, 110)]
+                            if all(len(rows) == 1 and rows[0].text.strip().lower() == "x0"
+                                   and max(.9, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1
+                                   for rows in results):
+                                reads.append({"text": "x0", "confidence": min(rows[0].confidence for rows in results),
+                                              "bbox": [start//2, 592, (start+88)//2, 621],
+                                              "source": "gray_card_localized_zero", "thresholds": [100, 110]})
 
         confident = [item for item in reads if math.isfinite(item["confidence"])
                      and max(.9, self.ocr_config.confidence_threshold) <= item["confidence"] <= 1]
