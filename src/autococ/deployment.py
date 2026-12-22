@@ -737,7 +737,7 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
                 or before_id is not None and before_id == after_id):
             raise FlowError("Boundary scan did not capture a fresh frame")
 
-    for _ in range(3):
+    for scan in range(3):
         if fast_scan and time.monotonic() >= hard_end:
             raise FlowError("Original preview deadline expired during boundary scan")
         previous = current
@@ -783,7 +783,20 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
         if not terrain and getattr(session, "first_edge_only", False) is True and not fast_scan:
             terrain = find_line_deployment_edges(current.screenshot_path, first_only=True,
                                                   baseline_resolution=session.config.game.baseline_resolution)
-        if not terrain:
+        if getattr(session, "first_edge_only", False) is True and not fast_scan:
+            # Short inner walls can resemble the red line on winter scenery.
+            # A candidate entirely inside the village must not authorize a burst.
+            if terrain and min(x["point"][0] for x in terrain if x["edge"] == 0) > 330:
+                terrain = []
+            if not terrain and scan >= 1:
+                from .terrain import find_clear_ground_probes
+                probes = find_clear_ground_probes(current.screenshot_path,
+                                                  baseline_resolution=session.config.game.baseline_resolution)
+                outer = [p for p in probes if p["point"][0] <= 275 and p["point"][1] <= 260]
+                if outer:
+                    receipt["ground_probe"] = {**min(outer, key=lambda p: p["point"][0]),
+                                               "frame": str(current.screenshot_path)}
+        if not terrain and not receipt.get("ground_probe"):
             failure_reason = ("First deployment boundary could not be verified"
                               if getattr(session, "first_edge_only", False) is True else
                               "Two current deployment boundaries could not be verified")

@@ -218,3 +218,30 @@ def test_cli_prints_separate_outcome_and_resource_delta(capsys):
     assert _print_run(stats) == 1
     output = capsys.readouterr().out
     assert "主流程完成" in output and "未支持" in output and "-1,800" in output
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_single_ground_probe_never_replays_uncertain_placement(monkeypatch, confirmed):
+    from autococ import strategy_execution as execution, battle_vision
+    import time
+    card = dict(unit_id="electro_dragon", bbox=[15, 595, 104, 711], point=[60, 649])
+    frame = SimpleNamespace(screenshot_path=Path("selected"), observations={})
+    issued = []
+    session = SimpleNamespace(single_round=True, recognizer=None, check_deadline=lambda: None,
+                              tap=lambda f, p, **kw: issued.append(p))
+    monkeypatch.setattr(battle_vision, "selected_card_bbox", lambda *args: card["bbox"])
+    monkeypatch.setattr(execution, "_fresh", lambda s, label, *args, **kwargs:
+                        SimpleNamespace(screenshot_path=Path(label), observations={}))
+    monkeypatch.setattr(execution, "_remaining", lambda *args, **kwargs: 10 - len(issued) if confirmed else 10)
+    monkeypatch.setattr(execution.time, "sleep", lambda _: None)
+    receipt = dict(actions=[], issued_placements=0, deployed_units=0, offensive_actions=0,
+                   verified=False, ground_probe={"point": [236, 170]})
+    points = [[236, 170]] * 10
+    if confirmed:
+        execution._consume(session, frame, card, points, receipt, time.monotonic()+20, kind="troop")
+        assert len(issued) == 10 and receipt["ground_probe"]["remaining"] == 9
+        assert receipt["deployed_units"] == 10
+    else:
+        with pytest.raises(FlowError, match="unconfirmed"):
+            execution._consume(session, frame, card, points, receipt, time.monotonic()+20, kind="troop")
+        assert len(issued) == 1 and receipt["deployed_units"] == 0

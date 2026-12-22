@@ -303,6 +303,10 @@ def _terrain(session, frame: SceneSnapshot, receipt: dict,
         guarded.first_edge_only = needed == {0} and getattr(session, "single_round", False) is True
         frame, terrain = _prepare_two_edge_view(guarded, frame, receipt)
     _check(session, deadline)
+    probe = receipt.get("ground_probe")
+    if (probe and needed == {0} and getattr(session, "single_round", False) is True
+            and probe["frame"] == str(frame.screenshot_path)):
+        return frame, []
     if not terrain or not _has_edges(terrain, needed):
         raise FlowError("No verified deployment boundary")
     return frame, terrain
@@ -389,6 +393,7 @@ def _consume(session, frame: SceneSnapshot, card: dict, points: list[list[int]],
         observed_at = frame.observations.get("observed_at_monotonic")
         if not isinstance(observed_at, (int, float)) or not math.isfinite(observed_at):
             observed_at = time.monotonic()
+        probe = receipt.get("ground_probe") if single else None
         for point in points:
             _check(session, deadline)
             if time.monotonic() - observed_at > 20:
@@ -402,6 +407,19 @@ def _consume(session, frame: SceneSnapshot, card: dict, points: list[list[int]],
             event["issued_placements"] += 1
             receipt["issued_placements"] += 1
             time.sleep(min(.12, max(0, deadline - time.monotonic())))
+            if probe and not probe.get("confirmed_frame"):
+                time.sleep(.35)
+                for _ in range(3):
+                    frame = _fresh(session, "ground-probe-consumption", receipt, deadline,
+                                   purpose="troop_count", slot=card)
+                    observed = _remaining(frame, card, recognizer=session.recognizer)
+                    if observed == old - 1 and selected_card_bbox(frame.screenshot_path, original) is not None:
+                        probe.update(confirmed_frame=str(frame.screenshot_path), remaining=observed)
+                        break
+                    if observed is not None and observed != old:
+                        raise FlowError("Ground probe count or selected card changed unexpectedly")
+                else:
+                    raise FlowError("Ground probe consumption unconfirmed, no further placement")
         if single:
             time.sleep(.35)
         expected = old - event["issued_placements"]
@@ -898,8 +916,9 @@ def execute_strategy(session, scout: SceneSnapshot, definition: StrategyDefiniti
                                     raise
                                 frame = _fresh(session, "single-card-reread", receipt, deadline)
                         count = card["count"] if step.count == "all" else step.count
-                        frame = _consume(session, frame, card, _points(terrain, step.edge, count),
-                                         receipt, deadline, kind="troop")
+                        probe = receipt.get("ground_probe")
+                        points = ([probe["point"]] * count if probe else _points(terrain, step.edge, count))
+                        frame = _consume(session, frame, card, points, receipt, deadline, kind="troop")
                     continue
                 frame, card = _find_named_card(session, frame, step.unit_id, kind,
                                                step.source, receipt, deadline)
