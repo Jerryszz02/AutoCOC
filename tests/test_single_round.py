@@ -245,3 +245,30 @@ def test_single_ground_probe_never_replays_uncertain_placement(monkeypatch, conf
         with pytest.raises(FlowError, match="unconfirmed"):
             execution._consume(session, frame, card, points, receipt, time.monotonic()+20, kind="troop")
         assert len(issued) == 1 and receipt["deployed_units"] == 0
+
+
+@pytest.mark.parametrize("initial,reads", [(None, 2), (1, 1), (2, 1)])
+def test_scout_only_rereads_missing_stack(monkeypatch, initial, reads):
+    from autococ import combat, terrain
+    import time
+
+    def frame(index, archer):
+        cards = [dict(kind="troop", unit_id=u, count=n if u != "archer" else archer) for u, n in ROSTER]
+        return SimpleNamespace(scene="enemy_village", confidence=.95, screenshot_path=Path(str(index)),
+                               observations={"battle": {"slots": cards}})
+
+    observed = []
+    def wait(*args, **kwargs):
+        observed.append(1)
+        return frame(len(observed), initial if len(observed) == 1 else 2)
+
+    session = SimpleNamespace(single_round=True, check_deadline=lambda: None, wait_for=wait,
+                              event=lambda *args, **kwargs: None,
+                              config=SimpleNamespace(runtime=SimpleNamespace(poll_interval_sec=0)))
+    monkeypatch.setattr(terrain, "measure_cloud_cover", lambda path: {"obscured": False})
+    monkeypatch.setattr(terrain, "measure_camera_motion", lambda *args: {"stationary": True})
+    result = combat._wait_for_clear_scout(session, frame(0, 2), time.monotonic()+20)
+    assert len(observed) == reads
+    if initial == 1:
+        with pytest.raises(FlowError):
+            verify_toolbar(result)

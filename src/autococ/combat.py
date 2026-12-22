@@ -1175,6 +1175,7 @@ def _wait_for_clear_scout(session: GameSession, snapshot: SceneSnapshot, deadlin
     from .terrain import measure_camera_motion, measure_cloud_cover
 
     previous_clear = None
+    toolbar_rereads = 0
     while True:
         session.check_deadline()
         if time.monotonic() >= deadline:
@@ -1191,6 +1192,17 @@ def _wait_for_clear_scout(session: GameSession, snapshot: SceneSnapshot, deadlin
         session.check_deadline()
         if time.monotonic() >= deadline:
             raise FlowError("Scout camera deadline exceeded before a clear stable map")
+        if ready and getattr(session, "single_round", False) is True and toolbar_rereads < 2:
+            from .single_round import ROSTER
+            cards = [slot for slot in (snapshot.observations.get("battle") or {}).get("slots", ())
+                     if slot.get("kind") == "troop"]
+            if (tuple(c.get("unit_id") for c in cards) == tuple(unit for unit, _ in ROSTER)
+                    and any(c.get("count") is None for c in cards)
+                    and all(c.get("count") in (None, total) for c, (_, total) in zip(cards, ROSTER))):
+                ready = False
+                toolbar_rereads += 1
+                session.event("missing_stack_reread", attempt=toolbar_rereads,
+                              frame=str(snapshot.screenshot_path))
         if ready:
             return snapshot
         previous_clear = None if cloud["obscured"] else snapshot
