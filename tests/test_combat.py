@@ -1597,6 +1597,17 @@ class CombatTests(unittest.TestCase):
         self.assertEqual(ledger["resources"]["dark_elixir"]["battle_credited"], 0)
         self.assertEqual(ledger["resources"]["dark_elixir"]["battle_overflow"], 10)
 
+    def test_current_defeat_capacity_requires_matching_native_reads(self):
+        from autococ.combat import _verified_regular_defeat_allows_capacity as allows
+        result = regular_defeat_settlement()
+        row = result["evidence"]["loot"]["gold"]
+        row.update(source="native_digits", digit_count=3, native_reads=[
+            {"text": "120", "confidence": .99, "bbox": [x, 640, 1000, 680]} for x in (800, 804)])
+        self.assertTrue(allows(result, "19.32.21"))
+        self.assertFalse(allows(result, "18.647.2"))
+        row["native_reads"][1]["text"] = "121"
+        self.assertFalse(allows(result, "19.32.21"))
+
     def test_provisional_capacity_stays_disabled_for_missing_rows_or_untrusted_layout(self):
         changes = (
             lambda evidence: evidence["loot"].pop("dark_elixir"),
