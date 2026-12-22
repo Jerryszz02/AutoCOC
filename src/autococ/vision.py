@@ -2028,7 +2028,10 @@ class ScreenshotRecognizer:
             center = (text_box[0] + text_box[2]) / 2
             if any(box[0] <= center <= box[2] for box in boxes):
                 continue
-            right = max(range(max(4, text_box[2] - 4), min(1277, text_box[2] + 7)),
+            # A short x2 can end seven pixels before the right border.
+            # Still require both sides, bottom and an independent portrait.
+            margin = 10 if self.client_version == "19.32.21" else 7
+            right = max(range(max(4, text_box[2] - 4), min(1277, text_box[2] + margin)),
                         key=lambda x: -edge_direction[x - 1])
             # The strongest left gradient may be the right border of an
             # already located neighbour. Try the remaining observed edges in

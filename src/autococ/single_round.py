@@ -307,7 +307,10 @@ class SingleRunner(FlowRunner):
                 if result.status == "failed":
                     self.summary.update(final=None, net=None)
                     if task == "battle" and result.metrics.get("returned_home") is True:
-                        current = inventory(session.last_snapshot)
+                        try:
+                            current = read_inventory(session, session.last_snapshot, result.evidence)
+                        except FlowError as exc:
+                            return replace(result, reason=f"{result.reason} / {exc}")
                         self.summary.update(final=current, net={k: v - self.initial[k] for k, v in current.items()})
                     return result
                 if task == "battle" and (result.status != "succeeded" or not verified_battle(result.metrics, session.config.battle.max_searches)):
