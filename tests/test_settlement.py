@@ -730,6 +730,14 @@ class BackgroundMergedSettlementTitleTests(unittest.TestCase):
         self.assertEqual(anchor["text"], "您得到了")
         self.assertEqual(sum(call.args[1] == self.title_roi for call in provider.recognize_line.call_args_list), 1)
 
+    def test_background_prefix_requires_current_title_reread(self):
+        texts = [OCRText("ABC 您得到了", .95, (570, 304, 669, 326)) if "您得到" in item.text else item
+                 for item in self.texts]
+        result, _ = self.replay(texts=texts)
+        self.assertEqual(result["evidence"]["layout"], "regular_defeat_gold_elixir_only_v1")
+        result, _ = self.replay(texts=texts, title=[])
+        self.assertIsNone(result["loot"]["dark_elixir"])
+
     def test_background_level_near_row_does_not_conflict_with_icon_adjacent_loot(self):
         elixir = next(item for item in self.texts if item.text == "3470")
         # The live two-row settlement exposed a tiny hero level behind this row:

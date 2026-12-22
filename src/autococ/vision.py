@@ -1586,12 +1586,15 @@ class ScreenshotRecognizer:
                              and math.isfinite(item.confidence)
                              and max(.9, self.ocr_config.confidence_threshold) <= item.confidence <= 1
                              and self._in_observed_roi(item, (555, 275, 730, 330))
-                             and re.fullmatch(r"您得到了?[a-z]+", normalize_label(item.text))]
+                             and re.fullmatch(r"(?:您得到了?[a-z]+|[a-z]+您得到了?)", normalize_label(item.text))]
             read_line = getattr(self.provider, "recognize_line", None)
             if len(merged_titles) == 1 and callable(read_line):
                 box = scale_box(merged_titles[0].bbox, from_resolution=self.baseline_resolution,
                                 to_resolution=(1280, 720))
-                if 595 <= box[0] <= 604 and 300 <= box[1] <= 307 and 667 < box[2] <= 730 and 323 <= box[3] <= 330:
+                prefix = re.fullmatch(r"[a-z]+您得到了?", normalize_label(merged_titles[0].text))
+                aligned = (555 <= box[0] < 595 and 665 <= box[2] <= 675 if prefix else
+                           595 <= box[0] <= 604 and 667 < box[2] <= 730)
+                if aligned and 300 <= box[1] <= 307 and 323 <= box[3] <= 330:
                     roi = (597, 302, 667, 328)
                     native_roi = scale_box(roi, from_resolution=(1280, 720), to_resolution=resolution)
                     line = [self._baseline_result(item, resolution) for item in read_line(path, native_roi)]
