@@ -57,6 +57,13 @@ def collect_resources(session: GameSession) -> TaskResult:
     try:
         current = observe("collect-before")
         inventory, targets = _inventory(current), _targets(current)
+        if not targets and getattr(session, "single_round", False) is True:
+            from .single_round import inventory as home_inventory
+            before = home_inventory(current)
+            current = observe("collect-empty-confirm")
+            if home_inventory(current) != before or current.screenshot_path == evidence[0]:
+                raise FlowError("Unstable empty village")
+            targets = _targets(current)
         while True:
             session.check_deadline()
             if not targets:

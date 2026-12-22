@@ -248,6 +248,19 @@ class DesktopController:
     def running(self) -> bool:
         return self.thread is not None and self.thread.is_alive()
 
+    def start_single(self, path: Path, *, serial: str, dry_run: bool, recovery: bool) -> None:
+        from .single_round import preset
+        if self.running:
+            raise RuntimeError("已有任务正在运行")
+        config = load_config(path.resolve())
+        config = preset(replace(config, adb=replace(config.adb, manual_serial=serial.strip()),
+                                runtime=replace(config.runtime, dry_run=dry_run,
+                                                report_dir=config.source_path.parent / config.runtime.report_dir)))
+        self.stop_event.clear()
+        self.thread = Thread(target=self._run, args=(config,), kwargs={"single": True, "recovery": recovery},
+                             name="AutoCOC-single", daemon=False)
+        self.thread.start()
+
     def start(self, path: Path, options: RunOptions) -> None:
         if self.running:
             raise RuntimeError("已有任务正在运行")
@@ -468,7 +481,7 @@ class DesktopController:
     def stop(self) -> None:
         self.stop_event.set()
 
-    def _run(self, config: AppConfig) -> None:
+    def _run(self, config: AppConfig, *, single=False, recovery=False) -> None:
         logger = logging.getLogger("autococ.desktop." + uuid4().hex)
         logger.setLevel(config.runtime.log_level)
         logger.propagate = False
@@ -490,12 +503,18 @@ class DesktopController:
                 manager = DeviceManager(config, logger=logger)
                 device = manager.connect()
                 adb, serial = manager.adb, device.serial
-            runner = FlowRunner(config, adb, serial, logger=logger, stop_event=self.stop_event,
-                                progress=self.events.put)
-            stats = runner.run_routine(config.routine) if config.routine is not None else runner.run_profile("desktop")
+            if single:
+                from .single_round import SingleRunner
+                runner = SingleRunner(config, adb, serial, logger=logger, stop_event=self.stop_event,
+                                      progress=self.events.put, recovery=recovery)
+                stats = runner.run_profile("single")
+            else:
+                runner = FlowRunner(config, adb, serial, logger=logger, stop_event=self.stop_event,
+                                    progress=self.events.put)
+                stats = runner.run_routine(config.routine) if config.routine is not None else runner.run_profile("desktop")
             report = config.runtime.report_dir / f"run-{stats.run_id}.json"
         except (Exception, KeyboardInterrupt) as exc:
-            stats = RunStats(profile="desktop", mode="dry-run" if config.runtime.dry_run else "live")
+            stats = RunStats(profile="single" if single else "desktop", mode="dry-run" if config.runtime.dry_run else "live")
             interrupted = isinstance(exc, KeyboardInterrupt)
             stats.stop_reason = "interrupted by user" if interrupted else f"initialization failed: {exc}"
             stats.record_task(TaskResult("initialization", "cancelled" if interrupted else "failed", stats.stop_reason,

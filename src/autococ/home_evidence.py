@@ -22,6 +22,7 @@ RESOURCE_ROIS = {
     "gems": (1130, 164, 1240, 208),
 }
 CURRENT_ICON_FILES = {
+    "19.32.21": frozenset({"village_home_battle_18_647_5.png"}),
     "18.647.2": frozenset({
         "village_home_battle_18_647_2.png",
         "village_home_battle_checklist_18_647_2.png",

@@ -356,8 +356,24 @@ def _consume(session, frame: SceneSnapshot, card: dict, points: list[list[int]],
     if not 0 < len(points) <= old:
         raise FlowError(f"{kind} action exceeds visible unit count")
     _check(session, deadline)
-    session.tap(frame, card["point"], reason=f"Select identified {kind} {card.get('unit_id')}")
-    frame = _fresh(session, "strategy-selected", receipt, deadline, purpose="troop_count", slot=card)
+    from .battle_vision import selected_card_bbox
+    single = getattr(session, "single_round", False) is True
+    # The outline detector needs the original unselected box. Applying the
+    # expansion twice loses the top border of the already selected first card.
+    original = (card.get("evidence") or {}).get("unselected_bbox", card["bbox"]) if single else None
+    if not single or selected_card_bbox(frame.screenshot_path, original) is None:
+        session.tap(frame, card["point"], reason=f"Select identified {kind} {card.get('unit_id')}")
+        if single:
+            time.sleep(.25)
+        frame = _fresh(session, "strategy-selected", receipt, deadline, purpose="troop_count", slot=card)
+    if single:
+        for attempt in range(3):
+            if selected_card_bbox(frame.screenshot_path, original) is not None:
+                break
+            if attempt == 2:
+                raise FlowError("Selected troop border not verified")
+            frame = _fresh(session, "single-selection-reread", receipt, deadline,
+                           purpose="troop_count", slot=card)
     if _count(session, frame, card, deadline) != old:
         raise FlowError("Unit count changed before placement")
     before = str(frame.screenshot_path)
@@ -378,10 +394,14 @@ def _consume(session, frame: SceneSnapshot, card: dict, points: list[list[int]],
                                purpose="troop_count", slot=card)
                 observed_at = time.monotonic()
             _check(session, deadline)
+            if single:
+                receipt["attempted_placements"] = receipt.get("attempted_placements", 0) + 1
             session.tap(frame, point, reason="Place selected troop along planned line")
             event["issued_placements"] += 1
             receipt["issued_placements"] += 1
             time.sleep(min(.12, max(0, deadline - time.monotonic())))
+        if single:
+            time.sleep(.35)
         expected = old - event["issued_placements"]
         last_count = old
         for attempt in range(3):
@@ -776,6 +796,9 @@ def execute_strategy(session, scout: SceneSnapshot, definition: StrategyDefiniti
         _scene(frame)
         session._validate_snapshot(frame)
         if definition.army_mode == "captured":
+            if getattr(session, "single_round", False) is True:
+                from .single_round import verify_toolbar
+                verify_toolbar(frame)
             manifest = frame.observations.get("expected_army_manifest")
             if not isinstance(manifest, dict) or manifest.get("complete") is not True:
                 raise FlowError("Captured army has no independent complete manifest")
@@ -846,6 +869,8 @@ def execute_strategy(session, scout: SceneSnapshot, definition: StrategyDefiniti
                             frame = _find_reveal_troop(session, frame, receipt, deadline)
                     frame, terrain = _terrain(session, frame, receipt, needed_edges, deadline)
                     if definition.army_mode == "captured":
+                        if getattr(session, "single_round", False) is True:
+                            verify_toolbar(frame)
                         _verify_captured_stacks(frame, captured_stacks,
                                                 after_reveal=frame.screenshot_path != scout.screenshot_path)
                 kind = {"deploy_troop": "troop", "deploy_hero": "hero",
@@ -862,7 +887,14 @@ def execute_strategy(session, scout: SceneSnapshot, definition: StrategyDefiniti
                     # Bind each position and numeric stack independently. A
                     # missing selected card stops rather than shifting indices.
                     for initial in cards:
-                        card = _match_card(frame, "*", "troop", source=step.source, prior=initial)
+                        for attempt in range(3):
+                            try:
+                                card = _match_card(frame, "*", "troop", source=step.source, prior=initial)
+                                break
+                            except FlowError:
+                                if getattr(session, "single_round", False) is not True or attempt == 2:
+                                    raise
+                                frame = _fresh(session, "single-card-reread", receipt, deadline)
                         count = card["count"] if step.count == "all" else step.count
                         frame = _consume(session, frame, card, _points(terrain, step.edge, count),
                                          receipt, deadline, kind="troop")

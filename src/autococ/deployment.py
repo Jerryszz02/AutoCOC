@@ -680,7 +680,8 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
             session.action_count += 1
             time.sleep(.5)
         time.sleep(1)
-        before = session.observe("line-zoom-out")
+        before = (session.observe("line-zoom-out", purpose="settlement")
+                  if getattr(session, "single_round", False) is True else session.observe("line-zoom-out"))
         _battle_frame(before)
         session._validate_snapshot(before)
         session.native.zoom_out()
@@ -713,7 +714,12 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
         raise FlowError("No troop card available to reveal deployment boundaries")
     session.recognizer.battle_observer.remember(current)
     identity_frame = str(current.screenshot_path)
+    if getattr(session, "single_round", False) is True:
+        from .single_round import verify_toolbar
+        verify_toolbar(current)
     session.tap(current, troops[0]["point"], reason="Reveal current deployment boundaries")
+    if getattr(session, "single_round", False) is True:
+        time.sleep(.24)
     failure_reason = "Selected troop card could not be verified while revealing deployment boundaries"
     fast_scan = capture_context is not None
     hard_end = (min(preview_end, getattr(session, "deadline", math.inf),
@@ -847,6 +853,7 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
                 break
             box = selected_box if index == 0 else troop["bbox"]
             new_evidence = {**troop.get("evidence", {}), "count": reading,
+                            "unselected_bbox": list(troop["bbox"]),
                             "identity_reference": identity_frame,
                             "portrait_score": reading["portrait_score"]}
             prior = troop.get("evidence", {}).get("count") or {}

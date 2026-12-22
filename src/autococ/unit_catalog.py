@@ -98,7 +98,8 @@ def get_unit(unit_id: str) -> Unit | None:
 def template_manifest(root: Path = CATALOG_ROOT, *, client_version: str | None = None) -> dict:
     filename = "unit_templates.json" if client_version in (None, "18.600.7") else (
         "unit_templates_18_647_2.json" if client_version == "18.647.2" else
-        "unit_templates_18_647_5.json" if client_version == "18.647.5" else None)
+        "unit_templates_18_647_5.json" if client_version == "18.647.5" else
+        "unit_templates_19_32_21.json" if client_version == "19.32.21" else None)
     if filename is None:
         return {"client": "unknown", "templates": []}
     path = root / filename
@@ -114,6 +115,8 @@ def _manifest_version_verified(manifest: dict, client_version: str | None) -> bo
     if (client_version is None or manifest.get("client") == "unknown"
             or manifest.get("client") != client_version):
         return False
+    if client_version == "19.32.21":
+        return type(manifest.get("version_code")) is int and manifest["version_code"] == 190032022
     if client_version == "18.647.5":
         return type(manifest.get("version_code")) is int and manifest["version_code"] == 180647006
     return True
@@ -121,11 +124,11 @@ def _manifest_version_verified(manifest: dict, client_version: str | None) -> bo
 
 def _entry_verified(entry: dict, path: Path, client_version: str | None) -> bool:
     """Bind new-client identity samples to their declared version and bytes."""
-    if client_version != "18.647.5":
+    if client_version not in {"18.647.5", "19.32.21"}:
         return True
     if (entry.get("client_version") != client_version
             or type(entry.get("version_code")) is not int
-            or entry["version_code"] != 180647006):
+            or entry["version_code"] != (190032022 if client_version == "19.32.21" else 180647006)):
         return False
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest() == entry.get("template_sha256")

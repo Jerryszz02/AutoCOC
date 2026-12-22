@@ -25,6 +25,8 @@ from .vision import ScreenshotRecognizer
 
 
 class GameSession:
+    single_round = False
+
     def __init__(self, config: AppConfig, capture: CaptureClient, recognizer: ScreenshotRecognizer,
                  directory: Path, *, logger: logging.Logger | None = None, native: MuMuClient | None = None,
                  stop_event: Event | None = None) -> None:

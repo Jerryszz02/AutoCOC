@@ -119,6 +119,13 @@ class AutoCOCApp:
         ttk.Label(left, text="本次任务", style="Title.TLabel").pack(anchor="w")
         buttons = ttk.Frame(left, style="Card.TFrame")
         buttons.pack(side="bottom", fill="x", pady=(8, 0))
+        self.allow_advice = tk.BooleanVar(value=False)
+        self.advice_button = ttk.Checkbutton(
+            buttons, variable=self.allow_advice, text="单轮异常时向 DeepSeek 发遮挡图（2次/轮，3次/天，8秒）")
+        self.advice_button.pack(side="top", anchor="w")
+        self.single_button = ttk.Button(buttons, text="单轮日常 · ≤3600 金币",
+                                        command=lambda: self.start(single=True))
+        self.single_button.pack(side="top", fill="x", pady=3)
         self.start_button = ttk.Button(buttons, text="开始预演", style="Accent.TButton", command=self.start)
         self.start_button.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.stop_button = ttk.Button(buttons, text="停止", command=self.stop, state="disabled")
@@ -289,7 +296,7 @@ class AutoCOCApp:
         ttk.Label(agent_card, text="continuous：战前规划后连续投放。enhanced：接口保留，尚未开放。\n"
                   "模型或布局未验收时会拒绝投放；旧打法需关闭本开关。", style="Muted.TLabel").grid(
                       row=9, column=0, columnspan=4, sticky="w", pady=6)
-        self.editors = [self.mode_box, self.save_button, self.up_button, self.down_button]
+        self.editors = [self.mode_box, self.save_button, self.up_button, self.down_button, self.advice_button]
         footer = tk.Frame(self.root, bg=BG, padx=18, pady=5)
         footer.pack(fill="x")
         self.config_label = tk.StringVar()
@@ -540,6 +547,7 @@ class AutoCOCApp:
             messagebox.showerror("无法保存打法", str(exc), parent=self.root)
 
     def _load(self) -> None:
+        self.allow_advice.set(False)
         self.config_label.set(str(self.config_path))
         self._strategy_file_choices()
         self.report_path = None
@@ -557,12 +565,14 @@ class AutoCOCApp:
             self.report_dir = resolved.runtime.report_dir
             transport = f"MuMu 原生通道 · 实例 {config.mumu.instance_index}" if config.mumu else "ADB 通道"
             self._log(f"已加载配置；{transport}。当前为离线预演。")
+            self.single_button.state(["!disabled"])
             self.start_button.state(["!disabled"])
             self.picker_start_button.state(["!disabled"])
             self.refresh_history()
         except (AutoCOCError, OSError, ValueError) as exc:
             self.status.set(f"配置加载失败：{exc}")
             self._log(str(exc))
+            self.single_button.state(["disabled"])
             self.start_button.state(["disabled"])
             self.picker_start_button.state(["disabled"])
             if hasattr(self, "report_dir"):
@@ -677,6 +687,7 @@ class AutoCOCApp:
 
     def _mode_changed(self, event=None) -> None:
         offline = self.mode.get() == "离线预演"
+        self.single_button.configure(text="单轮日常 · 预演" if offline else "单轮日常 · 实机 ≤3600 金币")
         self.start_button.configure(text="开始预演" if offline else "开始实机执行")
         self.mode_note.set("不连接模拟器，不操作游戏。" if offline else "连接指定设备，执行勾选的游戏任务。")
         self.badge.configure(text="离线待命" if offline else "实机待命")
@@ -688,10 +699,19 @@ class AutoCOCApp:
         except (AutoCOCError, OSError, ValueError) as exc:
             messagebox.showerror("无法保存方案", str(exc), parent=self.root)
 
-    def start(self) -> None:
+    def start(self, *, single=False) -> None:
         try:
-            options = self._options()
-            self.controller.start(self.config_path, options)
+            if single:
+                from .single_round import TASKS
+                task_ids = TASKS
+                offline = self.mode.get() == "离线预演"
+                self.controller.start_single(self.config_path, serial=self.values["serial"].get(),
+                                             dry_run=offline, recovery=self.allow_advice.get())
+            else:
+                options = self._options()
+                offline = options.dry_run
+                task_ids = [spec.id for spec in options.routine.tasks if spec.enabled]
+                self.controller.start(self.config_path, options)
         except (AutoCOCError, OSError, ValueError, RuntimeError) as exc:
             messagebox.showerror("无法开始任务", str(exc), parent=self.root)
             return
@@ -700,14 +720,14 @@ class AutoCOCApp:
         self.event_check_active = False
         self._running_controls(True)
         self.task_table.delete(*self.task_table.get_children())
-        for task in (spec.id for spec in options.routine.tasks if spec.enabled):
+        for task in task_ids:
             self.task_table.insert("", "end", iid=task, values=(self._task_label(task), "等待", ""))
         for value in self.counters.values():
             value.set("0")
         self.run_label.set("当前任务 · 准备运行")
         self.progress_label.set("等待首场战斗")
-        self.status.set("离线预演中：不连接模拟器。" if options.dry_run else "正在连接指定设备…")
-        self.badge.configure(text="离线预演中" if options.dry_run else "实机运行中")
+        self.status.set("离线预演中：不连接模拟器。" if offline else "正在连接指定设备…")
+        self.badge.configure(text="离线预演中" if offline else "实机运行中")
         self.tabs.select(0)
 
     def _choose_picker_output(self) -> None:
@@ -773,6 +793,7 @@ class AutoCOCApp:
         for widget in (*self.editors, *self.task_editors):
             widget.state(["disabled"] if running else ["!disabled"])
         self.pages.tab(1, state="disabled" if running else "normal")
+        self.single_button.state(["disabled"] if running else ["!disabled"])
         self.start_button.state(["disabled"] if running else ["!disabled"])
         self.stop_button.state(["!disabled"] if running else ["disabled"])
         self.picker_start_button.state(["disabled"] if running else ["!disabled"])

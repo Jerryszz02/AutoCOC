@@ -1,0 +1,132 @@
+{
+  "client": "19.32.21",
+  "version_code": 190032022,
+  "coordinate_resolution": [
+    1280,
+    720
+  ],
+  "review_method": "agent_visual",
+  "human_ground_truth": false,
+  "templates": [
+    {
+      "unit_id": "electro_dragon",
+      "surface": "army",
+      "path": "units/electro_dragon_army_19_32_21.png",
+      "source_bbox_1280": [
+        579,
+        224,
+        633,
+        263
+      ],
+      "source_sha256": "3c33bb665f0b6055d5bd36ce764f7214236fca89d32c71119d402809b1da486b",
+      "template_sha256": "d0ceaf66b8490aab341d1830bd0ee31cc39171ce2685f6826d37c136b5dc988b",
+      "client_version": "19.32.21",
+      "version_code": 190032022
+    },
+    {
+      "unit_id": "healer",
+      "surface": "army",
+      "path": "units/healer_army_19_32_21.png",
+      "source_bbox_1280": [
+        682,
+        224,
+        736,
+        263
+      ],
+      "source_sha256": "3c33bb665f0b6055d5bd36ce764f7214236fca89d32c71119d402809b1da486b",
+      "template_sha256": "662b71fa0809743cde9986edf8c57800dabfc663ba699eef8b96a4fb90936944",
+      "client_version": "19.32.21",
+      "version_code": 190032022
+    },
+    {
+      "unit_id": "wizard",
+      "surface": "army",
+      "path": "units/wizard_army_19_32_21.png",
+      "source_bbox_1280": [
+        784,
+        224,
+        838,
+        263
+      ],
+      "source_sha256": "3c33bb665f0b6055d5bd36ce764f7214236fca89d32c71119d402809b1da486b",
+      "template_sha256": "943489e5e6f90b3709bf2b21200e9c50a775d8c699bda973a9ebf283708857a6",
+      "client_version": "19.32.21",
+      "version_code": 190032022
+    },
+    {
+      "unit_id": "archer",
+      "surface": "army",
+      "path": "units/archer_army_19_32_21.png",
+      "source_bbox_1280": [
+        888,
+        224,
+        942,
+        263
+      ],
+      "source_sha256": "3c33bb665f0b6055d5bd36ce764f7214236fca89d32c71119d402809b1da486b",
+      "template_sha256": "bce9a283c59c5052d2840df367c9b1a896d0093e940e06e1ecc76ffbaa1f3245",
+      "client_version": "19.32.21",
+      "version_code": 190032022
+    },
+    {
+      "unit_id": "electro_dragon",
+      "surface": "battle",
+      "path": "units/electro_dragon_battle_19_32_21.png",
+      "source_bbox_1280": [
+        34,
+        627,
+        86,
+        670
+      ],
+      "source_sha256": "a566f8b5455ae8c3698974a719939bf5471c1c8f24109b0a908bfdbb94f5620f",
+      "template_sha256": "5e7dbf57b8990b6ce7a5e3aab0ce70564a01a4e3b6a89ca7ed6a99cdfa0b27b0",
+      "client_version": "19.32.21",
+      "version_code": 190032022
+    },
+    {
+      "unit_id": "healer",
+      "surface": "battle",
+      "path": "units/healer_battle_19_32_21.png",
+      "source_bbox_1280": [
+        132,
+        627,
+        184,
+        670
+      ],
+      "source_sha256": "a566f8b5455ae8c3698974a719939bf5471c1c8f24109b0a908bfdbb94f5620f",
+      "template_sha256": "52a085695b70de2d2edca2cc20f6c9c7bbbbf14d2dc31ba2c91fabf9d3955bc9",
+      "client_version": "19.32.21",
+      "version_code": 190032022
+    },
+    {
+      "unit_id": "wizard",
+      "surface": "battle",
+      "path": "units/wizard_battle_19_32_21.png",
+      "source_bbox_1280": [
+        228,
+        627,
+        280,
+        670
+      ],
+      "source_sha256": "a566f8b5455ae8c3698974a719939bf5471c1c8f24109b0a908bfdbb94f5620f",
+      "template_sha256": "25d9456bbb220f89f9bbb99c2436216d8b376ec59f4cc74fbd0fb93c1e3f5791",
+      "client_version": "19.32.21",
+      "version_code": 190032022
+    },
+    {
+      "unit_id": "archer",
+      "surface": "battle",
+      "path": "units/archer_battle_19_32_21.png",
+      "source_bbox_1280": [
+        325,
+        627,
+        377,
+        670
+      ],
+      "source_sha256": "a566f8b5455ae8c3698974a719939bf5471c1c8f24109b0a908bfdbb94f5620f",
+      "template_sha256": "971a5975e69b9cd1add701a181839c766b8690e8cb1d3058bd4921be70e0e07f",
+      "client_version": "19.32.21",
+      "version_code": 190032022
+    }
+  ]
+}
