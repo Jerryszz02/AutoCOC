@@ -1052,6 +1052,22 @@ class ScreenshotRecognizer:
                         reads.append({"text": refined[0].text, "confidence": refined[0].confidence,
                                       "bbox": list(narrow_roi), "source": "gray_card_current_glyph_threshold_line",
                                       "threshold": 95})
+                    elif (self.client_version == "19.32.21" and len(refined) == 1
+                          and refined[0].text.strip().lower() == "x0"
+                          and .75 <= refined[0].confidence < .9):
+                        # The dimmed portrait and a weak x0 locate the header.
+                        # Two stronger current-frame reads must agree on zero.
+                        retry = []
+                        for threshold in (100, 110):
+                            rows = narrow_reader(cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY)[1])
+                            if (len(rows) != 1 or rows[0].text.strip().lower() != "x0"
+                                    or not max(.9, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1):
+                                break
+                            retry.append({"text": rows[0].text, "confidence": rows[0].confidence,
+                                          "bbox": list(narrow_roi), "source": "gray_card_zero_recheck",
+                                          "threshold": threshold})
+                        if len(retry) == 2:
+                            reads.extend(retry)
 
         confident = [item for item in reads if math.isfinite(item["confidence"])
                      and max(.9, self.ocr_config.confidence_threshold) <= item["confidence"] <= 1]

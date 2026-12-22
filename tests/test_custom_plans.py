@@ -164,3 +164,23 @@ def test_small_grass_probe_excludes_flat_ground_and_interior(monkeypatch):
     image[370:410, 580:620] = patch
     x, y = terrain.outer_grass_probe("outer", (1280, 720))["point"]
     assert 412 <= y + .75 * x <= 450
+
+
+@pytest.mark.parametrize("last,expected", [("x0", 0), ("x1", None)])
+def test_dimmed_zero_needs_two_strong_rereads(tmp_path, last, expected):
+    import cv2
+    import numpy as np
+    from unittest.mock import Mock
+    from autococ.vision import OCRText, ScreenshotRecognizer
+
+    frame = tmp_path / "card.png"
+    cv2.imencode(".png", np.full((720, 1280, 3), 80, np.uint8))[1].tofile(frame)
+    provider = Mock()
+    provider.recognize.return_value = []
+    provider.recognize_line.return_value = []
+    provider.recognize_line_image.side_effect = [
+        [OCRText(text, confidence, (1, 1, 30, 16))]
+        for text, confidence in [("x0", .86), ("x0", .96), (last, .95)]]
+    reader = ScreenshotRecognizer(provider=provider)
+    reader.client_version = "19.32.21"
+    assert reader.recognize_slot_count(frame, (15, 591, 105, 708))["count"] == expected
