@@ -2262,6 +2262,32 @@ class ScreenshotRecognizer:
                     if not any(min(right, box[2]) > max(left, box[0]) for box in boxes):
                         boxes.append(candidate["box"])
 
+        if self.client_version == "19.32.21":
+            # A map-coloured strip can extend a header to its neighbour's
+            # edge. Collapse only a nested pair for the same current card.
+            from .unit_catalog import recognize_card_identity
+            for inner in tuple(boxes):
+                left, top, right, bottom = inner
+                if not 86 <= right - left <= 90 or not supported_sides(left, right):
+                    continue
+                overlaps = [b for b in boxes if b != inner and min(b[2], right) > max(b[0], left)]
+                if len(overlaps) != 1:
+                    continue
+                outer = overlaps[0]
+                if not (0 <= left - outer[0] <= 2 and 5 <= outer[2] - right <= 10
+                        and outer[1::2] == inner[1::2] and colored_bottom(left, right) == bottom
+                        and edge_direction[right-1] < edge_direction[outer[2]-1] <= -150):
+                    continue
+                headers = [item for item in count_texts if self._in_observed_roi(item, (outer[0], 588, outer[2], 627))
+                           and re.fullmatch(r"[xX×]\s*[0-9]+", item.text.strip()) and .9 <= item.confidence <= 1]
+                if len(headers) != 1 or not self._in_observed_roi(headers[0], (left, 588, right, 627)):
+                    continue
+                portraits = [recognize_card_identity(image, box, "troop", surface="battle",
+                                                      client_version=self.client_version) for box in (inner, outer)]
+                if (all(p.get("version_verified") and p["unit_id"] and p["confidence"] >= .97 for p in portraits)
+                        and portraits[0]["unit_id"] == portraits[1]["unit_id"]):
+                    boxes.remove(outer)
+
         # An unresolved overlap is not two independently located cards.
         boxes = [box for index, box in enumerate(boxes) if not any(
             min(box[2], other[2]) > max(box[0], other[0])
