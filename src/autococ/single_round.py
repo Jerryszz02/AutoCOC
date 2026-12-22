@@ -82,7 +82,7 @@ def verify_toolbar(frame):
         raise FlowError("Live troop portraits or quantities disagree with the verified army")
 
 
-def verified_battle(metrics):
+def verified_battle(metrics, max_searches=2):
     deploy = metrics.get("deployment") or {}
     actions = deploy.get("actions")
     if not isinstance(actions, list) or not all(isinstance(row, dict) for row in actions):
@@ -90,7 +90,8 @@ def verified_battle(metrics):
     return (type(metrics.get("rounds_completed")) is int and metrics["rounds_completed"] == 1 and metrics.get("returned_home") is True
             and metrics.get("inventory_reconciled") is True and type(metrics.get("victory")) is bool
             and type(metrics.get("stars")) is int and 0 <= metrics["stars"] <= 3
-            and metrics.get("search_cost_gold") in (PRICE, GOLD_LIMIT)
+            and type(metrics.get("search_cost_gold")) is int
+            and metrics["search_cost_gold"] in range(PRICE, PRICE * max_searches + 1, PRICE)
             and deploy.get("verified") is True and deploy.get("completed") is True
             and deploy.get("deployed_units") == deploy.get("issued_placements") == 17
             and tuple((a.get("unit_id"), a.get("before_count")) for a in actions) == ROSTER
@@ -177,7 +178,7 @@ class RoundSession(GameSession):
             raise FlowError("Ambiguous price or insufficient gold for regular search")
 
     def reserve_search(self, cost, total):
-        if type(cost) is not int or cost != PRICE or total + cost > GOLD_LIMIT:
+        if type(cost) is not int or cost != PRICE or total + cost > PRICE * getattr(self, "battle_search_limit", 2):
             raise FlowError("Unexpected price or daily search budget exceeded")
         if min(self.deadline, self.task_deadline) - time.monotonic() < 290:
             raise FlowError("Insufficient time for one battle and settlement")
@@ -309,13 +310,15 @@ class SingleRunner(FlowRunner):
                         current = inventory(session.last_snapshot)
                         self.summary.update(final=current, net={k: v - self.initial[k] for k, v in current.items()})
                     return result
-                if task == "battle" and (result.status != "succeeded" or not verified_battle(result.metrics)):
+                if task == "battle" and (result.status != "succeeded" or not verified_battle(result.metrics, session.config.battle.max_searches)):
                     self.summary.update(final=None, net=None)
                     if result.reason == "search_limit_reached_without_target" and result.metrics.get("returned_home"):
                         balance = inventory(session.last_snapshot)
                         if balance == {**self.balance, "gold": self.balance["gold"] - result.metrics["search_cost_gold"]}:
                             session.pending.confirm(task)
+                            self.balance = balance
                             self.summary.update(final=balance, net={k: v - self.initial[k] for k, v in balance.items()})
+                            return replace(result, status="limited")
                     return replace(result, status="failed", reason="Battle incomplete: " + result.reason)
                 if result.status not in {"succeeded", "skipped"} and task != "donate":
                     return replace(result, status="failed")

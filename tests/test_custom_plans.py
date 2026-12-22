@@ -90,17 +90,28 @@ def test_goal_before_next_charge(tmp_path, monkeypatch, gold, goal, expected, re
 
 
 @pytest.mark.parametrize("second,expected", [("16063825", 16063825), ("26063825", None)])
-def test_truncated_gold_needs_matching_native_crops(second, expected):
+def test_truncated_gold_needs_matching_native_crops(second, expected, tmp_path, monkeypatch):
+    import numpy as np
     from autococ.vision import ScreenshotRecognizer, OCRText
     from unittest.mock import Mock
     config = load_config(Path(__file__).parents[1] / "config.example.toml")
     provider = Mock()
+    frame = np.zeros((1440, 2560, 3), dtype=np.uint8)
+    for x in range(2200, 2425, 30):
+        frame[60:90, x:x+18] = 255
+    path = tmp_path / "frame.png"
+    path.touch()
+    monkeypatch.setattr("autococ.vision.read_frame", lambda *args: frame)
+
     def read(path, box):
-        value = {2000: "16063 825", 2150: second}.get(box[0])
+        value = {2196: "16063 825", 2190: second}.get(box[0])
         return [OCRText(value, .99, box)] if value else []
+
     provider.recognize_line.side_effect = read
     reader = ScreenshotRecognizer(config.ocr, (1280, 720), provider=provider)
     reader.client_version = "19.32.21"
-    result, _ = reader._village_resources(Path("test.png"), [
+    result, evidence = reader._village_resources(path, [
         OCRText("063 825", .95, (1121, 22, 1221, 54))], (2560, 1440), new_home_hud=True)
     assert result["gold"] == expected
+    if expected:
+        assert evidence["gold"]["digit_count"] == 8

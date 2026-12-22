@@ -1340,7 +1340,21 @@ class ScreenshotRecognizer:
             template = read_template(template_path)
             if template is None:
                 continue
-            scores = cv2.matchTemplate(image[85:220, 20:72], template, cv2.TM_CCOEFF_NORMED)
+            strip = image[85:220, 20:72]
+            scores = cv2.matchTemplate(strip, template, cv2.TM_CCOEFF_NORMED)
+            # The ground is visible through the corners of the drop's bounding box.
+            # Require the opaque core to agree on position with the full silhouette.
+            if self.client_version == "19.32.21" and name in {"elixir", "dark_elixir"}:
+                _, whole, _, anchor = cv2.minMaxLoc(scores)
+                if .78 <= whole < .9:
+                    h, w = template.shape[:2]
+                    mask = np.zeros((h, w), np.uint8)
+                    cv2.ellipse(mask, (w // 2, h * 3 // 5), (w * 3 // 8, h // 3), 0, 0, 360, 255, -1)
+                    core = cv2.matchTemplate(strip, template, cv2.TM_CCOEFF_NORMED, mask=mask)
+                    core[~np.isfinite(core)] = -1
+                    _, score, _, match = cv2.minMaxLoc(core)
+                    if score >= .97 and math.dist(anchor, match) <= 2:
+                        scores = core
             _, score, _, location = cv2.minMaxLoc(scores)
             if not math.isfinite(score) or score < .9:
                 continue
@@ -1387,6 +1401,46 @@ class ScreenshotRecognizer:
                 evidence[name] = {**asdict(item), "source": source, "resource_icon": icon,
                                   "line_roi_at_1280x720": roi}
         return values, evidence
+
+    def _native_amount(self, path, center, right, *, hud=False):
+        """Count bright glyphs next to a verified HUD/loot icon before line OCR."""
+        import cv2
+        import numpy as np
+        read = getattr(self.provider, "recognize_line", None)
+        if not callable(read) or not path.is_file():
+            return None
+        image = read_frame(path, cv2.IMREAD_COLOR)
+        if image is None or image.shape[:2] != (1440, 2560):
+            return None
+        height = 24 if hud else 32
+        left = right - (440 if hud else 375)
+        crop = image[center-height:center+height, left:right]
+        mask = (crop.min(axis=2) > 215).astype(np.uint8)
+        boxes = sorted((int(x), int(w)) for x, _, w, h, area in cv2.connectedComponentsWithStats(mask)[2][1:]
+                       if height < h < height * 2 and 7 <= w <= height * 1.5 and area > 160)
+        if not 1 <= len(boxes) <= 9:
+            return None
+        start, end = left + boxes[0][0], left + sum(boxes[-1])
+        if not 2 <= right - end <= 28 or any(not 0 <= x - a - w <= 25
+                                              for (a, w), (x, _) in zip(boxes, boxes[1:])):
+            return None
+        readings = []
+        for pad in (4, 10, 7):
+            region = (start-pad, center-height+2, end+pad, center+height-2)
+            rows = read(path, region)
+            if len(rows) != 1 or not max(.9, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1:
+                continue
+            digits = re.sub(r"\s", "", rows[0].text)
+            if len(digits) != len(boxes) or not re.fullmatch("0|[1-9][0-9]*", digits):
+                continue
+            if readings and readings[0].text != digits:
+                return None
+            readings.append(OCRText(digits, rows[0].confidence, region))
+            if len(readings) == 2:
+                item = min(readings, key=lambda row: row.confidence)
+                return self._baseline_result(item, (2560, 1440)), {
+                    "digit_count": len(boxes), "native_reads": [asdict(row) for row in readings]}
+        return None
 
     def _settlement_observation(
         self, path: Path, texts: list[OCRText], resolution: tuple[int, int],
@@ -1447,6 +1501,14 @@ class ScreenshotRecognizer:
                     return None
                 return parse_resource_number(item.text)
 
+            if self.client_version == "19.32.21" and resolution == (2560, 1440):
+                native = self._native_amount(path, top + bottom, 2 * left - 8)
+                if native and amount(native[0]) is not None:
+                    item, proof = native
+                    loot[name] = amount(item)
+                    evidence["loot"][name] = {**asdict(item), **proof, "source": "native_digits",
+                                              "resource_icon": icon}
+                    continue
             candidates = [item for item in texts if amount(item) is not None]
             source = "full_ocr"
             if not candidates:
@@ -1665,6 +1727,14 @@ class ScreenshotRecognizer:
                 text = item.text.strip()
                 return parse_resource_number(text[1:].strip()) if text.startswith(("+", "＋")) else None
 
+            if self.client_version == "19.32.21" and resolution == (2560, 1440):
+                native = self._native_amount(path, top + bottom, 2 * left - 8)
+                if native and amount(native[0]) is not None:
+                    item, proof = native
+                    loot[name] = amount(item)
+                    evidence["loot"][name] = {**asdict(item), **proof, "source": "native_digits",
+                                              "resource_icon": icon}
+                    continue
             candidates = [item for item in texts if amount(item) is not None]
             source = "full_ocr"
             if not candidates:
@@ -2425,43 +2495,17 @@ class ScreenshotRecognizer:
                             tight_evidence = {"frame": str(path), "roi": list(tight_box),
                                               "full_fragments": segment_items,
                                               "fixed_line_readings": [asdict(item) for item in fixed_reads]}
-            if (new_home_hud and self.client_version == "19.32.21" and source == "full_ocr"
-                    and name in {"gold", "elixir"} and len(candidates) == len(row_items) == 2
-                    and source_resolution == (2560, 1440) and callable(getattr(self.provider, "recognize_line", None))):
-                pieces = sorted(row_items, key=lambda row: row.bbox[0])
-                digits = "".join(re.sub(r"\s", "", row.text) for row in pieces)
-                if (re.fullmatch(r"[1-9]\d{7}", digits) and 1090 <= pieces[0].bbox[0] <= 1115
-                        and -10 <= pieces[1].bbox[0] - pieces[0].bbox[2] <= 10):
-                    offset = 98 if name == "elixir" else 0
-                    reads = [self.provider.recognize_line(path, (x, 50 + offset, 2438, 101 + offset))
-                             for x in (2170, 2180)]
-                    if all(len(row) == 1 and .95 <= row[0].confidence <= 1 and
-                           re.sub(r"\s", "", row[0].text) == digits for row in reads):
-                        item = reads[0][0]
-                        candidates = [(item.confidence, int(digits), self._baseline_result(item, source_resolution))]
-                        source = "native_pair_confirmed"
-                        tight_evidence = {"native_reads": [asdict(row[0]) for row in reads],
-                                          "full_fragments": [asdict(row) for row in pieces]}
-            # A bright fill edge can hide the leading group from full-frame OCR.
-            # Accept a longer suffix match only with two independent native crops.
-            if (new_home_hud and self.client_version == "19.32.21" and source == "full_ocr"
-                    and name in {"gold", "elixir"} and len(candidates) == 1
-                    and source_resolution == (2560, 1440) and callable(getattr(self.provider, "recognize_line", None))):
-                fragment = re.sub(r"\s", "", candidates[0][2].text)
-                if 4 <= len(fragment) <= 7 and fragment.isdigit():
-                    offset = 98 if name == "elixir" else 0
-                    rows = [self.provider.recognize_line(path, (x, 50 + offset, 2438, 101 + offset))
-                            for x in (2000, 2150)]
-                    if all(len(row) == 1 and .95 <= row[0].confidence <= 1 for row in rows):
-                        numbers = [re.sub(r"\s", "", row[0].text) for row in rows]
-                        if (numbers[0] == numbers[1] and numbers[0].endswith(fragment)
-                                and len(numbers[0]) > len(fragment) and re.fullmatch(r"[1-9]\d{6,7}", numbers[0])):
-                            item = rows[0][0]
-                            candidates = [(item.confidence, int(numbers[0]), self._baseline_result(item, source_resolution))]
-                            source = "native_suffix_confirmed"
-                            tight_evidence = {"native_reads": [asdict(row[0]) for row in rows]}
-                    if source == "full_ocr" and fragment.startswith("0"):
-                        candidates = []
+            if (new_home_hud and self.client_version == "19.32.21"
+                    and source_resolution == (2560, 1440) and name != "gems"):
+                center = {"gold": 75, "elixir": 173, "dark_elixir": 272}[name]
+                native = self._native_amount(path, center, 2440, hud=True)
+                if native:
+                    item, proof = native
+                    candidates = [(item.confidence, int(item.text), item)]
+                    source = "native_digits"
+                    tight_evidence = proof
+                elif len(candidates) == 1 and re.match(r"^0\d", candidates[0][2].text):
+                    candidates = []
             if new_home_hud and source != "line_roi" and len(candidates) != 1:
                 # The new wide balance can be split into overlapping OCR fragments.
                 candidates = []

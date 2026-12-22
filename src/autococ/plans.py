@@ -56,12 +56,12 @@ def preview(plan):
     plan.validate()
     active = [t for t in plan.tasks if t.enabled and t.kind != "donate"]
     searches = min(plan.max_searches, plan.max_gold // PRICE,
-                   sum(min(t.max_searches, 2) * min(t.max_battles, t.goal.battles or t.max_battles)
+                   sum(t.max_searches * min(t.max_battles, t.goal.battles or t.max_battles)
                        for t in active if t.kind == "resources"))
     lines = [f"{plan.name}   ·   v{plan.version}   ·   {plan.max_duration_sec / 60:g} 分钟",
              f"最多搜敌 {searches} 次   /   {searches * PRICE:,} 金币"]
     for i, t in enumerate(active, 1):
         lines.append(f"{i:02}   {TASK_LABELS[t.kind]}    {target_text(t)}")
         if t.kind == "resources":
-            lines.append(f"       单边投放 · 上限 {t.max_battles} 场 · 每场最多 {min(2, t.max_searches)} 次搜敌")
+            lines.append(f"       单边投放 · 上限 {t.max_battles} 场 · 每场最多 {min(plan.max_searches, plan.max_gold // PRICE, t.max_searches)} 次搜敌")
     return "\n".join(lines)

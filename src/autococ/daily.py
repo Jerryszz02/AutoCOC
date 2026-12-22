@@ -643,8 +643,9 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                 progress("准备军队")
                 if guarded:
                     session.task_deadline = min(session.task_deadline, task_started_at + task.max_duration_sec)
+                    session.battle_search_limit = min(task.max_searches, session.searches_left)
                     session.config = replace(session.config, battle=replace(session.config.battle,
-                        max_searches=min(task.max_searches, session.searches_left, 2)))
+                        max_searches=session.battle_search_limit))
                     result = runner._handler("battle")(session)
                 else:
                     result = run_battle(session)
