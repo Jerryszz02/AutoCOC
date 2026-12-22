@@ -79,7 +79,7 @@ def test_goal_before_next_charge(tmp_path, monkeypatch, gold, goal, expected, re
             if task == "battle":
                 s.searches_left -= 1
                 runner.balance["gold"] += 10
-            return TaskResult(task, "succeeded", "ok", evidence=[frame.screenshot_path], metrics={"returned_home": True, "rounds_completed": 1})
+            return TaskResult(task, "succeeded", "ok", evidence=[frame.screenshot_path], metrics={"returned_home": True, "rounds_completed": 1, "inventory_reconciled": True})
         return run
 
     runner._handler = handle
@@ -87,3 +87,20 @@ def test_goal_before_next_charge(tmp_path, monkeypatch, gold, goal, expected, re
     assert calls == ["launch"] + ["battle"] * expected
     assert stats.task_results[-1].reason == reason
     assert stats.battles_completed == expected
+
+
+@pytest.mark.parametrize("second,expected", [("16063825", 16063825), ("26063825", None)])
+def test_truncated_gold_needs_matching_native_crops(second, expected):
+    from autococ.vision import ScreenshotRecognizer, OCRText
+    from unittest.mock import Mock
+    config = load_config(Path(__file__).parents[1] / "config.example.toml")
+    provider = Mock()
+    def read(path, box):
+        value = {2000: "16063 825", 2150: second}.get(box[0])
+        return [OCRText(value, .99, box)] if value else []
+    provider.recognize_line.side_effect = read
+    reader = ScreenshotRecognizer(config.ocr, (1280, 720), provider=provider)
+    reader.client_version = "19.32.21"
+    result, _ = reader._village_resources(Path("test.png"), [
+        OCRText("063 825", .95, (1121, 22, 1221, 54))], (2560, 1440), new_home_hud=True)
+    assert result["gold"] == expected

@@ -429,3 +429,28 @@ class GUITests(unittest.TestCase):
             "task_results": [{"task": "resources", "status": "failed", "reason": "interrupted by user"}]}})
         self.assertEqual(self.app.task_table.item("resources", "values")[1], "失败")
         self.assertEqual(self.app.task_table.item("collect", "values")[1], "未执行")
+
+    def test_named_plan_restart_drag_and_independent_duplicates(self):
+        from types import SimpleNamespace
+        for name in ("早间收集", "午间补库", "晚间刷资源"):
+            self.app.switch_plan(self.app.library[name])
+            self.app._save()
+        self.app._load()
+        for name in ("早间收集", "午间补库", "晚间刷资源"):
+            plan = self.app.library[name]
+            self.app.switch_plan(plan)
+            self.assertEqual(self.app._options().routine, plan)
+        self.app.selected_task.set("resources")
+        self.app.change_rows("copy")
+        key = self.app.selected_task.get()
+        self.app.task_fields[key]["battles"].set("1")
+        self.app.drag_id = key
+        with patch.object(self.app.queue, "identify_row", return_value="train"):
+            self.app.drop_row(SimpleNamespace(y=10))
+        self.assertEqual(self.app.task_order, [key, "train", "resources"])
+        self.app.start()
+        tasks = self.controller.start.call_args.args[1].routine.tasks
+        self.assertEqual([t.goal.battles for t in tasks], [1, None, 3])
+        self.app.task_fields[key]["battles"].set("2")
+        self.assertEqual(tasks[0].goal.battles, 1)
+        self.assertFalse(self.app.allow_advice.get())

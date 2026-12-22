@@ -215,7 +215,7 @@ def verified_unknown_tooltip(snapshot: SceneSnapshot, resource: str, proof: dict
 
 
 def read_resource_capacity(session, home: SceneSnapshot, resource: str) -> tuple[dict[str, object], SceneSnapshot, list[Path]]:
-    """Open one bounded HUD detail, verify it, close at the same safe point."""
+    """Open one bounded HUD detail, verify it and dismiss at the version-specific point."""
     if getattr(session, "client_version", None) not in {"18.647.2", "19.32.21"} or resource not in _LAYOUT:
         raise FlowError("Storage tooltip layout is unsupported for this client")
     if not _home_evidence(home, resource):
@@ -247,7 +247,7 @@ def read_resource_capacity(session, home: SceneSnapshot, resource: str) -> tuple
     if proof is None:
         raise FlowError(f"{resource} storage tooltip/Home navigation could not be verified; detail left untouched")
     if detail.scene == "unknown":
-        session.close_verified_resource_tooltip(detail, resource, point, proof)
+        session.close_verified_resource_tooltip(detail, resource, (980, 12) if session.client_version == "19.32.21" else point, proof)
     else:
         session.tap(detail, (980, 12) if session.client_version == "19.32.21" else point, reason=f"Close verified {resource} balance detail")
     before = home.observations["resources"]

@@ -149,7 +149,8 @@ def main(argv: list[str] | None = None) -> int:
                 runner = SingleRunner(config, manager.adb, device.serial, logger=logger, recovery=args.deepseek_recovery)
                 return _print_run(runner.run_profile("single"))
             from .single_round import queue_runner
-            runner = queue_runner(config, manager.adb, device.serial, logger=logger)
+            factory = queue_runner if config.routine else FlowRunner
+            runner = factory(config, manager.adb, device.serial, logger=logger)
             stats = runner.run_routine(config.routine) if config.routine else runner.run_profile(args.profile)
             return _print_run(stats)
 

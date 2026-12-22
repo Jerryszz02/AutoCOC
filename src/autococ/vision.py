@@ -2425,6 +2425,26 @@ class ScreenshotRecognizer:
                             tight_evidence = {"frame": str(path), "roi": list(tight_box),
                                               "full_fragments": segment_items,
                                               "fixed_line_readings": [asdict(item) for item in fixed_reads]}
+            # A bright fill edge can hide the leading group from full-frame OCR.
+            # Accept a longer suffix match only with two independent native crops.
+            if (new_home_hud and self.client_version == "19.32.21" and source == "full_ocr"
+                    and name in {"gold", "elixir"} and len(candidates) == 1
+                    and source_resolution == (2560, 1440) and callable(getattr(self.provider, "recognize_line", None))):
+                fragment = re.sub(r"\s", "", candidates[0][2].text)
+                if 4 <= len(fragment) <= 7 and fragment.isdigit():
+                    offset = 98 if name == "elixir" else 0
+                    rows = [self.provider.recognize_line(path, (x, 50 + offset, 2438, 101 + offset))
+                            for x in (2000, 2150)]
+                    if all(len(row) == 1 and .95 <= row[0].confidence <= 1 for row in rows):
+                        numbers = [re.sub(r"\s", "", row[0].text) for row in rows]
+                        if (numbers[0] == numbers[1] and numbers[0].endswith(fragment)
+                                and len(numbers[0]) > len(fragment) and re.fullmatch(r"[1-9]\d{6,7}", numbers[0])):
+                            item = rows[0][0]
+                            candidates = [(item.confidence, int(numbers[0]), self._baseline_result(item, source_resolution))]
+                            source = "native_suffix_confirmed"
+                            tight_evidence = {"native_reads": [asdict(row[0]) for row in rows]}
+                    if source == "full_ocr" and fragment.startswith("0"):
+                        candidates = []
             if new_home_hud and source != "line_roi" and len(candidates) != 1:
                 # The new wide balance can be split into overlapping OCR fragments.
                 candidates = []

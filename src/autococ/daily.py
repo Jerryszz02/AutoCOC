@@ -654,6 +654,9 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                 settled_home = (result.metrics.get("returned_home") is True and
                                 type(result.metrics.get("rounds_completed")) is int and
                                 result.metrics["rounds_completed"] == 1)
+                if guarded:
+                    settled_home = (settled_home and result.status == "succeeded"
+                                    and result.metrics.get("inventory_reconciled") is True)
                 if settled_home and battle_id not in seen_battles:
                     seen_battles.add(battle_id)
                     stats.battles_completed += 1

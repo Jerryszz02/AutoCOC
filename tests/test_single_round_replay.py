@@ -1,4 +1,4 @@
-"""Optional local regression using the private 96-frame 19.32.21 run."""
+"""Optional local regression using the first reconciled battle of a private 19.32.21 resource queue."""
 from collections import deque
 from dataclasses import replace
 import json
@@ -14,10 +14,15 @@ from autococ.config import load_config
 from autococ.vision import ScreenshotRecognizer
 
 
-@pytest.mark.skipif(not os.getenv("AUTOCOC_SINGLE_REPLAY"), reason="requires local 19.32.21 frames")
-def test_replay_single_round(tmp_path, monkeypatch):
-    source = Path(os.environ["AUTOCOC_SINGLE_REPLAY"])
+@pytest.mark.skipif(not os.getenv("AUTOCOC_QUEUE_REPLAY"), reason="requires local 19.32.21 frames")
+def test_replay_resource_queue(tmp_path, monkeypatch):
+    source = Path(os.environ["AUTOCOC_QUEUE_REPLAY"])
     events = [json.loads(line) for line in (source / "events.jsonl").read_text("utf8").splitlines()]
+    end = next(i for i, row in enumerate(events) if row["kind"] == "task_result"
+               and row["reason"] == "goal_progress_observed")
+    events = events[:end + 1]
+    original = next(row["metrics"] for row in events if row["kind"] == "task_result"
+                    and row["metrics"].get("receipt_kind") == "battle")
     timeline = deque(row for row in events if row["kind"] in {"observation", "tap", "back", "swipe"})
     config = load_config(single_round.ROOT / "config.example.toml")
     config = single_round.preset(replace(config, runtime=replace(config.runtime, dry_run=True)), searches=1)
@@ -69,14 +74,19 @@ def test_replay_single_round(tmp_path, monkeypatch):
 
     runner = single_round.SingleRunner(config, None, device.serial)
     runner.session_factory = factory
-    stats = runner.run_profile("single")
+    routine = replace(single_round.template(2), tasks=(replace(single_round.template(2).tasks[3], id="farm"),))
+    runner.config = replace(config, routine=routine)
+    stats = runner.run_routine(routine)
     assert not stats.failures, stats.stop_reason
     assert not timeline and device.pinches == 4
-    assert stats.battles_completed == stats.battles_won == 1
+    assert stats.battles_completed == stats.goals_completed == 1
     assert not (tmp_path / "pending.json").exists()
     assert runner.summary["recovery_stats"]["requests"] == 0
-    assert runner.summary["completed"] == list(single_round.TASKS)
-    assert stats.task_results[2].reason == "clan_castle_full"
-    assert runner.summary["core_complete"] and runner.summary["stars"] == 1
-    assert runner.summary["net"] == dict(gold=835344, elixir=807596, dark_elixir=8905, gems=0)
-    assert stats.task_results[-1].reason == "no_donation_requests_in_scanned_chat"
+    assert runner.summary["completed"] == ["launch", "battle"]
+    assert runner.summary["core_complete"]
+    battle = next(row.metrics for row in stats.task_results if row.metrics.get("receipt_kind") == "battle")
+    assert single_round.verified_battle(battle)
+    assert battle["inventory_delta"] == original["inventory_delta"]
+    assert runner.summary["net"] == original["inventory_delta"]
+    assert runner.summary["net"]["gems"] == 0
+    assert stats.task_results[-1].reason == "goal_reached"
