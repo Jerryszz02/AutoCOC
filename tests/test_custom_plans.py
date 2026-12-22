@@ -115,3 +115,17 @@ def test_truncated_gold_needs_matching_native_crops(second, expected, tmp_path, 
     assert result["gold"] == expected
     if expected:
         assert evidence["gold"]["digit_count"] == 8
+
+
+def test_single_edge_requires_long_supported_upper_sweep(monkeypatch):
+    import cv2
+    import numpy as np
+    from autococ import terrain
+    image = np.full((720, 1280, 3), (50, 115, 77), dtype=np.uint8)
+    monkeypatch.setattr(terrain, "read_frame", lambda path: image)
+    cv2.line(image, (300, 275), (500, 125), (25, 40, 180), 2)
+    assert not terrain.find_line_deployment_edges("single")
+    edges = terrain.find_line_deployment_edges("single", first_only=True)
+    assert len(edges) == 2 and all(e["edge"] == 0 for e in edges)
+    image[:] = 0
+    assert not terrain.find_line_deployment_edges("empty", first_only=True)

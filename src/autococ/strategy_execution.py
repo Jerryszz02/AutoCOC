@@ -299,7 +299,9 @@ def _terrain(session, frame: SceneSnapshot, receipt: dict,
     if _has_current_terrain(frame, needed):
         terrain = cached
     else:
-        frame, terrain = _prepare_two_edge_view(_DeadlineSession(session, deadline), frame, receipt)
+        guarded = _DeadlineSession(session, deadline)
+        guarded.first_edge_only = needed == {0} and getattr(session, "single_round", False) is True
+        frame, terrain = _prepare_two_edge_view(guarded, frame, receipt)
     _check(session, deadline)
     if not terrain or not _has_edges(terrain, needed):
         raise FlowError("No verified deployment boundary")

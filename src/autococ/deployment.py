@@ -780,8 +780,13 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
             continue
         terrain = find_line_deployment_edges(current.screenshot_path,
                                              baseline_resolution=session.config.game.baseline_resolution)
+        if not terrain and getattr(session, "first_edge_only", False) is True and not fast_scan:
+            terrain = find_line_deployment_edges(current.screenshot_path, first_only=True,
+                                                  baseline_resolution=session.config.game.baseline_resolution)
         if not terrain:
-            failure_reason = "Two current deployment boundaries could not be verified"
+            failure_reason = ("First deployment boundary could not be verified"
+                              if getattr(session, "first_edge_only", False) is True else
+                              "Two current deployment boundaries could not be verified")
             if fast_scan:
                 receipt.setdefault("line_boundary_scan", []).append({
                     "frame": str(current.screenshot_path), "status": "no_boundary",

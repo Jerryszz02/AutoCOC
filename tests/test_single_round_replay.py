@@ -16,6 +16,7 @@ from autococ.vision import ScreenshotRecognizer
 
 @pytest.mark.skipif(not os.getenv("AUTOCOC_QUEUE_REPLAY"), reason="requires local 19.32.21 frames")
 def test_replay_resource_queue(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     source = Path(os.environ["AUTOCOC_QUEUE_REPLAY"])
     events = [json.loads(line) for line in (source / "events.jsonl").read_text("utf8").splitlines()]
     end = next(i for i, row in enumerate(events) if row["kind"] == "task_result"

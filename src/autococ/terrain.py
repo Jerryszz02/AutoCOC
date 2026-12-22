@@ -34,7 +34,7 @@ def measure_cloud_cover(screenshot_path: str | Path) -> dict:
             "joint_map_threshold": .1, "control_threshold": .5}
 
 
-def find_line_deployment_edges(screenshot_path: str | Path, *, baseline_resolution=(1280, 720)) -> list[dict]:
+def find_line_deployment_edges(screenshot_path: str | Path, *, baseline_resolution=(1280, 720), first_only=False) -> list[dict]:
     """Two western flanks offset outside current red boundaries, without panning."""
     import cv2
     import numpy as np
@@ -92,6 +92,16 @@ def find_line_deployment_edges(screenshot_path: str | Path, *, baseline_resoluti
             frontier = (250 if edge == 0 else 430) - intercept
             candidates[edge].append((frontier / slope, slope, intercept,
                                      [(round(xs[0] - 32), int(ys[0])), (round(xs[-1] - 32), int(ys[-1]))]))
+    # A first-edge-only strategy never taps the lower flank. Require a long
+    # supported sweep on the upper flank, with the same frontier vetoes.
+    if first_only and candidates[0]:
+        upper = min(candidates[0], key=lambda item: item[0])
+        if upper[3][1][1] - upper[3][0][1] >= 40:
+            return [{"edge": 0, "point": list(scale_point(point, from_resolution=(1280, 720),
+                                                            to_resolution=baseline_resolution)),
+                     "evidence": {"method": "current_red_boundary_offset", "frame": str(screenshot_path),
+                                  "slope": upper[1], "intercept": upper[2], "horizontal_clearance": 32,
+                                  "flank": "first_only"}} for point in upper[3]]
     if not all(candidates.values()):
         return []
     upper, lower = (min(candidates[edge], key=lambda item: item[0]) for edge in (0, 1))
