@@ -1343,7 +1343,9 @@ def _verified_regular_defeat_allows_capacity(result: dict | None, version=None) 
                 not math.isfinite(icon["confidence"]) or not .9 <= icon["confidence"] <= 1 or
                 not valid_box(icon_box) or proof.get("resource_icon") != icon or
                 template_name != f"settlement_{resource}.png" or
-                icon.get("comparison") != expected_comparison):
+                not (icon.get("comparison") == expected_comparison
+                     or version == "19.32.21" and resource in {"gold", "elixir"}
+                     and icon.get("comparison") == "opaque_loot_body" and icon["confidence"] >= .94)):
             return False
         icon_y[resource] = icon_box[1]
     if len(set(icon_y.values())) != len(visible) or sorted(icon_y, key=icon_y.get) != visible:

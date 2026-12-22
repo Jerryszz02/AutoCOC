@@ -1525,6 +1525,18 @@ class ScreenshotRecognizer:
             scores = cv2.matchTemplate(image[290:455, 655:735], template, cv2.TM_CCOEFF_NORMED, mask=mask)
             scores[~np.isfinite(scores)] = -1
             _, score, _, location = cv2.minMaxLoc(scores)
+            comparison = "opaque_drop_body" if mask is not None else "full_template"
+            if (self.client_version == "19.32.21" and name in {"gold", "elixir"}
+                    and .84 <= score < .9 and template.shape[:2] == (45, 41)):
+                # Transparent corners pick up buildings. The opaque centre
+                # must independently nominate the same row and position.
+                body = np.zeros(template.shape[:2], dtype=np.uint8)
+                cv2.ellipse(body, (20, 22), (17, 18), 0, 0, 360, 255, -1)
+                refined = cv2.matchTemplate(image[290:455, 655:735], template, cv2.TM_CCOEFF_NORMED, mask=body)
+                refined[~np.isfinite(refined)] = -1
+                _, peak, _, point = cv2.minMaxLoc(refined)
+                if peak >= .94 and point == location:
+                    score, scores, comparison = peak, np.maximum(scores, refined), "opaque_loot_body"
             icon_scores[name] = float(score)
             if score < .9:
                 continue
@@ -1537,7 +1549,7 @@ class ScreenshotRecognizer:
                 continue
             box = (x + 655, y + 290, x + 655 + template.shape[1], y + 290 + template.shape[0])
             icons[name] = {"bbox_at_1280x720": box, "confidence": float(score), "template": str(template_path),
-                           "comparison": "opaque_drop_body" if mask is not None else "full_template"}
+                           "comparison": comparison}
         for name, icon in icons.items():
             left, top, right, bottom = icon["bbox_at_1280x720"]
             roi = (left - 195, top - 4, left - 2, bottom + 2)
