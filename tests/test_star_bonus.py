@@ -148,4 +148,3 @@ def test_no_replay_and_no_other_context(tmp_path, session):
     with pytest.raises(FlowError, match="不重复点击"):
         finish_star_bonus(session, first, [], {})
     session.tap.assert_called_once()
-

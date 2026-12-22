@@ -1322,6 +1322,27 @@ class SceneTests(unittest.TestCase):
         # Neither unknown result nor victory is silently assigned zero stars/bonus.
         self.assertEqual(unknown_result.scene, "unknown")
 
+    def test_losses_merged_with_clan_name_needs_independent_read(self):
+        import cv2
+        import numpy as np
+
+        provider = Mock()
+        vision = ScreenshotRecognizer(provider=provider)
+        vision.client_version = "19.32.21"
+        texts = [OCRText("失败", .99, (608, 194, 671, 236)),
+                 OCRText("您得到了", .99, (600, 287, 669, 312)),
+                 OCRText("ABC损耗的部队：", .99, (570, 463, 686, 486)),
+                 OCRText("回营", .99, (622, 608, 659, 632))]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "label.png"
+            cv2.imencode(".png", np.zeros((720, 1280, 3), dtype=np.uint8))[1].tofile(path)
+            for label, score, expected in (("损耗的部队：", .99, True), ("额外奖励", .99, False),
+                                           ("损耗的部队：", .82, False)):
+                provider.recognize_line.return_value = [OCRText(label, score, (589, 463, 692, 486))]
+                result = vision._settlement_observation(path, texts, (1280, 720))
+                self.assertEqual("losses" in result["evidence"]["anchors"], expected)
+                self.assertIsNone(result["bonus"]["gold"])
+
     def test_settlement_dark_icon_ignores_map_background_but_rejects_duplicates(self) -> None:
         import json
         import cv2

@@ -1650,6 +1650,21 @@ class ScreenshotRecognizer:
                     matches.append(item)
             if matches:
                 anchors[name] = asdict(max(matches, key=lambda item: item.confidence))
+        if (self.client_version == "19.32.21" and anchors.keys() == {"defeat", "received", "return"}
+                and callable(getattr(self.provider, "recognize_line", None))):
+            # The darkened clan name can be joined to the left of the foreground label.
+            merged = [item for item in texts if self._in_observed_roi(item, (550, 450, 735, 495))
+                      and .95 <= item.confidence <= 1
+                      and re.fullmatch(r"[a-z]+损耗的部队", normalize_label(item.text))]
+            if len(merged) == 1:
+                roi = (589, 463, 692, 486)
+                native = scale_box(roi, from_resolution=(1280, 720), to_resolution=resolution)
+                reads = self.provider.recognize_line(path, native)
+                if (len(reads) == 1 and reads[0].bbox == native and .95 <= reads[0].confidence <= 1
+                        and normalize_label(reads[0].text) == "损耗的部队"):
+                    anchors["losses"] = {**asdict(self._baseline_result(reads[0], resolution)),
+                                         "source": "current_title_line_roi", "frame": str(path),
+                                         "line_roi_at_1280x720": roi}
         if ("received" not in anchors and {"defeat", "losses", "return"} <= anchors.keys()
                 and "victory" not in anchors):
             # In the current two-row defeat layout, a clan name behind the title
@@ -1832,7 +1847,9 @@ class ScreenshotRecognizer:
 
         timers = [item for item in texts if self._in_observed_roi(item, (530, 30, 750, 95)) and parse_countdown(item.text) is not None]
         timer = max(timers, key=lambda item: item.confidence) if timers else None
-        image = cv2.resize(read_frame(path, cv2.IMREAD_COLOR), (1280, 720), interpolation=cv2.INTER_AREA)
+        original = read_frame(path, cv2.IMREAD_COLOR)
+        resolution = (original.shape[1], original.shape[0])
+        image = cv2.resize(original, (1280, 720), interpolation=cv2.INTER_AREA)
         count_texts = list(texts)
         local_count_proofs: dict[OCRText, dict[str, object]] = {}
         local_count_conflicts: set[OCRText] = set()
@@ -2292,9 +2309,40 @@ class ScreenshotRecognizer:
                         boxes.append(candidate["box"])
 
         if self.client_version == "19.32.21":
+            # A cyan map may join the last troop to the siege header while full
+            # OCR misses its count. Require independent edges, a current portrait
+            # and matching native-resolution reads before restoring a missing card.
+            from .unit_catalog import recognize_card_identity
+            if scene == SCENE_BATTLE and callable(getattr(self.provider, "recognize_line", None)):
+                for x in np.flatnonzero(edge_direction >= 450):
+                    left, right = int(x), int(x) + 88
+                    if (right > 1277 or edge_direction[right - 1] > -450
+                            or any(min(b[2], right) > max(b[0], left) for b in boxes)
+                            or not supported_sides(left, right) or colored_bottom(left, right) != 711
+                            or any(self._in_observed_roi(t, (left, 588, right, 627)) for t in count_texts)):
+                        continue
+                    box = (left, 595, right, 711)
+                    portrait = recognize_card_identity(image, box, "troop", surface="battle",
+                                                       client_version=self.client_version)
+                    if (not portrait.get("version_verified") or portrait["unit_id"] != "archer"
+                            or portrait["confidence"] < .97):
+                        continue
+                    rois = [(right - width, 595, right, 619) for width in (44, 36)]
+                    native = [scale_box(roi, from_resolution=(1280, 720), to_resolution=resolution)
+                              for roi in rois]
+                    lines = [self.provider.recognize_line(path, roi) for roi in native]
+                    if not all(len(line) == 1 and line[0].bbox == roi and .97 <= line[0].confidence <= 1
+                               and re.fullmatch(r"[xX×]2", line[0].text.strip())
+                               for line, roi in zip(lines, native)):
+                        continue
+                    count = self._baseline_result(lines[0][0], resolution)
+                    count_texts.append(count)
+                    local_count_proofs[count] = {"source": "bordered_archer_header", "frame": str(path),
+                                                 "native_rois": native, "readings": [asdict(v[0]) for v in lines]}
+                    boxes.append(box)
+
             # A map-coloured strip can extend a header to its neighbour's
             # edge. Collapse only a nested pair for the same current card.
-            from .unit_catalog import recognize_card_identity
             for inner in tuple(boxes):
                 left, top, right, bottom = inner
                 if not 86 <= right - left <= 90 or not supported_sides(left, right):
