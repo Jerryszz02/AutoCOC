@@ -47,7 +47,7 @@ class GoalConfig:
     battles: int | None = None
 
     def validate(self):
-        if type(self.match_any) is not bool or set(self.resource_targets or ()) & set(self.full_resources or ()):
+        if type(self.match_any) is not bool:
             raise ConfigError("Choose one target per resource and a boolean match_any")
         if self.battles is not None:
             _integer(self.battles, "goal.battles", 1)
@@ -59,6 +59,8 @@ class GoalConfig:
             _integer(value, f"goal.resource_targets.{key}", 1)
         if not isinstance(self.full_resources, (tuple, list)) or any(x not in RESOURCES for x in self.full_resources):
             raise ConfigError("goal.full_resources contains an unknown resource")
+        if set(self.resource_targets) & set(self.full_resources):
+            raise ConfigError("同一资源只能选库存数值或满仓")
         if len(set(self.full_resources)) != len(self.full_resources):
             raise ConfigError("goal.full_resources contains duplicates")
         if self.target is not None:

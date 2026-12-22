@@ -231,6 +231,8 @@ def prepare_queue(config):
     tasks = []
     for t in routine.tasks:
         if t.enabled and t.kind == "resources":
+            if not (t.goal.resource_targets or t.goal.full_resources or t.goal.battles):
+                t = replace(t, goal=replace(t.goal, battles=t.max_battles))
             if t.strategy_file:
                 path = (config.source_path.resolve().parent / t.strategy_file).resolve()
                 if path.read_bytes() != Path(safe.battle.strategy_file).read_bytes():

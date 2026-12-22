@@ -18,13 +18,16 @@ from .config import VisionAgentConfig, load_config
 from .desktop import (DesktopController, RunOptions, STRATEGY_LABELS, TASK_LABELS, desktop_config, display_reason, display_status,
                       load_options, report_history, report_text, save_options, settings_path)
 from .errors import AutoCOCError
+from .plan_editor import PlanEditor
 from .routine_config import (BATTLE_KINDS, TASK_KINDS, GoalConfig, ResourceFilter,
                              RoutineConfig, TaskSpec, default_routine)
 
 
 BG, CARD, INK, MUTED, ACCENT = "#eef2f6", "#ffffff", "#172b3a", "#607381", "#147d73"
 RESOURCE_LABELS = {"gold": "金币", "elixir": "圣水", "dark_elixir": "黑油", "gems": "宝石"}
-class AutoCOCApp:
+
+
+class AutoCOCApp(PlanEditor):
     def __init__(self, root: tk.Tk, config_path: Path, *, controller: DesktopController | None = None) -> None:
         self.root = root
         self.config_path = config_path.resolve()
@@ -40,7 +43,7 @@ class AutoCOCApp:
         self.preview_image = None
         self.editors: list[ttk.Widget] = []
         root.title("AutoCOC · 部落助手")
-        root.geometry("1100x820")
+        root.geometry("1190x840")
         root.minsize(940, 650)
         root.configure(bg=BG)
         root.option_add("*Font", ("Microsoft YaHei UI", 10))
@@ -60,13 +63,15 @@ class AutoCOCApp:
         style.configure("Title.TLabel", font=("Microsoft YaHei UI", 12, "bold"))
         style.configure("TCheckbutton", background=CARD, foreground=INK, padding=(0, 4))
         style.map("TCheckbutton", background=[("active", CARD)])
-        style.configure("TButton", padding=(12, 7), font=("Microsoft YaHei UI", 10))
+        style.configure("TButton", background="#e5eeef", foreground=INK, borderwidth=0, padding=(12, 7), font=("Microsoft YaHei UI", 10))
         style.configure("Accent.TButton", background=ACCENT, foreground="white", borderwidth=0)
         style.map("Accent.TButton", background=[("disabled", "#95aaa8"), ("active", "#0d685f")])
         style.configure("Treeview", rowheight=29, background=CARD, fieldbackground=CARD, foreground=INK)
         style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 10, "bold"), padding=5)
         style.configure("TNotebook", background=BG, borderwidth=0)
-        style.configure("TNotebook.Tab", padding=(15, 8))
+        style.configure("TNotebook.Tab", padding=(18, 9), background=BG, foreground=MUTED)
+        style.map("TNotebook.Tab", foreground=[("selected", ACCENT)], background=[("selected", CARD)])
+        style.map("Treeview", background=[("selected", "#d8efea")], foreground=[("selected", "#10544c")])
         style.configure("TEntry", padding=5)
 
     def _build(self) -> None:
@@ -76,7 +81,7 @@ class AutoCOCApp:
         tk.Label(header, text="AutoCOC", bg=INK, fg="white", font=("Segoe UI", 22, "bold")).pack(side="left")
         self.badge = tk.Label(header, text="离线待命", bg="#284956", fg="#b7ece0", padx=14, pady=5)
         self.badge.pack(side="right")
-        self.status = tk.StringVar(value="选择任务后开始；默认离线预演。")
+        self.status = tk.StringVar(value="选择方案或编辑下方队列。默认离线预演，不会操作游戏。")
         tk.Label(self.root, textvariable=self.status, bg="#dcece9", fg="#18564f", anchor="w",
                  padx=24, pady=9).pack(fill="x")
         self.pages = ttk.Notebook(self.root)
@@ -84,8 +89,8 @@ class AutoCOCApp:
         run_page = ttk.Frame(self.pages)
         settings_page = ttk.Frame(self.pages)
         data_page = ttk.Frame(self.pages)
-        self.pages.add(run_page, text="运行")
-        self.pages.add(settings_page, text="配置")
+        self.pages.add(run_page, text="日常方案")
+        self.pages.add(settings_page, text="任务设置")
         self.pages.add(data_page, text="数据工具")
         picker_card = ttk.Frame(data_page, style="Card.TFrame", padding=18)
         picker_card.pack(fill="x", padx=12, pady=12)
@@ -116,16 +121,13 @@ class AutoCOCApp:
         run_page.rowconfigure(0, weight=1)
         left = ttk.Frame(run_page, style="Card.TFrame", padding=16)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        ttk.Label(left, text="本次任务", style="Title.TLabel").pack(anchor="w")
+        self.build_plans(left)
         buttons = ttk.Frame(left, style="Card.TFrame")
         buttons.pack(side="bottom", fill="x", pady=(8, 0))
         self.allow_advice = tk.BooleanVar(value=False)
         self.advice_button = ttk.Checkbutton(
-            buttons, variable=self.allow_advice, text="单轮异常时向 DeepSeek 发遮挡图（2次/轮，3次/天，8秒）")
+            buttons, variable=self.allow_advice, text="异常恢复 · 向 DeepSeek 发送遮挡图（默认关）")
         self.advice_button.pack(side="top", anchor="w")
-        self.single_button = ttk.Button(buttons, text="单轮日常 · ≤3600 金币",
-                                        command=lambda: self.start(single=True))
-        self.single_button.pack(side="top", fill="x", pady=3)
         self.start_button = ttk.Button(buttons, text="开始预演", style="Accent.TButton", command=self.start)
         self.start_button.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.stop_button = ttk.Button(buttons, text="停止", command=self.stop, state="disabled")
@@ -133,19 +135,8 @@ class AutoCOCApp:
         self.task_order = list(TASK_KINDS)
         self.task_kinds = {kind: kind for kind in TASK_KINDS}
         self.task_vars = {kind: tk.BooleanVar(value=False) for kind in TASK_KINDS}
-        self.task_rows = ttk.Frame(left, style="Card.TFrame")
-        self.task_rows.pack(fill="x", pady=(12, 5))
-        move_buttons = ttk.Frame(left, style="Card.TFrame")
-        move_buttons.pack(fill="x", pady=(0, 8))
-        self.up_button = ttk.Button(move_buttons, text="上移", command=lambda: self._move_task(-1))
-        self.up_button.pack(side="left", padx=(0, 5))
-        self.down_button = ttk.Button(move_buttons, text="下移", command=lambda: self._move_task(1))
-        self.down_button.pack(side="left")
         self.selected_task = tk.StringVar(value="resources")
         self._render_tasks()
-        ttk.Label(left, text="捐兵窗口识别尚待实机校准；无法核验时会报告未支持。",
-                  style="Muted.TLabel", wraplength=265).pack(anchor="w", pady=(6, 12))
-
         right = ttk.Frame(run_page)
         right.grid(row=0, column=1, sticky="nsew")
         right.columnconfigure(0, weight=1)
@@ -172,7 +163,7 @@ class AutoCOCApp:
         self.counters["skipped"] = tk.StringVar(value="0")
         task_card = ttk.Frame(right, style="Card.TFrame", padding=8)
         task_card.grid(row=3, column=0, sticky="nsew")
-        self.task_table = ttk.Treeview(task_card, columns=("task", "status", "reason"), show="headings", height=3)
+        self.task_table = ttk.Treeview(task_card, columns=("task", "status", "reason"), show="headings", height=5)
         for col, title, width in (("task", "任务", 110), ("status", "状态", 75), ("reason", "结果说明", 330)):
             self.task_table.heading(col, text=title)
             self.task_table.column(col, width=width, minwidth=50, stretch=col == "reason")
@@ -296,6 +287,7 @@ class AutoCOCApp:
         ttk.Label(agent_card, text="continuous：战前规划后连续投放。enhanced：接口保留，尚未开放。\n"
                   "模型或布局未验收时会拒绝投放；旧打法需关闭本开关。", style="Muted.TLabel").grid(
                       row=9, column=0, columnspan=4, sticky="w", pady=6)
+        self.build_budget(left)
         self.editors = [self.mode_box, self.save_button, self.up_button, self.down_button, self.advice_button]
         footer = tk.Frame(self.root, bg=BG, padx=18, pady=5)
         footer.pack(fill="x")
@@ -309,17 +301,18 @@ class AutoCOCApp:
         self._task_labels = {task_id: TASK_LABELS[self.task_kinds[task_id]] +
                              (f"（{task_id}）" if task_id != self.task_kinds[task_id] else "")
                              for task_id in self.task_order}
-        for widget in self.task_rows.winfo_children():
-            widget.destroy()
-        self.task_editors = []
-        for row, kind in enumerate(self.task_order):
-            label = self._task_labels[kind]
-            check = ttk.Checkbutton(self.task_rows, text=label, variable=self.task_vars[kind])
-            check.grid(row=row, column=0, sticky="w")
-            setting = ttk.Button(self.task_rows, text="设置", width=5,
-                                 command=lambda name=kind: self._open_task_config(name))
-            setting.grid(row=row, column=1, padx=5)
-            self.task_editors.extend((check, setting))
+        self.task_editors = self.plan_controls
+        self.queue.delete(*self.queue.get_children())
+        for i, key in enumerate(self.task_order, 1):
+            kind = self.task_kinds[key]
+            enabled = self.task_vars[key].get() and kind != "donate"
+            label = TASK_LABELS[kind] + ("   ·   已暂停" if kind == "donate" else "")
+            self.queue.insert("", "end", iid=key, text="  ✓" if enabled else "  ○",
+                              values=("", f"{i:02}    {label}"), tags=("on" if enabled else "off",))
+        self.queue.tag_configure("off", foreground=MUTED)
+        if self.selected_task.get() in self.task_order:
+            self.queue.selection_set(self.selected_task.get())
+            self.queue.see(self.selected_task.get())
         if hasattr(self, "task_choice"):
             self.task_choice.configure(values=tuple(self._task_labels[task_id] for task_id in self.task_order))
             self.selected_task_label.set(self._task_labels.get(self.selected_task.get(), ""))
@@ -379,7 +372,7 @@ class AutoCOCApp:
             return
         kind = self.task_kinds[task_id]
         values = self.task_fields.setdefault(task_id, {})
-        defaults = {"strategy": "two_edge", "strategy_file": "", "max_battles": "10", "minutes": "30",
+        defaults = {"battles": "", "match_any": "0", "stop_on_goal": "0", "continue_on_limit": "0", "strategy": "two_edge", "strategy_file": "", "max_battles": "10", "minutes": "30",
                     "searches": "30", "filter": "1", "gold": "", "elixir": "", "dark_elixir": "", "total": "300000",
                     "target_gold": "", "target_elixir": "", "target_dark_elixir": "", "full_resources": "",
                     "adapter_path": "", "target": "", "building_type": "", "free_reward_target": ""}
@@ -445,6 +438,12 @@ class AutoCOCApp:
         goal_frame.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(8, 0))
         ttk.Label(goal_frame, text="完成目标", style="Title.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 5))
         if kind == "resources":
+            ttk.Label(goal_frame, text="指定场数（与库存二选一）").grid(row=4, column=0, sticky="w")
+            ttk.Entry(goal_frame, textvariable=values["battles"], width=12).grid(row=4, column=1)
+            for i, (key, label) in enumerate((("match_any", "任一库存达标即停"), ("stop_on_goal", "达标结束整轮"),
+                                              ("continue_on_limit", "任务超限后继续下一项"))):
+                ttk.Checkbutton(goal_frame, text=label, variable=values[key], onvalue="1", offvalue="0").grid(
+                    row=i+1, column=4, sticky="w", padx=12)
             for row, (key, label) in enumerate((("target_gold", "金币库存"), ("target_elixir", "圣水库存"),
                                                  ("target_dark_elixir", "黑油库存")), 1):
                 ttk.Label(goal_frame, text=label).grid(row=row, column=0, sticky="w", pady=2)
@@ -560,7 +559,7 @@ class AutoCOCApp:
             except (AutoCOCError, OSError) as exc:
                 self._log(f"界面方案读取失败，使用基础配置：{exc}")
                 options = RunOptions.from_config(config)
-            self._apply(options)
+            self.load_plans(options)
             resolved = desktop_config(self.config_path, options)
             self.report_dir = resolved.runtime.report_dir
             transport = f"MuMu 原生通道 · 实例 {config.mumu.instance_index}" if config.mumu else "ADB 通道"
@@ -585,25 +584,27 @@ class AutoCOCApp:
         self.agent_jev.set(agent.jev_enabled)
         for key, variable in self.agent_values.items():
             variable.set(str(getattr(agent, key)))
+        self.base_options = options
         routine = options.routine or default_routine(config)
+        self.plan_name.set(routine.name)
+        self.search_cap.set(str(routine.max_searches))
+        self.gold_cap.set(str(routine.max_gold))
         self.task_kinds = {task.id: task.kind for task in routine.tasks}
         self.task_order = [task.id for task in routine.tasks]
         self.task_fields = {}
         self.full_flags = {}
         self._strategy_contents = {}
         self._editor_task = None
-        for kind in TASK_KINDS:
-            if kind not in self.task_kinds:
-                self.task_kinds[kind] = kind
-                self.task_order.append(kind)
-        self.task_vars = {task_id: tk.BooleanVar(value=next((task.enabled for task in routine.tasks if task.id == task_id), False))
+        self.task_vars = {task_id: tk.BooleanVar(value=next((task.enabled and task.kind != "donate" for task in routine.tasks if task.id == task_id), False))
                           for task_id in self.task_order}
         self._render_tasks()
         for task in routine.tasks:
             self.selected_task.set(task.id)
             fields = self.task_fields[task.id]
             rf, goal = task.resource_filter, task.goal
-            entries = {"strategy": task.strategy, "strategy_file": task.strategy_file,
+            entries = {"battles": goal.battles, "match_any": int(goal.match_any),
+                       "stop_on_goal": int(task.stop_on_goal), "continue_on_limit": int(task.continue_on_limit),
+                       "strategy": task.strategy, "strategy_file": task.strategy_file,
                        "max_battles": task.max_battles, "minutes": f"{task.max_duration_sec / 60:g}",
                        "searches": task.max_searches, "filter": int(rf.enabled),
                        "gold": rf.min_gold, "elixir": rf.min_elixir, "dark_elixir": rf.min_dark_elixir,
@@ -626,6 +627,19 @@ class AutoCOCApp:
         self._strategy_contents = {}
         self._editor_task = None
         self.selected_task.set("resources" if "resources" in self.task_kinds else self.task_order[0])
+        self._render_tasks()
+        self.queue.yview_moveto(0)
+        self._preview_rows(routine)
+
+    def _preview_rows(self, routine):
+        from .plans import target_text, preview
+        self.task_table.delete(*self.task_table.get_children())
+        for task in routine.tasks:
+            if task.enabled and task.kind != "donate":
+                self.task_table.insert("", "end", iid=task.id, values=(
+                    TASK_LABELS[task.kind], "待运行", target_text(task)))
+        self.run_label.set(routine.name + "   /   本轮计划")
+        self.progress_label.set(preview(routine).splitlines()[1])
         self._mode_changed()
 
     def _options(self) -> RunOptions:
@@ -642,7 +656,7 @@ class AutoCOCApp:
         for task_id in self.task_order:
             kind = self.task_kinds[task_id]
             values = self.task_fields[task_id]
-            goal = GoalConfig(
+            goal = GoalConfig(battles=optional(values["battles"].get()), match_any=values["match_any"].get() == "1",
                 resource_targets={name: int(values["target_" + name].get()) for name in
                                   ("gold", "elixir", "dark_elixir") if values["target_" + name].get().strip()},
                 full_resources=tuple(item.strip() for item in values["full_resources"].get().split(",") if item.strip()),
@@ -659,11 +673,15 @@ class AutoCOCApp:
                 max_battles=int(values["max_battles"].get()),
                 max_duration_sec=seconds(values["minutes"].get(), "任务时长"),
                 max_searches=int(values["searches"].get()), resource_filter=resource_filter, goal=goal,
+                stop_on_goal=values["stop_on_goal"].get() == "1",
+                continue_on_limit=values["continue_on_limit"].get() == "1",
                 free_reward_target=values["free_reward_target"].get().strip()))
-        routine = RoutineConfig(tuple(routine_tasks),
+        routine = RoutineConfig(tuple(routine_tasks), name=self.plan_name.get(),
+                                max_searches=int(self.search_cap.get()), max_gold=int(self.gold_cap.get()),
+                                max_duration_sec=seconds(self.values["minutes"].get(), "最长运行"),
                                 maintenance_interval_sec=seconds(self.values["maintenance"].get(), "维护间隔", True))
         routine.validate()
-        if not any(task.enabled for task in routine.tasks):
+        if not any(task.enabled and task.kind != "donate" for task in routine.tasks):
             raise ValueError("请至少勾选一项本次任务")
         tasks = ("launch",) + tuple(dict.fromkeys(self.task_kinds[task_id] for task_id in self.task_order
                                                     if self.task_kinds[task_id] in ("collect", "request", "donate", "train")
@@ -687,31 +705,35 @@ class AutoCOCApp:
 
     def _mode_changed(self, event=None) -> None:
         offline = self.mode.get() == "离线预演"
-        self.single_button.configure(text="单轮日常 · 预演" if offline else "单轮日常 · 实机 ≤3600 金币")
-        self.start_button.configure(text="开始预演" if offline else "开始实机执行")
+        self.start_button.configure(text="运行一轮 · 预演" if offline else "运行一轮 · 实机")
         self.mode_note.set("不连接模拟器，不操作游戏。" if offline else "连接指定设备，执行勾选的游戏任务。")
         self.badge.configure(text="离线待命" if offline else "实机待命")
 
     def _save(self) -> None:
         try:
-            save_options(settings_path(self.config_path), self._options())
+            from .plans import save_library
+            import shutil
+            options = self._options()
+            path = settings_path(self.config_path)
+            if path.exists() and not self.library_path.exists():
+                backup = path.with_suffix(".backup.desktop.json")
+                if not backup.exists():
+                    shutil.copy2(path, backup)
+            self.library[options.routine.name] = options.routine
+            save_library(self.library_path, self.library)
+            save_options(path, options)
+            self.plan_box.configure(values=list(self.library))
+            self._preview_rows(options.routine)
             self.status.set("界面方案已保存。下次打开仍默认离线预演。")
         except (AutoCOCError, OSError, ValueError) as exc:
             messagebox.showerror("无法保存方案", str(exc), parent=self.root)
 
-    def start(self, *, single=False) -> None:
+    def start(self):
         try:
-            if single:
-                from .single_round import TASKS
-                task_ids = TASKS
-                offline = self.mode.get() == "离线预演"
-                self.controller.start_single(self.config_path, serial=self.values["serial"].get(),
-                                             dry_run=offline, recovery=self.allow_advice.get())
-            else:
-                options = self._options()
-                offline = options.dry_run
-                task_ids = [spec.id for spec in options.routine.tasks if spec.enabled]
-                self.controller.start(self.config_path, options)
+            options = self._options()
+            offline = options.dry_run
+            task_ids = [spec.id for spec in options.routine.tasks if spec.enabled and spec.kind != "donate"]
+            self.controller.start(self.config_path, options, recovery=self.allow_advice.get())
         except (AutoCOCError, OSError, ValueError, RuntimeError) as exc:
             messagebox.showerror("无法开始任务", str(exc), parent=self.root)
             return
@@ -725,7 +747,7 @@ class AutoCOCApp:
         for value in self.counters.values():
             value.set("0")
         self.run_label.set("当前任务 · 准备运行")
-        self.progress_label.set("等待首场战斗")
+        self.progress_label.set("正在检查方案" if offline else "正在核对版本和主村库存")
         self.status.set("离线预演中：不连接模拟器。" if offline else "正在连接指定设备…")
         self.badge.configure(text="离线预演中" if offline else "实机运行中")
         self.tabs.select(0)
@@ -879,6 +901,8 @@ class AutoCOCApp:
             if "goals_completed" in event.get("metrics", {}):
                 self.counters["goals_completed"].set(str(event["metrics"]["goals_completed"]))
             state = "running" if kind == "task_started" else event["status"]
+            if kind == "task_started":
+                self.run_label.set("执行中   ·   " + self._task_label(task))
             status_text = display_status(state, event.get("reason", ""))
             if self.task_table.exists(task):
                 self.task_table.item(task, values=(self._task_label(task), status_text, display_reason(event.get("reason", ""))))
@@ -886,6 +910,14 @@ class AutoCOCApp:
         elif kind == "finished":
             payload = event["summary"]
             self._show_counts(payload)
+            net = payload.get("provenance", {}).get("single_round", {}).get("net")
+            if net:
+                self.progress_label.set("本轮净增    " + "     ".join(
+                    f"{RESOURCE_LABELS.get(k, k)} {v:+,}" for k, v in net.items()))
+            elif payload.get("mode") == "dry-run" and payload.get("provenance", {}).get("plan"):
+                from .plans import preview
+                from .routine_config import routine_from_dict
+                self.progress_label.set(preview(routine_from_dict(payload["provenance"]["plan"])).splitlines()[1])
             final_tasks = {result["task"]: result for result in payload.get("task_results", [])}
             for task in self.task_table.get_children():
                 result = final_tasks.get(task)
@@ -893,6 +925,7 @@ class AutoCOCApp:
                 reason = display_reason(result["reason"]) if result else "运行已结束"
                 self.task_table.item(task, values=(self._task_label(task), state, reason))
             self.report_path = event["report"]
+            self.run_label.set("预演完成" if payload["mode"] == "dry-run" else display_reason(payload["stop_reason"]))
             offline = payload["mode"] == "dry-run"
             stopped = "interrupted" in payload.get("stop_reason", "")
             self.badge.configure(text="已停止" if stopped else "运行失败" if payload["failures"] else "预演完成" if offline else "运行结束")

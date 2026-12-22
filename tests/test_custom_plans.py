@@ -1,0 +1,89 @@
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+import time
+
+import pytest
+
+from autococ.config import load_config
+from autococ.errors import CapabilityUnavailable, FlowError
+from autococ.objectives import resource_progress
+from autococ.plans import load_library, preview, save_library
+from autococ.queue_lock import run_lock
+from autococ.reporting import TaskResult
+from autococ.routine_config import GoalConfig, RoutineConfig, TaskSpec
+from autococ.single_round import SingleRunner, prepare_queue, template
+
+
+def test_full_or_numeric():
+    goal = GoalConfig(resource_targets={"gold": 100}, full_resources=("elixir",))
+    frame = SimpleNamespace(scene="village", confidence=1, screenshot_path=Path("test"),
+        observations={"resources": {"gold": 99, "elixir": 50}, "resource_source": "village_inventory",
+                      "resource_capacities": {"elixir": 50}})
+    task = TaskSpec("farm", "resources", goal=goal)
+    assert not resource_progress(frame, task).completed
+    assert resource_progress(frame, replace(task, goal=replace(goal, match_any=True))).completed
+    frame.observations["resource_capacities"].clear()
+    with pytest.raises(CapabilityUnavailable):
+        resource_progress(frame, task)
+
+
+def test_named_plans(tmp_path):
+    path = tmp_path / "plans.json"
+    plans = [RoutineConfig((TaskSpec("gather", "collect"),), name="早间"),
+             template(1), RoutineConfig((TaskSpec("a", "resources", goal=GoalConfig(battles=2)),
+                 TaskSpec("b", "resources", goal=GoalConfig(full_resources=("gold",)))), name="晚间")]
+    save_library(path, {plan.name: plan for plan in plans})
+    assert list(load_library(path).values()) == plans
+    assert "0 金币" in preview(plans[0])
+    assert "1,800 金币" in preview(plans[1])
+    assert "2 场" in preview(plans[2]) and "金币满仓" in preview(plans[2])
+
+
+def test_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    with run_lock(), pytest.raises(FlowError):
+        with run_lock():
+            pytest.fail()
+    with run_lock():
+        pass
+
+
+@pytest.mark.parametrize("gold,goal,expected,reason", [
+    (3600, GoalConfig(battles=2), 2, "goal_reached"),
+    (1800, GoalConfig(battles=2), 1, "task_limit_reached"),
+    (3600, GoalConfig(resource_targets={"gold": 100}), 0, "goal_reached"),
+    (3600, GoalConfig(resource_targets={"gold": 120}), 2, "goal_reached"),
+])
+def test_goal_before_next_charge(tmp_path, monkeypatch, gold, goal, expected, reason):
+    from autococ import daily, flow
+    config = load_config(Path(__file__).parents[1] / "config.example.toml")
+    routine = RoutineConfig((TaskSpec("farm", "resources", max_battles=2, goal=goal),), max_gold=gold)
+    cfg = prepare_queue(replace(config, routine=routine, runtime=replace(config.runtime, dry_run=True)))
+    runner = SingleRunner(replace(cfg, runtime=replace(cfg.runtime, dry_run=False, report_dir=tmp_path)), None, "test")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    runner.balance = {"gold": 100}
+    frame = SimpleNamespace(scene="village", confidence=1, screenshot_path=tmp_path/"test.png",
+        observations={"resources": runner.balance, "resource_source": "village_inventory", "village_type": "home"})
+    session = SimpleNamespace(last_snapshot=frame, begin_task=lambda: None, deadline=time.monotonic()+900,
+                              task_deadline=time.monotonic()+600, events_path=None, close=lambda: None)
+    runner.session_factory = lambda *args, **kw: session
+    runner._record_event = lambda *args: True
+    monkeypatch.setattr(daily, "read_progress", lambda s, t: resource_progress(frame, t))
+    monkeypatch.setattr(flow, "return_to_village", lambda s: frame)
+    calls = []
+
+    def handle(task):
+        def run(s):
+            calls.append(task)
+            if task == "battle":
+                s.searches_left -= 1
+                runner.balance["gold"] += 10
+            return TaskResult(task, "succeeded", "ok", evidence=[frame.screenshot_path], metrics={"returned_home": True, "rounds_completed": 1})
+        return run
+
+    runner._handler = handle
+    stats = runner.run_routine(cfg.routine)
+    assert calls == ["launch"] + ["battle"] * expected
+    assert stats.task_results[-1].reason == reason
+    assert stats.battles_completed == expected

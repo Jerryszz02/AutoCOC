@@ -24,9 +24,10 @@ _LAYOUT = {
 
 _MODERN = {
     key: ((1150, 37 + dy), 60 + dy, (867, 1215),
-          (906, 60 + dy, 1002, 89 + dy), (1072, 62 + dy, 1204, 88 + dy))
-    for key, dy in zip(_LAYOUT, (0, 49, 98))
+          (906, 60 + dy, 1002, 89 + dy), (1072 if key == 'gold' else 1064, 62 + dy, 1204, 88 + dy))
+    for key, dy in zip(("gold", "elixir"), (0, 49))
 }
+_MODERN["dark_elixir"] = ((1150, 137), 158, (913, 1260), (952, 158, 1048, 187), (1144, 160, 1250, 186))
 
 
 def _valid_confidence(value: object, minimum: float) -> bool:

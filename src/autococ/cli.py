@@ -8,7 +8,6 @@ from datetime import datetime
 import json
 from pathlib import Path
 import sys
-import tomllib
 from uuid import uuid4
 
 from .capture import CaptureClient
@@ -82,17 +81,8 @@ def main(argv: list[str] | None = None) -> int:
                                 "donation": "live window calibration pending"}, ensure_ascii=False, indent=2))
             return 0
         if args.routine:
-            path = args.routine.resolve()
-            payload = json.loads(path.read_text(encoding="utf-8")) if path.suffix.lower() == ".json" else tomllib.loads(path.read_text(encoding="utf-8"))
-            routine = routine_from_dict(payload.get("routine", payload) if isinstance(payload, dict) else payload)
-            # All routine file references are made absolute at import, retaining their own file base.
-            tasks = []
-            for task in routine.tasks:
-                def absolute(value):
-                    return str((path.parent / value).resolve()) if value and not Path(value).is_absolute() else value
-                tasks.append(replace(task, strategy_file=absolute(task.strategy_file),
-                                     goal=replace(task.goal, adapter_path=absolute(task.goal.adapter_path))))
-            config = replace(config, routine=replace(routine, tasks=tuple(tasks)))
+            from .plans import read_plan
+            config = replace(config, routine=read_plan(args.routine.resolve()))
         if args.strategy is not None:
             config = replace(config, battle=replace(config.battle, strategy=args.strategy, strategy_file=""))
         if args.strategy_file:
@@ -110,6 +100,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.dry_run:
             config = replace(config, runtime=replace(config.runtime, dry_run=True))
         if args.daily_once:
+            if config.routine:
+                raise ValueError("配置已指定队列，不能与固定单轮模板同时使用")
             from .single_round import preset, SingleRunner
             config = preset(config, searches=1 if args.single_search else 2)
         if config.routine and args.command == "run":
@@ -225,6 +217,9 @@ def _print_run(stats: RunStats) -> int:
                   f"金币 {net['gold']:+,}  圣水 {net['elixir']:+,}  黑油 {net['dark_elixir']:+,}  宝石 {net['gems']:+,}")
         if stats.mode == "live" and not summary["core_complete"]:
             return 1
+    if stats.provenance.get("plan"):
+        from .plans import preview
+        print(preview(routine_from_dict(stats.provenance["plan"])))
     if stats.profile == "daily":
         print(f"Battles completed: {stats.battles_completed}; won: {stats.battles_won}; goals completed: {stats.goals_completed}")
     if stats.failures or any(result.status in {"failed", "not_supported", "limited"} for result in stats.task_results):
