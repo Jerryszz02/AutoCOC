@@ -2316,12 +2316,12 @@ class ScreenshotRecognizer:
             if scene == SCENE_BATTLE and callable(getattr(self.provider, "recognize_line", None)):
                 for x in np.flatnonzero(edge_direction >= 450):
                     left, right = int(x), int(x) + 88
+                    box = (left, 595, right, 711)
                     if (right > 1277 or edge_direction[right - 1] > -450
-                            or any(min(b[2], right) > max(b[0], left) for b in boxes)
+                            or any(b != box and min(b[2], right) > max(b[0], left) for b in boxes)
                             or not supported_sides(left, right) or colored_bottom(left, right) != 711
                             or any(self._in_observed_roi(t, (left, 588, right, 627)) for t in count_texts)):
                         continue
-                    box = (left, 595, right, 711)
                     portrait = recognize_card_identity(image, box, "troop", surface="battle",
                                                        client_version=self.client_version)
                     if (not portrait.get("version_verified") or portrait["unit_id"] != "archer"
@@ -2339,7 +2339,8 @@ class ScreenshotRecognizer:
                     count_texts.append(count)
                     local_count_proofs[count] = {"source": "bordered_archer_header", "frame": str(path),
                                                  "native_rois": native, "readings": [asdict(v[0]) for v in lines]}
-                    boxes.append(box)
+                    if box not in boxes:
+                        boxes.append(box)
 
             # A map-coloured strip can extend a header to its neighbour's
             # edge. Collapse only a nested pair for the same current card.

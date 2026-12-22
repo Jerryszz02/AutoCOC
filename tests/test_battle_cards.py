@@ -26,10 +26,12 @@ class BattleCardTests(unittest.TestCase):
         vision.client_version = "19.32.21"
         with TemporaryDirectory() as folder, patch("autococ.unit_catalog.recognize_card_identity") as identify:
             path = Path(folder) / "toolbar.png"
-            for case in ("complete", "conflict", "unverified", "missing_side", "existing_count"):
+            for case in ("complete", "existing_box", "conflict", "unverified", "missing_side", "existing_count"):
                 with self.subTest(case=case):
                     image = np.zeros((720, 1280, 3), dtype=np.uint8)
-                    image[595:711, 306:394] = image[595:619, 300:450] = (255, 180, 70)
+                    image[595:711, 306:394] = (255, 180, 70)
+                    if case != "existing_box":
+                        image[595:619, 300:450] = (255, 180, 70)
                     if case == "missing_side":
                         image[625:695, 300:330] = 0
                     cv2.imencode(".png", image)[1].tofile(path)
@@ -41,7 +43,7 @@ class BattleCardTests(unittest.TestCase):
                     texts = [OCRText("x0", .97, (360, 595, 391, 617))] if case == "existing_count" else []
                     slots = vision._battle_observation(path, texts, "battle")["slots"]
                     self.assertEqual([s["point"] for s in slots if s["count"] == 2],
-                                     [[350, 653]] if case == "complete" else [])
+                                     [[350, 653]] if case in ("complete", "existing_box") else [])
 
     def test_current_archer_battle_template_is_bound_to_live_preview(self) -> None:
         from autococ.unit_catalog import template_manifest
