@@ -1,2 +1,7 @@
 # Preserve the byte hashes of this task's copied evidence on every platform.
 /docs/evidence/batch01-20261028/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+
+# Preserve checksummed OCR and calibration bytes on Windows checkouts.
+/assets/picker/18.647.2/calibration.json text eol=lf
+/tests/fixtures/event_rewards_18_647_2/shifted_after_swipe_2.ocr.json text eol=lf
+/tests/fixtures/event_rewards_18_647_2/shifted_read_only_1.ocr.json text eol=lf

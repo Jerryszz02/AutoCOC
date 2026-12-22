@@ -202,6 +202,11 @@ def run_battle(session: GameSession) -> TaskResult:
             if required_buildings and session.native is None:
                 raise FlowError("Targeted strategy minimum zoom requires the MuMu native transport")
         evidence.append(home.screenshot_path)
+        if getattr(session, "single_round", False) is True:
+            from .single_round import read_inventory
+            if read_inventory(session, home, evidence) != session.expected_balance:
+                raise FlowError("Pre-search inventory changed")
+            home = session.last_snapshot
         metrics["resources_before"] = home.observations.get("resources")
         verified_before = None
         if line_mode:
@@ -724,6 +729,9 @@ def run_battle(session: GameSession) -> TaskResult:
         metrics.update(returned_home=True, rounds_completed=1, victory=None)
         if vision_mode:
             progress("战斗完成")
+        if getattr(session, "single_round", False) is True:
+            read_inventory(session, home_after, evidence)
+            home_after = session.last_snapshot
         metrics["resources_after"] = home_after.observations.get("resources")
         if line_mode:
             observed = metrics["settlement_observed"] or {}

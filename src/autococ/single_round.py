@@ -288,13 +288,14 @@ class SingleRunner(FlowRunner):
                 if result.status != "succeeded":
                     return result
                 home = session.last_snapshot
-                self.initial = self.balance = inventory(home)
-                if inventory(session.observe("initial-balance")) != self.initial:
+                self.initial = self.balance = read_inventory(session, home, result.evidence)
+                if read_inventory(session, session.observe("initial-balance"), result.evidence) != self.initial:
                     raise FlowError("Initial balances not stable")
             else:
                 home = return_to_village(session)
-                if inventory(home) != self.balance:
+                if read_inventory(session, home, []) != self.balance:
                     raise FlowError("Inventory changed between verified tasks")
+                session.expected_balance = self.balance
                 session.boundary = None
                 session.event("single_checkpoint", task=task, state="started", completed=self.completed)
                 result = handler(session)

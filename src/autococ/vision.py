@@ -2425,6 +2425,23 @@ class ScreenshotRecognizer:
                             tight_evidence = {"frame": str(path), "roi": list(tight_box),
                                               "full_fragments": segment_items,
                                               "fixed_line_readings": [asdict(item) for item in fixed_reads]}
+            if (new_home_hud and self.client_version == "19.32.21" and source == "full_ocr"
+                    and name in {"gold", "elixir"} and len(candidates) == len(row_items) == 2
+                    and source_resolution == (2560, 1440) and callable(getattr(self.provider, "recognize_line", None))):
+                pieces = sorted(row_items, key=lambda row: row.bbox[0])
+                digits = "".join(re.sub(r"\s", "", row.text) for row in pieces)
+                if (re.fullmatch(r"[1-9]\d{7}", digits) and 1090 <= pieces[0].bbox[0] <= 1115
+                        and -10 <= pieces[1].bbox[0] - pieces[0].bbox[2] <= 10):
+                    offset = 98 if name == "elixir" else 0
+                    reads = [self.provider.recognize_line(path, (x, 50 + offset, 2438, 101 + offset))
+                             for x in (2170, 2180)]
+                    if all(len(row) == 1 and .95 <= row[0].confidence <= 1 and
+                           re.sub(r"\s", "", row[0].text) == digits for row in reads):
+                        item = reads[0][0]
+                        candidates = [(item.confidence, int(digits), self._baseline_result(item, source_resolution))]
+                        source = "native_pair_confirmed"
+                        tight_evidence = {"native_reads": [asdict(row[0]) for row in reads],
+                                          "full_fragments": [asdict(row) for row in pieces]}
             # A bright fill edge can hide the leading group from full-frame OCR.
             # Accept a longer suffix match only with two independent native crops.
             if (new_home_hud and self.client_version == "19.32.21" and source == "full_ocr"
