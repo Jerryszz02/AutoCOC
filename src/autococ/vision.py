@@ -457,7 +457,7 @@ class ScreenshotRecognizer:
                             and resolution == (2560, 1440)):
                         hud_recheck = self._recheck_home_hud(path, texts, resolution)
                         if hud_recheck:
-                            anchors, extra = hud_recheck
+                            anchors, extra, regions = hud_recheck
                     if anchors is not None:
                         resources, evidence = self._village_resources(
                             path, texts, resolution, new_home_hud=True)
@@ -481,7 +481,7 @@ class ScreenshotRecognizer:
                                 "builder": asdict(builder[0]), "resources": anchors,
                             }
                             if hud_recheck:
-                                home_hud_proof["hud_roi_recheck"] = [1950, 0, 2560, 550]
+                                home_hud_proof["hud_roi_recheck"] = regions
                             current_home_resources = (resources, evidence)
                             scene, confidence, reasons = SCENE_VILLAGE, .9, [
                                 "home_battle_icon", "builder_hud", "four_full_resource_rows"]
@@ -2484,10 +2484,30 @@ class ScreenshotRecognizer:
 
     def _recheck_home_hud(self, path, texts, resolution):
         """Recover a single missing row from four independently located HUD labels."""
-        region = (1950, 0, 2560, 550)
-        rows = [self._baseline_result(row, resolution) for row in self.provider.recognize(path, region)]
-        anchors = _current_home_full_ocr_resources(rows, path, resolution, None)
-        if not anchors:
+        regions = []
+        candidates = {}
+        for region in ((1950, 0, 2560, 550), (1970, 0, 2560, 510)):
+            regions.append(list(region))
+            rows = [self._baseline_result(row, resolution) for row in self.provider.recognize(path, region)]
+            for name, roi in RESOURCE_ROIS.items():
+                located = [row for row in rows if row.bbox and self._in_observed_roi(row, roi)
+                           and .9 <= row.confidence <= 1]
+                if not located and name in candidates and candidates[name].confidence >= .95:
+                    continue
+                if len(located) != 1 or parse_resource_number(located[0].text) is None:
+                    return None
+                item = located[0]
+                if name in candidates:
+                    previous = candidates[name]
+                    if parse_resource_number(previous.text) != parse_resource_number(item.text):
+                        return None
+                    if previous.confidence >= item.confidence:
+                        continue
+                candidates[name] = item
+            anchors = _current_home_full_ocr_resources(list(candidates.values()), path, resolution, None)
+            if anchors:
+                break
+        else:
             return None
         extra = []
         missing = 0
@@ -2503,7 +2523,7 @@ class ScreenshotRecognizer:
             item = OCRText(**anchors[name]["ocr"])
             if item not in texts:
                 extra.append(item)
-        return (anchors, extra) if missing <= 1 else None
+        return (anchors, extra, regions) if missing <= 1 else None
 
     def _village_resources(
         self, path: Path, results: list[OCRText], source_resolution: tuple[int, int],
