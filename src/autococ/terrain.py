@@ -340,10 +340,42 @@ def blue_floor_probe(path, baseline_resolution):
     y = round(intercept - .75 * x)
     if not (support[intercept, col] >= 108 and 780 <= intercept <= 1020
             and 480 <= x <= 879 and 280 <= y <= 600):
-        return None
+        return _pale_tile_probe(tile, red, peak, baseline_resolution)
     point = scale_point((x - 54, y), from_resolution=(2560, 1440), to_resolution=baseline_resolution)
     return {"point": list(point), "evidence": {"method": "blue_floor_ridge",
             "columns": int(support[intercept, col]), "intercept": intercept}}
+
+
+def _pale_tile_probe(tile, red, peak, baseline_resolution):
+    """Check both tile colours and a clear patch outside a thin red boundary."""
+    import cv2
+    import numpy as np
+
+    blue, green, r = cv2.split(tile)
+    outer = ((green >= 160) & (green - blue >= 5) & (green - blue <= 45)
+             & (blue - r >= 8) & (blue - r <= 45))
+    inner = (green > 140) & (green - blue > 10) & (np.abs(blue - r) < 14)
+    y, x = np.where((peak > 85) & (red[6:-6] > 40) & outer[:-12] & inner[12:])
+    if len(x) < 95:
+        return None
+    votes = np.zeros((1400, 520), np.uint8)
+    votes[np.rint(y + 226 + (x + 420) * .75).astype(int), x] = 1
+    hits = cv2.dilate(votes, np.ones((5, 1), np.uint8))
+    support = cv2.boxFilter(hits, cv2.CV_32F, (101, 1), normalize=False,
+                            borderType=cv2.BORDER_CONSTANT)
+    intercepts, cols = np.where(support >= 95)
+    rows = np.rint(intercepts - 220 - .75 * (cols + 420)).astype(int)
+    valid = ((intercepts >= 815) & (intercepts <= 950) & (cols >= 70) & (cols <= 459)
+             & (rows >= 60) & (rows <= 380))
+    coverage = cv2.boxFilter(outer.astype(np.float32), -1, (23, 23))
+    for i in np.argsort(-support[intercepts, cols]):
+        if not valid[i] or coverage[rows[i], cols[i] - 54] < .95:
+            continue
+        x, y = int(cols[i]) + 420 - 54, int(rows[i]) + 220
+        point = scale_point((x, y), from_resolution=(2560, 1440), to_resolution=baseline_resolution)
+        return {"point": list(point), "evidence": {"method": "pale_tile_ridge",
+                "columns": int(support[intercepts[i], cols[i]]), "intercept": int(intercepts[i])}}
+    return None
 
 
 def find_clear_ground_probes(

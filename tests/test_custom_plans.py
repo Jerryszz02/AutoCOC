@@ -149,6 +149,26 @@ def test_blue_floor_requires_supported_ridge(monkeypatch):
     assert result["evidence"]["columns"] >= 108
 
 
+def test_pale_tile_probe_requires_distinct_sides_and_clear_point(monkeypatch):
+    import cv2
+    import numpy as np
+    from autococ import terrain
+
+    image = np.full((1440, 2560, 3), (187, 214, 157), dtype=np.uint8)
+    monkeypatch.setattr(terrain, "read_frame", lambda path: image)
+    cv2.line(image, (600, 442), (800, 292), (90, 113, 200), 2)
+    assert terrain.blue_floor_probe("same-side", (1280, 720)) is None
+    cv2.fillConvexPoly(image, np.array([(600, 444), (800, 294), (800, 530), (600, 530)]),
+                       (157, 187, 157))
+    result = terrain.blue_floor_probe("two-sides", (1280, 720))
+    assert result["evidence"]["method"] == "pale_tile_ridge"
+    assert result["evidence"]["columns"] >= 95
+    x, y = result["point"]
+    assert 422 < y + .75 * x < 430
+    cv2.line(image, (546, 442), (746, 292), (0, 0, 0), 16)
+    assert terrain.blue_floor_probe("covered", (1280, 720)) is None
+
+
 def test_small_grass_probe_excludes_flat_ground_and_interior(monkeypatch):
     import numpy as np
     from autococ import terrain
