@@ -161,6 +161,7 @@ class PlanEditor:
                 self.task_fields[key] = {k: tk.StringVar(value=v.get()) for k, v in self.task_fields[selected].items()}
         self.selected_task.set(key)
         self._render_tasks()
+        self.refresh_plan()
 
     def select_row(self, event):
         selected = self.queue.selection()
@@ -173,6 +174,7 @@ class PlanEditor:
             if self.task_kinds[key] != "donate":
                 self.task_vars[key].set(not self.task_vars[key].get())
                 self._render_tasks()
+                self.refresh_plan()
 
     def press_row(self, event):
         row = self.queue.identify_row(event.y)
@@ -193,3 +195,4 @@ class PlanEditor:
             self.task_order.insert(index, origin)
             self.selected_task.set(origin)
             self._render_tasks()
+            self.refresh_plan()

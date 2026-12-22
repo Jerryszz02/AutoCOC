@@ -50,6 +50,9 @@ class AutoCOCApp(PlanEditor):
         self._style()
         self._build()
         self._load()
+        self.pages.bind("<<NotebookTabChanged>>", lambda _: self.refresh_plan() if self.pages.index("current") == 0 else None)
+        for variable in (self.search_cap, self.gold_cap, self.values["minutes"]):
+            variable.trace_add("write", lambda *_: self.refresh_plan())
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(100, self._poll)
 
@@ -327,6 +330,7 @@ class AutoCOCApp(PlanEditor):
         if 0 <= other < len(self.task_order):
             self.task_order[index], self.task_order[other] = self.task_order[other], self.task_order[index]
             self._render_tasks()
+            self.refresh_plan()
 
     def _open_task_config(self, kind: str) -> None:
         self.selected_task.set(kind)
@@ -630,6 +634,16 @@ class AutoCOCApp(PlanEditor):
         self._render_tasks()
         self.queue.yview_moveto(0)
         self._preview_rows(routine)
+        self._mode_changed()
+
+    def refresh_plan(self):
+        if self.active or not getattr(self, "task_fields", None) or self.closing:
+            return
+        try:
+            self._preview_rows(self._options().routine)
+        except (AutoCOCError, ValueError, KeyError) as exc:
+            self.task_table.delete(*self.task_table.get_children())
+            self.progress_label.set(str(exc))
 
     def _preview_rows(self, routine):
         from .plans import target_text, preview
@@ -640,7 +654,6 @@ class AutoCOCApp(PlanEditor):
                     TASK_LABELS[task.kind], "待运行", target_text(task)))
         self.run_label.set(routine.name + "   /   本轮计划")
         self.progress_label.set(preview(routine).splitlines()[1])
-        self._mode_changed()
 
     def _options(self) -> RunOptions:
         def seconds(value: str, name: str, allow_zero: bool = False) -> int:
@@ -723,6 +736,7 @@ class AutoCOCApp(PlanEditor):
             save_library(self.library_path, self.library)
             save_options(path, options)
             self.plan_box.configure(values=list(self.library))
+            self.base_options = options
             self._preview_rows(options.routine)
             self.status.set("界面方案已保存。下次打开仍默认离线预演。")
         except (AutoCOCError, OSError, ValueError) as exc:
