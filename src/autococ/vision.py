@@ -2486,13 +2486,22 @@ class ScreenshotRecognizer:
         """Recover a single missing row from four independently located HUD labels."""
         regions = []
         candidates = {}
+        for name, roi in RESOURCE_ROIS.items():
+            original = [item for item in texts if item.bbox and self._in_observed_roi(item, roi)
+                        and item.confidence >= .9]
+            if len(original) > 1 or (original and parse_resource_number(original[0].text) is None):
+                return None
+            if original:
+                candidates[name] = original[0]
+        if len(candidates) < 3:
+            return None
         for region in ((1950, 0, 2560, 550), (1970, 0, 2560, 510)):
             regions.append(list(region))
             rows = [self._baseline_result(row, resolution) for row in self.provider.recognize(path, region)]
             for name, roi in RESOURCE_ROIS.items():
                 located = [row for row in rows if row.bbox and self._in_observed_roi(row, roi)
                            and .9 <= row.confidence <= 1]
-                if not located and name in candidates and candidates[name].confidence >= .95:
+                if not located and len(regions) > 1 and name in candidates and candidates[name].confidence >= .95:
                     continue
                 if len(located) != 1 or parse_resource_number(located[0].text) is None:
                     return None
@@ -2510,20 +2519,11 @@ class ScreenshotRecognizer:
         else:
             return None
         extra = []
-        missing = 0
-        for name, roi in RESOURCE_ROIS.items():
-            original = [item for item in texts if item.bbox and self._in_observed_roi(item, roi)
-                        and item.confidence >= .9]
-            if not original:
-                missing += 1
-            elif len(original) != 1 or parse_resource_number(original[0].text) != anchors[name]["value"]:
-                return None
-            if original and original[0].confidence >= .95:
-                anchors[name]["ocr"] = asdict(original[0])
+        for name in RESOURCE_ROIS:
             item = OCRText(**anchors[name]["ocr"])
             if item not in texts:
                 extra.append(item)
-        return (anchors, extra, regions) if missing <= 1 else None
+        return anchors, extra, regions
 
     def _village_resources(
         self, path: Path, results: list[OCRText], source_resolution: tuple[int, int],

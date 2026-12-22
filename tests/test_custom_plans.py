@@ -223,6 +223,7 @@ def test_home_roi_recheck_needs_three_matching_rows_and_no_conflict(tmp_path):
     strong = provider.recognize.return_value
     weak = [*strong[:2], replace(strong[2], confidence=.92), strong[3]]
     provider.recognize.side_effect = [weak, strong[2:]]
-    assert check(rows[1:])[0]["dark_elixir"]["value"] == 113
+    weak_full = [rows[1], replace(rows[2], confidence=.91), rows[3]]
+    assert check(weak_full)[0]["dark_elixir"]["value"] == 113
     provider.recognize.side_effect = [weak, [replace(strong[2], text="999")]]
-    assert check(rows[1:]) is None
+    assert check(weak_full) is None
