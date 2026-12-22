@@ -113,6 +113,9 @@ def main(argv: list[str] | None = None) -> int:
             from .single_round import preset, SingleRunner
             config = preset(config, searches=1 if args.single_search else 2)
         if config.routine and args.command == "run":
+            from .single_round import prepare_queue
+            if not config.runtime.dry_run:
+                config = prepare_queue(config)
             from .daily import validate_routine_files
             validate_routine_files(config, config.routine)
         elif args.command == "run" and config.battle.strategy_file:
@@ -153,7 +156,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.daily_once:
                 runner = SingleRunner(config, manager.adb, device.serial, logger=logger, recovery=args.deepseek_recovery)
                 return _print_run(runner.run_profile("single"))
-            runner = FlowRunner(config, manager.adb, device.serial, logger=logger)
+            from .single_round import queue_runner
+            runner = queue_runner(config, manager.adb, device.serial, logger=logger)
             stats = runner.run_routine(config.routine) if config.routine else runner.run_profile(args.profile)
             return _print_run(stats)
 
@@ -223,7 +227,7 @@ def _print_run(stats: RunStats) -> int:
             return 1
     if stats.profile == "daily":
         print(f"Battles completed: {stats.battles_completed}; won: {stats.battles_won}; goals completed: {stats.goals_completed}")
-    if stats.failures or any(result.status in {"failed", "not_supported"} for result in stats.task_results):
+    if stats.failures or any(result.status in {"failed", "not_supported", "limited"} for result in stats.task_results):
         return 1
     if stats.mode == "dry-run":
         return 0

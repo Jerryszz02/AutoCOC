@@ -43,7 +43,16 @@ class GoalConfig:
     target: int | None = None
     building_type: str = ""
 
+    match_any: bool = False
+    battles: int | None = None
+
     def validate(self):
+        if type(self.match_any) is not bool or set(self.resource_targets or ()) & set(self.full_resources or ()):
+            raise ConfigError("Choose one target per resource and a boolean match_any")
+        if self.battles is not None:
+            _integer(self.battles, "goal.battles", 1)
+            if self.resource_targets or self.full_resources:
+                raise ConfigError("Choose battle count or inventory targets")
         if not isinstance(self.resource_targets, dict) or set(self.resource_targets) - set(RESOURCES):
             raise ConfigError("goal.resource_targets supports gold, elixir and dark_elixir")
         for key, value in self.resource_targets.items():
@@ -73,6 +82,8 @@ class TaskSpec:
     resource_filter: ResourceFilter = field(default=_DEFAULT_RESOURCE_FILTER)
     goal: GoalConfig = field(default_factory=GoalConfig)
     free_reward_target: str = ""
+    stop_on_goal: bool = False
+    continue_on_limit: bool = False
 
     def __post_init__(self):
         if self.resource_filter is _DEFAULT_RESOURCE_FILTER:
@@ -103,6 +114,8 @@ class TaskSpec:
             raise ConfigError("task resource_filter and goal must use their shared definitions")
         self.resource_filter.validate()
         self.goal.validate()
+        if type(self.stop_on_goal) is not bool or type(self.continue_on_limit) is not bool:
+            raise ConfigError("Invalid goal/limit policy")
 
 
 @dataclass(frozen=True)
@@ -110,10 +123,18 @@ class RoutineConfig:
     tasks: tuple[TaskSpec, ...]
     maintenance_interval_sec: int = 0
     version: int = 1
+    max_searches: int = 2
+    max_gold: int = 3600
+    max_duration_sec: int = 900
+    name: str = "日常"
 
     def validate(self):
         if type(self.version) is not int or self.version != 1:
             raise ConfigError("Unsupported routine version")
+        for key in ("max_searches", "max_gold", "max_duration_sec"):
+            _integer(getattr(self, key), key, 1)
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ConfigError("Routine name required")
         _integer(self.maintenance_interval_sec, "maintenance_interval_sec")
         if not isinstance(self.tasks, (tuple, list)) or not self.tasks:
             raise ConfigError("A routine requires tasks")

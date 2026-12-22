@@ -366,7 +366,8 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
     from .flow import return_to_village, verify_home
     from .combat import run_battle
     validate_routine_files(runner.config, routine)
-    enabled = tuple(t for t in routine.tasks if t.enabled)
+    guarded = getattr(runner, "guarded", False) is True
+    enabled = tuple(t for t in routine.tasks if t.enabled and not (guarded and t.kind == "donate"))
     if not enabled:
         raise ConfigError("Select at least one daily task")
     config = replace(runner.config, routine=routine,
@@ -374,6 +375,11 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
     stats = RunStats(profile="daily", device_serial=runner.serial,
                      mode="dry-run" if config.runtime.dry_run else "live",
                      provenance=capture_run_provenance(config, "daily"))
+    from .routine_config import routine_to_dict
+    stats.provenance["plan"] = routine_to_dict(routine)
+    if guarded:
+        if runner.config.routine is None:
+            stats.profile = "single"
     runner._notify("run_started", run_id=stats.run_id, mode=stats.mode, tasks=tuple(t.id for t in enabled))
     session = None
     active = None
@@ -444,10 +450,14 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
     try:
         runner._check_stop()
         if config.runtime.dry_run:
+            if stats.profile == "single":
+                record(TaskResult("launch", "simulated", "verify home"))
             for task in enabled:
                 runner._check_stop()
                 runner._notify("task_started", task=task.id, cycle=1)
                 record(TaskResult(task.id, "simulated", "Planning only: no game action or outcome was verified"))
+            if stats.profile == "single":
+                record(TaskResult("donate", "simulated", "已暂停"))
             stats.stop_reason = "dry-run planning complete; real success count remains zero"
             return stats
         options = {"stop_event": runner.stop_event} if runner.stop_event is not None else {}
@@ -458,7 +468,9 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
             stats.provenance["client_version"] = version
         stats.events_path = session.events_path
         session.begin_task()
-        launched = verify_home(session)
+        if guarded:
+            session.searches_left = min(routine.max_searches, routine.max_gold // 1800)
+        launched = runner._handler("launch")(session) if guarded else verify_home(session)
         record(launched, notify=False)
         if launched.status != "succeeded":
             raise _RecordedTaskFailure(f"launch: {launched.reason}")
@@ -472,7 +484,7 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
             if task.kind not in BATTLE_KINDS:
                 runner._check_stop()
                 remaining = session.deadline - time.monotonic()
-                required = config.runtime.task_timeout_sec
+                required = 135 if guarded else config.runtime.task_timeout_sec
                 if remaining < required:
                     home = confirmed_home(last_verified_home)
                     record(TaskResult(task.id, "limited", "global_maintenance_budget_insufficient",
@@ -503,20 +515,26 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
             previous_battle_id = None
             while True:
                 runner._check_stop()
-                if completed >= task.max_battles or time.monotonic() - task_started_at >= task.max_duration_sec:
+                if not guarded and (completed >= task.max_battles or time.monotonic() - task_started_at >= task.max_duration_sec):
                     home = confirmed_home(last_verified_home)
                     record(TaskResult(task.id, "limited", "task_limit_reached",
                                       evidence=[home.screenshot_path],
                                       metrics={"completed_battles": completed,
                                                "returned_home": True}))
                     break
-                if limit_for_battle_budget(task, completed, phase="before_progress",
+                if not guarded and limit_for_battle_budget(task, completed, phase="before_progress",
                                            known_home=last_verified_home):
                     break
                 session.begin_task()
                 last_verified_home = None
                 try:
                     last_progress = read_progress(session, task)
+                    if guarded:
+                        if last_progress.values != runner.balance:
+                            raise FlowError("Inventory changed before goal verification")
+                        if task.goal.battles:
+                            last_progress = replace(last_progress, current=completed, target=task.goal.battles,
+                                                    completed=completed >= task.goal.battles)
                 except CapabilityUnavailable as exc:
                     # The reader has either issued no input or returned from an anchored panel.
                     home = return_to_village(session)
@@ -543,7 +561,9 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                                       metrics={"goal_current": last_progress.current, "goal_target": last_progress.target,
                                                "goals_completed": stats.goals_completed}))
                     break
-                if completed >= task.max_battles or time.monotonic() - task_started_at >= task.max_duration_sec:
+                remaining_task = task.max_duration_sec - (time.monotonic() - task_started_at)
+                if (completed >= task.max_battles or remaining_task <= 0
+                        or guarded and (session.searches_left < 1 or remaining_task < 290)):
                     record(TaskResult(task.id, "limited", "task_limit_reached", evidence=list(last_progress.evidence),
                                       metrics={"completed_battles": completed, "goal_current": last_progress.current,
                                                "goal_target": last_progress.target}))
@@ -621,7 +641,13 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                 # GameSession reports semantic stages, keeping UI updates independent of logging.
                 session.progress_callback = progress
                 progress("准备军队")
-                result = run_battle(session)
+                if guarded:
+                    session.task_deadline = min(session.task_deadline, task_started_at + task.max_duration_sec)
+                    session.config = replace(session.config, battle=replace(session.config.battle,
+                        max_searches=min(task.max_searches, session.searches_left, 2)))
+                    result = runner._handler("battle")(session)
+                else:
+                    result = run_battle(session)
                 result = replace(result, task=task.id, metrics={**result.metrics,
                     "receipt_kind": "battle", "battle_id": battle_id, "objective": task.kind,
                     "goal_before": current_goal})
@@ -658,6 +684,15 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
             session.progress_callback = None
             session.config = config
             active = None
+            if guarded:
+                last = stats.task_results[-1]
+                if last.reason == "goal_reached" and task.stop_on_goal:
+                    stats.stop_reason = "goal_reached"
+                    break
+                if last.status in {"limited", "not_supported"} and not (
+                        last.reason == "task_limit_reached" and task.continue_on_limit and session.searches_left):
+                    stats.stop_reason = last.reason
+                    break
         if not stats.stop_reason:
             stats.stop_reason = "daily task queue finished"
     except (StopRequested, KeyboardInterrupt):

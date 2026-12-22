@@ -1003,7 +1003,7 @@ def _reconcile_return_inventory(
     mismatched = [name for name in RESOURCES if after[name] != expected[name]]
     capacities: dict[str, int] = {}
     capacity_proofs: dict[str, object] = {}
-    if mismatched and allow_capacity and not any(chest.values()) and getattr(session, "client_version", None) == "18.647.2" and all(
+    if mismatched and allow_capacity and not any(chest.values()) and getattr(session, "client_version", None) in {"18.647.2", "19.32.21"} and all(
         gross[name] > 0 and base[name] <= after[name] < expected[name] for name in mismatched
     ):
         for name in mismatched:

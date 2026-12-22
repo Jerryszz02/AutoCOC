@@ -266,6 +266,8 @@ class DesktopController:
             raise RuntimeError("已有任务正在运行")
         config = desktop_config(path, options)
         if config.routine is not None:
+            from .single_round import prepare_queue
+            config = prepare_queue(config)
             from .daily import validate_routine_files
             validate_routine_files(config, config.routine)
             if not any(task.enabled for task in config.routine.tasks):
@@ -509,7 +511,8 @@ class DesktopController:
                                       progress=self.events.put, recovery=recovery)
                 stats = runner.run_profile("single")
             else:
-                runner = FlowRunner(config, adb, serial, logger=logger, stop_event=self.stop_event,
+                from .single_round import queue_runner
+                runner = queue_runner(config, adb, serial, logger=logger, stop_event=self.stop_event,
                                     progress=self.events.put)
                 stats = runner.run_routine(config.routine) if config.routine is not None else runner.run_profile("desktop")
             report = config.runtime.report_dir / f"run-{stats.run_id}.json"

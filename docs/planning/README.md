@@ -2,13 +2,13 @@
 
 **[下一阶段计划表 · 自定义日常与定时运行](custom-daily.md)**
 
-2026-12-22 更新，工作模式为下一阶段规划。项目根目录为 `AutoCOC/`。AutoCOC 是 Windows 和 MuMu 上的部落冲突日常助手。
+2026-12-22 更新，工作模式为自定义日常实施，暂无活动，暂停 1.4。项目根目录为 `AutoCOC/`。AutoCOC 是 Windows 和 MuMu 上的部落冲突日常助手。
 
 ## 当前优先级
 
 | 顺序 | 计划交付 | 状态 |
 | --- | --- | --- |
-| 1 | 单轮和自定义共用一条队列，支持按库存、满仓、场次和活动进度停止，验证连续运行 | 计划中，先接入单轮保护和核账 |
+| 1 | 单轮和自定义共用一条队列，支持按库存、满仓、场次和活动进度停止，验证连续运行 | 实施中，先接入单轮保护和核账 |
 | 2 | 桌面管理多套方案，编辑、预演、运行、停止和查看报告 | 已有基础编辑和报告，多方案管理计划中 |
 | 3 | 按星期和时间选择方案，启动指定实例，托盘运行，跨天验证 | 计划中 |
 | 4 | 独立 EXE、安装包、快捷方式、升级与回退 | 计划中 |
@@ -17,7 +17,7 @@
 
 ## 代码和验证依据
 
-- 主分支 `62a2128` 已有[可配置队列](../DAILY_ASSISTANT.md)和[桌面编辑器](../DESKTOP.md)。[PR #12](https://github.com/Jerryszz02/AutoCOC/pull/12) 的 `13f77bb` 尚未合并。该分支的固定单轮与自定义队列分别执行。12 月 21 日的实机主流程跑通一次，捐兵检查末帧失败，修复后仅回放通过。详见[该提交的验证记录](https://github.com/Jerryszz02/AutoCOC/blob/13f77bb291ad2cc7e394d273de67e43aeabaee1f/docs/PROGRESS.md)。
+- 历史记录（#12、#13 已合并到 f6f89ba）。当时主分支 `62a2128` 已有[可配置队列](../DAILY_ASSISTANT.md)和[桌面编辑器](../DESKTOP.md)。[PR #12](https://github.com/Jerryszz02/AutoCOC/pull/12) 的 `13f77bb` 尚未合并。该分支的固定单轮与自定义队列分别执行。12 月 21 日的实机主流程跑通一次，捐兵检查末帧失败，修复后仅回放通过。详见[该提交的验证记录](https://github.com/Jerryszz02/AutoCOC/blob/13f77bb291ad2cc7e394d273de67e43aeabaee1f/docs/PROGRESS.md)。
 - 本次核对两个提交的任务定义、桌面和命令行入口、目标读取、容量核账及本地实机报告。于 `13f77bb` 运行 `python -m pytest -q -p no:cacheprovider tests/test_daily.py tests/test_daily_cli.py tests/test_desktop.py tests/test_objectives.py tests/test_single_round.py`，116 项和 39 个子测试通过。仅验证既有离线行为，本次没有重跑实机或访问模型。
 - [开发指南](../developer-guide.md)解释代码，[进度页](../PROGRESS.md)记录对应分支的实测范围，[整体验收](../ACCEPTANCE.md)保留完整项目的长期标准。实际运行需核对同版的本地报告和事件。待确认项包括当前版仓库容量入口、可用活动及计分条件、真实免费请求机会、连续运行和跨天表现。
 - 新增[计划表](custom-daily.md)，更新本索引和[首版计划](STAGED_IMPLEMENTATION_PLAN.md)的适用范围。[技术方案](technical-design.md)、[异常恢复](exception-recovery.md)和[旧试点](PILOT_BATCH_0_1.md)继续作为参考。测试、调度、发布和回退要求合入计划表，待相应功能落地再补操作手册。本次无文档退役，未改使用说明或产品代码。

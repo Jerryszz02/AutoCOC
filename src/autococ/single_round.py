@@ -12,7 +12,7 @@ from .device import foreground_package
 from .errors import ConfigError, FlowError
 from .flow import FlowRunner, return_to_village
 from .home_evidence import home_navigation_verified
-from .routine_config import ResourceFilter
+from .routine_config import ResourceFilter, GoalConfig, TaskSpec, RoutineConfig
 from .session import GameSession
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -181,7 +181,10 @@ class RoundSession(GameSession):
             raise FlowError("Unexpected price or daily search budget exceeded")
         if min(self.deadline, self.task_deadline) - time.monotonic() < 290:
             raise FlowError("Insufficient time for one battle and settlement")
-        self.event("search_reserved", cost=cost, total=total + cost)
+        if getattr(self, "searches_left", 1) <= 0:
+            raise FlowError("Round search budget exhausted")
+        self.searches_left = getattr(self, "searches_left", 1) - 1
+        self.event("search_reserved", cost=cost, total=total + cost, remaining=self.searches_left)
         self.pending.begin("battle")
 
 
@@ -205,7 +208,61 @@ def read_inventory(session, frame, evidence):
             evidence.append(frame.screenshot_path)
 
 
+def template(searches=2):
+    return RoutineConfig((
+        TaskSpec("collect", "collect"), TaskSpec("request", "request"), TaskSpec("train", "train"),
+        TaskSpec("battle", "resources", max_battles=1, max_searches=searches,
+                 strategy_file=str(ROOT / "strategies/single_edge.toml"), goal=GoalConfig(battles=1)),
+        TaskSpec("donate", "donate", enabled=False),
+    ), max_searches=searches, max_gold=searches * PRICE, name="打一场")
+
+
+def prepare_queue(config):
+    routine = config.routine
+    if not routine:
+        return config
+    routine.validate()
+    active = [t for t in routine.tasks if t.enabled]
+    if any(t.kind in {"event", "clan_games", "ore_inventory", "event_reward"} for t in active):
+        if any(t.kind in {"resources", "donate", "request"} for t in active):
+            raise ConfigError("请将旧版活动与新版日常分开运行")
+        return config
+    safe = preset(config)
+    tasks = []
+    for t in routine.tasks:
+        if t.enabled and t.kind == "resources":
+            if t.strategy_file:
+                path = (config.source_path.resolve().parent / t.strategy_file).resolve()
+                if path.read_bytes() != Path(safe.battle.strategy_file).read_bytes():
+                    raise ConfigError("当前实机只支持 single_edge.toml")
+            elif t.strategy != "two_edge":
+                raise ConfigError("此打法尚未通过实机核验")
+            t = replace(t, strategy_file=safe.battle.strategy_file)
+        tasks.append(t)
+    return replace(safe, routine=replace(routine, tasks=tuple(tasks)),
+                   stop=replace(safe.stop, max_duration_sec=routine.max_duration_sec))
+
+
+def queue_runner(config, *args, **kwargs):
+    cls = SingleRunner if config.routine and "single" in config.profiles else FlowRunner
+    return cls(config, *args, **kwargs)
+
+
 class SingleRunner(FlowRunner):
+    guarded = True
+
+    def run_profile(self, profile_name):
+        if profile_name != "single":
+            raise ConfigError("Unknown single round profile")
+        return self.run_routine(template(self.config.battle.max_searches))
+
+    def run_routine(self, routine):
+        from contextlib import nullcontext
+        from copy import deepcopy
+        from .queue_lock import run_lock
+        with nullcontext() if self.config.runtime.dry_run else run_lock():
+            return super().run_routine(deepcopy(routine))
+
     def __init__(self, config, adb, serial, *, recovery=False, **kwargs):
         super().__init__(config, adb, serial, session_factory=RoundSession.connect, **kwargs)
         from .overlay import Recovery
@@ -300,7 +357,7 @@ class SingleRunner(FlowRunner):
             known_tokens=sum(sum(row["usage"]) for row in requests if row["usage"]),
             missing_usage=sum(row["usage"] is None for row in requests))
         stats.provenance["single_round"] = self.summary
-        if self.summary["core_complete"]:
+        if stats.profile == "single" and self.summary["core_complete"]:
             stats.stop_reason = ("单轮主流程已完成，捐兵 " + self.summary["donation"]
                                  + "，主流程净变化 " + str(self.summary["core_net"])
                                  + (" / " + stats.stop_reason if stats.failures else ""))
