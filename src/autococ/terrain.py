@@ -283,6 +283,37 @@ def find_west_deployment_points(
     return candidates or _find_polyline_grass_points(hsv, gray, red, western_frontier, baseline_resolution, max_points)
 
 
+def outer_grass_probe(path, baseline_resolution):
+    """Find a small textured patch between decorations on a zoomed-out flank."""
+    import cv2
+    import numpy as np
+
+    image = read_frame(path)
+    if image.shape[:2] != (1440, 2560):
+        return None
+    tile = cv2.resize(image[320:570, 440:1340], (450, 125), interpolation=cv2.INTER_AREA)
+    hue, saturation, value = cv2.split(cv2.cvtColor(tile, cv2.COLOR_BGR2HSV))
+    grass = ((hue >= 27) & (hue <= 85) & (saturation >= 80)
+             & (saturation <= 235) & (value >= 80)).astype(np.uint8)
+    y, x = np.indices(grass.shape)
+    # Only nominate points on the western strip, outside HUD and toolbar.
+    intercept = y + 160 + (x + 220) * .75
+    coverage = cv2.boxFilter(grass.astype(np.float32), -1, (15, 15))
+    valid = ((intercept >= 412) & (intercept <= 450) & (x >= 10) & (x <= 170)
+             & (y >= 10) & (y < 115) & (coverage >= .95))
+    clearance = cv2.distanceTransform(grass, cv2.DIST_L2, 5)
+    row, col = np.unravel_index(np.where(valid, clearance, -1).argmax(), grass.shape)
+    if not valid[row, col] or clearance[row, col] < 7:
+        return None
+    texture = float(value[row-7:row+8, col-7:col+8].std())
+    if not 2 <= texture <= 26:
+        return None
+    point = scale_point((int(col) + 220, int(row) + 160), from_resolution=(1280, 720),
+                        to_resolution=baseline_resolution)
+    return {"point": list(point), "evidence": {"method": "outer_grass", "texture": texture,
+            "grass_fraction": float(coverage[row, col])}}
+
+
 def blue_floor_probe(path, baseline_resolution):
     """Nominate one point outside a thin red ridge on a blue isometric floor."""
     import cv2

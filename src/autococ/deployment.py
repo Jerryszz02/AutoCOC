@@ -789,7 +789,7 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
             if terrain and min(x["point"][0] for x in terrain if x["edge"] == 0) > 330:
                 terrain = []
             if not terrain and scan >= 1:
-                from .terrain import blue_floor_probe, find_clear_ground_probes
+                from .terrain import blue_floor_probe, find_clear_ground_probes, outer_grass_probe
                 probes = find_clear_ground_probes(current.screenshot_path,
                                                   baseline_resolution=session.config.game.baseline_resolution)
                 outer = [p for p in probes if p["point"][0] <= 275 and p["point"][1] <= 260]
@@ -797,7 +797,9 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
                     receipt["ground_probe"] = {**min(outer, key=lambda p: p["point"][0]),
                                                "frame": str(current.screenshot_path)}
                 else:
-                    probe = blue_floor_probe(current.screenshot_path, session.config.game.baseline_resolution)
+                    resolution = session.config.game.baseline_resolution
+                    probe = (blue_floor_probe(current.screenshot_path, resolution)
+                             or outer_grass_probe(current.screenshot_path, resolution))
                     if probe:
                         receipt["ground_probe"] = {**probe, "frame": str(current.screenshot_path)}
         if not terrain and not receipt.get("ground_probe"):

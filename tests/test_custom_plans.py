@@ -147,3 +147,20 @@ def test_blue_floor_requires_supported_ridge(monkeypatch):
     x, y = result["point"]
     assert 465 <= y + .75 * x <= 480
     assert result["evidence"]["columns"] >= 108
+
+
+def test_small_grass_probe_excludes_flat_ground_and_interior(monkeypatch):
+    import numpy as np
+    from autococ import terrain
+
+    image = np.full((1440, 2560, 3), (35, 166, 160), dtype=np.uint8)
+    monkeypatch.setattr(terrain, "read_frame", lambda path: image)
+    assert terrain.outer_grass_probe("flat", (1280, 720)) is None
+    image[:] = 0
+    patch = np.full((40, 40, 3), (35, 166, 160), dtype=np.uint8)
+    patch[::4] += 25
+    image[400:440, 900:940] = patch
+    assert terrain.outer_grass_probe("inner", (1280, 720)) is None
+    image[370:410, 580:620] = patch
+    x, y = terrain.outer_grass_probe("outer", (1280, 720))["point"]
+    assert 412 <= y + .75 * x <= 450
