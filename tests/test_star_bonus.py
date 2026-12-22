@@ -40,13 +40,37 @@ def fixture(path, name):
     return rows["recorded_ocr"]
 
 
+def make_claim(path, stars=5):
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    for x in (397, 522, 644, 760, 883)[:stars]:
+        cv2.fillConvexPoly(image, np.array([(x, 181), (x + 50, 227), (x, 273), (x - 50, 227)]),
+                           (255, 255, 255))
+    image[538:592, 553:724] = (30, 222, 153)
+    image[546:585, 558:600] = (20, 20, 210)
+    save(path, image)
+    return [dict(SKIP, text="已收到胜利之星奖励！", bbox=(488, 136, 764, 172)),
+            dict(SKIP, text="胜利之星奖励会运送到您的宝库中。", bbox=(494, 340, 774, 362)),
+            dict(SKIP, text="矿石会运送到铁匠铺", bbox=(556, 432, 724, 454)),
+            dict(SKIP, text="领取", bbox=(640, 552, 685, 582))]
+
+
 def snapshot(path, state):
     if state in {"home", "banner"}:
         ocr = fixture(path, "home_banner" if state == "banner" else "home_stable")
         return SceneSnapshot("village", .98, path, {
             "ocr": ocr, "frame_id": path.name, "village_type": "home", "resources": BALANCE.copy(),
             "buttons": [{"name": "attack"}, {"name": "shop"}]})
-    if state == "confirm":
+    if state == "claim":
+        ocr = make_claim(path)
+    elif state == "stored":
+        hsv = np.zeros((720, 1280, 3), dtype=np.uint8)
+        hsv[440:488, 405:854] = (16, 210, 180)
+        hsv[588:646, 530:726] = (44, 170, 230)
+        save(path, cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))
+        ocr = [dict(SKIP, text="资源车棒棒糖", bbox=(554, 122, 702, 152)),
+               dict(SKIP, text="物品已运送到临时仓库。", bbox=(486, 528, 744, 564)),
+               dict(SKIP, text="继续", bbox=(601, 601, 653, 634)), SKIP]
+    elif state == "confirm":
         ocr = fixture(path, "skip_confirmation")
     elif state == "continue":
         draw(path, 0)
@@ -77,6 +101,27 @@ def flow(tmp_path, session, *states):
     home = finish_star_bonus(session, frames[0], [], receipt)
     assert home is frames[-1]
     return receipt
+
+
+def test_claim_needs_five_stars_and_all_free_receipt_anchors(tmp_path):
+    path = tmp_path / "receipt.png"
+    rows = make_claim(path, 4)
+    assert observe_star_bonus(path, rows, VERSION, BASE) is None
+    rows = make_claim(path)
+    assert observe_star_bonus(path, rows, VERSION, BASE)["stage"] == "claim"
+    for i in range(len(rows)):
+        assert observe_star_bonus(path, rows[:i] + rows[i+1:], VERSION, BASE) is None
+    for other in (rows[-1], dict(rows[-1], text="100"), dict(SKIP, text="支付"), dict(SKIP, text="选择")):
+        assert observe_star_bonus(path, rows + [other], VERSION, BASE) is None
+
+
+def test_five_stars_to_temporary_storage_then_home(tmp_path, session):
+    receipt = flow(tmp_path, session, "claim", "claim", "claim", 4, 4, 3, 3, 2, 2, 1, 1,
+                   "stored", "stored", "home", "home")
+    assert [a["stage"] for a in receipt["actions"]] == ["claim"] + ["strike"] * 4 + ["continue"]
+    assert receipt["reward_item"] == "资源车棒棒糖"
+    assert receipt["storage"] == "temporary" and not receipt["currency_reward_observed"]
+    assert receipt["returned_home"] and session.tap.call_count == 6
 
 
 def test_only_observed_closed_surface(tmp_path):

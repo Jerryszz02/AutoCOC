@@ -708,7 +708,8 @@ def run_battle(session: GameSession) -> TaskResult:
             reward = [item for item in home_after.observations.get("ocr", [])
                       if item["text"].replace(" ", "").rstrip("!！") == "已收到胜利之星奖励"
                       and math.isfinite(item.get("confidence", 0)) and .95 <= item["confidence"] <= 1]
-            if len(reward) != 1:
+            if (len(reward) != 1 or (getattr(session, "client_version", None) == "19.32.21"
+                                     and getattr(session, "single_round", False) is True)):
                 raise FlowError("Unrecognized popup after battle return")
             evidence.append(home_after.screenshot_path)
             metrics["star_bonus_popup_frame"] = str(home_after.screenshot_path)
