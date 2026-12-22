@@ -1084,15 +1084,17 @@ class ScreenshotRecognizer:
                                         if 22 <= h <= 36 and 22 <= w <= 34)
                         if (len(glyphs) == 2 and 26 <= glyphs[1][0] - glyphs[0][0] <= 34
                                 and glyphs[0][2] < glyphs[1][2] and 9 <= glyphs[0][0] <= 21):
-                            start = x + glyphs[0][0] - 16
-                            patch = raw[1184:1242, start:start+88]
+                            start = x + glyphs[0][0]
+                            end = x + glyphs[1][0] + glyphs[1][1]
+                            # Use blank padding, not the live map or the adjacent card.
+                            patch = np.pad(raw[1197:1229, start:end], ((18, 18), (12, 12)))
                             results = [narrow_reader(cv2.threshold(patch, t, 255, cv2.THRESH_BINARY)[1])
                                        for t in (100, 110)]
                             if all(len(rows) == 1 and rows[0].text.strip().lower() == "x0"
                                    and max(.9, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1
                                    for rows in results):
                                 reads.append({"text": "x0", "confidence": min(rows[0].confidence for rows in results),
-                                              "bbox": [start//2, 592, (start+88)//2, 621],
+                                              "bbox": [start//2, 598, (end+1)//2, 615],
                                               "source": "gray_card_localized_zero", "thresholds": [100, 110]})
 
         confident = [item for item in reads if math.isfinite(item["confidence"])
