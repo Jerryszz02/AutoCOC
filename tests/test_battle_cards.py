@@ -20,6 +20,25 @@ from autococ.vision import ScreenshotRecognizer, _colliding_card_groups
 class BattleCardTests(unittest.TestCase):
     root = Path(__file__).resolve().parents[1]
 
+    def test_exhausted_card_ignores_only_map_text_above_two_verified_zeros(self):
+        provider = Mock()
+        vision = ScreenshotRecognizer(provider=provider)
+        vision.client_version = "19.32.21"
+        provider.recognize_line.return_value = []
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "card.png"
+            cv2.imencode(".png", np.full((1440, 2560, 3), 65, dtype=np.uint8))[1].tofile(path)
+            for label, bottom, second, expected in (
+                ("日", 596, "x0", 0), ("日", 599, "x0", None), ("x1", 596, "x0", None),
+                ("0", 596, "x0", None), ("日", 596, "x1", None),
+            ):
+                with self.subTest(label=label, bottom=bottom, second=second):
+                    provider.recognize.return_value = [OCRText(label, .96, (310, 1158, 346, 2 * bottom))]
+                    provider.recognize_line_image.side_effect = [
+                        [OCRText("x0", .80, None)], [OCRText("x0", .97, None)], [OCRText(second, .96, None)]]
+                    reading = vision.recognize_slot_count(path, (113, 595, 201, 711))
+                    self.assertEqual(reading["count"], expected)
+
     def test_missing_archer_requires_borders_portrait_and_both_reads(self):
         provider = Mock()
         vision = ScreenshotRecognizer(provider=provider)

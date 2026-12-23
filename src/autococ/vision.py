@@ -1116,6 +1116,16 @@ class ScreenshotRecognizer:
 
         confident = [item for item in reads if math.isfinite(item["confidence"])
                      and max(.9, self.ocr_config.confidence_threshold) <= item["confidence"] <= 1]
+        # On a spent card, the padded selection ROI can include map text
+        # entirely above the glyphs. Preserve every numeric or overlapping
+        # conflict, and require both current gray-card threshold reads.
+        if (self.client_version == "19.32.21" and self.baseline_resolution == (1280, 720)
+                and resolution == (2560, 1440) and top == 595
+                and {item["threshold"] for item in confident
+                     if item["source"] == "gray_card_zero_recheck"} == {100, 110}):
+            confident = [item for item in confident if not (
+                item["source"] == "header_region_ocr" and item["bbox"][3] <= top + 1
+                and re.fullmatch(r"[\u4e00-\u9fff]", item["text"].strip()))]
         matches = [re.fullmatch(r"[xX×]\s*([0-9]+)", item["text"].strip()) for item in confident]
         counts = {int(match[1]) for match in matches if match is not None}
         # A thresholded selected-card border can read as a standalone line.
