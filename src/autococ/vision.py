@@ -1662,10 +1662,12 @@ class ScreenshotRecognizer:
                 anchors[name] = asdict(max(matches, key=lambda item: item.confidence))
         if (self.client_version == "19.32.21" and anchors.keys() == {"defeat", "received", "return"}
                 and callable(getattr(self.provider, "recognize_line", None))):
-            # The darkened clan name can be joined to the left of the foreground label.
+            # A clan name or a background stroke can join the foreground
+            # label. Neither authorizes the layout without an exact reread.
             merged = [item for item in texts if self._in_observed_roi(item, (550, 450, 735, 495))
-                      and .95 <= item.confidence <= 1
-                      and re.fullmatch(r"[a-z]+损耗的部队", normalize_label(item.text))]
+                      and ((.95 <= item.confidence <= 1
+                            and re.fullmatch(r"[a-z]+损耗的部队", normalize_label(item.text)))
+                           or (.9 <= item.confidence <= 1 and normalize_label(item.text) == "损耗的部队一"))]
             if len(merged) == 1:
                 roi = (589, 463, 692, 486)
                 native = scale_box(roi, from_resolution=(1280, 720), to_resolution=resolution)

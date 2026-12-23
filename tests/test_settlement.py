@@ -757,7 +757,7 @@ class BackgroundMergedSettlementTitleTests(unittest.TestCase):
                       for row in self.metadata["title_line_native"]]
         self.title_roi = tuple(v * 2 for v in self.metadata["title_line_roi_at_1280x720"])
 
-    def replay(self, *, texts=None, title=None, path=None):
+    def replay(self, *, texts=None, title=None, path=None, losses=None, version=None):
         gold = self.metadata["original_gold_line"]
         gold_roi = tuple(v * 2 for v in gold["bbox"])
         provider = Mock()
@@ -766,14 +766,32 @@ class BackgroundMergedSettlementTitleTests(unittest.TestCase):
             self.assertEqual(frame, self.path if path is None else path)
             if roi == self.title_roi:
                 return self.title if title is None else title
+            if roi == (1178, 926, 1384, 972) and losses:
+                return [OCRText(losses, .99, roi)]
             if roi == gold_roi:
                 return [OCRText(gold["text"], gold["confidence"], gold_roi)]
             return []
 
         provider.recognize_line.side_effect = read_line
-        result = ScreenshotRecognizer(provider=provider)._settlement_observation(
+        recognizer = ScreenshotRecognizer(provider=provider)
+        if version:
+            recognizer.client_version = version
+        result = recognizer._settlement_observation(
             self.path if path is None else path, self.texts if texts is None else texts, (2560, 1440))
         return result, provider
+
+    def test_extra_background_stroke_needs_exact_losses_reread(self):
+        texts = []
+        for item in self.texts:
+            if "损耗" in item.text:
+                item = replace(item, text="损耗的部队一：", confidence=.93)
+            elif "您得到" in item.text:
+                item = replace(item, text="您得到了")
+            texts.append(item)
+        for label, expected in (("损耗的部队：", 0), ("损耗的部队一：", None), (None, None)):
+            with self.subTest(label=label):
+                result, _ = self.replay(texts=texts, losses=label, version="19.32.21")
+                self.assertEqual(result["loot"]["dark_elixir"], expected)
 
     def test_current_title_line_recovers_complete_two_row_defeat(self):
         result, provider = self.replay()
