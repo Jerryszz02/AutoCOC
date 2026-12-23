@@ -192,6 +192,21 @@ def test_warm_floor_requires_long_ridge_tint_change_and_clear_exterior(monkeypat
     assert terrain.blue_floor_probe("covered", (1280, 720)) is None
 
 
+def test_first_edge_rejects_parallel_road_and_interior_at_both_scales():
+    from autococ.deployment import _first_edge_in_field
+
+    for scale in (1, 2):
+        def valid(*points):
+            terrain = [{"edge": 0, "point": [x * scale, y * scale]} for x, y in points]
+            return _first_edge_in_field(terrain, (1280 * scale, 720 * scale))
+
+        assert valid((213, 209), (181, 234))
+        assert not valid((244, 163), (191, 202))
+        assert not valid((278, 141), (226, 177))
+        assert not valid((432, 175), (342, 245))
+        assert not valid((213, 209), (191, 202))
+
+
 def test_dark_floor_requires_clear_narrow_strip_matching_the_edge(monkeypatch):
     import cv2
     import numpy as np

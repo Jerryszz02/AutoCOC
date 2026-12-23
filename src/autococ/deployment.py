@@ -553,6 +553,16 @@ def _minimum_zoom_motion(motion: dict) -> bool:
     )
 
 
+def _first_edge_in_field(terrain, resolution):
+    """Reject both inner walls and the parallel road beyond the map."""
+    from .locator import scale_point
+
+    points = [scale_point(item["point"], from_resolution=resolution, to_resolution=(1280, 720))
+              for item in terrain if item["edge"] == 0]
+    return (len(points) >= 2 and min(x for x, _ in points) <= 330
+            and all(y + .75 * x >= 360 for x, y in points))
+
+
 def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt: dict, *,
                            capture_context: dict | None = None) -> tuple[SceneSnapshot, list[dict]]:
     from .battle_vision import selected_card_bbox
@@ -784,9 +794,7 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
             terrain = find_line_deployment_edges(current.screenshot_path, first_only=True,
                                                   baseline_resolution=session.config.game.baseline_resolution)
         if getattr(session, "first_edge_only", False) is True and not fast_scan:
-            # Short inner walls can resemble the red line on winter scenery.
-            # A candidate entirely inside the village must not authorize a burst.
-            if terrain and min(x["point"][0] for x in terrain if x["edge"] == 0) > 330:
+            if terrain and not _first_edge_in_field(terrain, session.config.game.baseline_resolution):
                 terrain = []
             if not terrain and scan >= 1:
                 from .terrain import blue_floor_probe, find_clear_ground_probes, outer_grass_probe
