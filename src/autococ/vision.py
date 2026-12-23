@@ -2314,7 +2314,7 @@ class ScreenshotRecognizer:
             # OCR misses its count. Require independent edges, a current portrait
             # and matching native-resolution reads before restoring a missing card.
             from .unit_catalog import recognize_card_identity
-            if scene == SCENE_BATTLE and callable(getattr(self.provider, "recognize_line", None)):
+            if scene in {SCENE_ENEMY_VILLAGE, SCENE_BATTLE} and callable(getattr(self.provider, "recognize_line", None)):
                 for x in np.flatnonzero(edge_direction >= 450):
                     left, right = int(x), int(x) + 88
                     box = (left, 595, right, 711)

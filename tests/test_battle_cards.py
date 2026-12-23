@@ -41,9 +41,11 @@ class BattleCardTests(unittest.TestCase):
                     provider.recognize_line.side_effect = lambda _, roi: [
                         OCRText("x3" if case == "conflict" and roi[0] == 358 else "x2", .99, roi)]
                     texts = [OCRText("x0", .97, (360, 595, 391, 617))] if case == "existing_count" else []
-                    slots = vision._battle_observation(path, texts, "battle")["slots"]
-                    self.assertEqual([s["point"] for s in slots if s["count"] == 2],
-                                     [[350, 653]] if case in ("complete", "existing_box") else [])
+                    for scene in ("enemy_village", "battle"):
+                        with self.subTest(scene=scene):
+                            slots = vision._battle_observation(path, texts, scene)["slots"]
+                            self.assertEqual([s["point"] for s in slots if s["count"] == 2],
+                                             [[350, 653]] if case in ("complete", "existing_box") else [])
 
     def test_current_archer_battle_template_is_bound_to_live_preview(self) -> None:
         from autococ.unit_catalog import template_manifest
