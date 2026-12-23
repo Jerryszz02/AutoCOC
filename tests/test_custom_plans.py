@@ -229,6 +229,14 @@ def test_fragmented_ridge_needs_local_support_and_matching_exterior(monkeypatch)
     assert result["evidence"]["local_columns"] >= 63
     cv2.line(image, (382, 679), (982, 229), (111, 111, 111), 22)
     assert terrain.blue_floor_probe("mismatch", (1280, 720)) is None
+    image[:] = (76, 25, 37)
+    cv2.fillConvexPoly(image, np.array([(420, 679), (1020, 229), (1020, 700), (420, 700)]),
+                       (67, 29, 60))
+    cv2.line(image, (420, 679), (1020, 229), (30, 32, 162), 2)
+    result = terrain.blue_floor_probe("narrow", (1280, 720))
+    assert result["evidence"]["offset"] == 28
+    cv2.line(image, (392, 679), (992, 229), (0, 0, 0), 10)
+    assert terrain.blue_floor_probe("blocked", (1280, 720)) is None
 
 
 def test_first_edge_rejects_parallel_road_and_interior_at_both_scales():

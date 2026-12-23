@@ -396,21 +396,29 @@ def _fragmented_ridge_probe(image, baseline_resolution):
         return None
 
     # Match the clear patch to the exterior colour immediately above the line.
-    target = cols - 38
     mean = cv2.blur(tile, (19, 19))
     variance = cv2.blur(tile * tile, (19, 19)) - mean * mean
-    noise = np.sqrt(np.maximum(0, variance[rows, target])).max(axis=1)
     outer, inner = red[rows - 7, cols], red[rows + 7, cols]
-    match = np.abs(mean[rows, target] - tile[rows - 7, cols]).max(axis=1)
-    valid = ((inner - outer >= 16) & (inner < 90) & (noise < 18) & (match < 20)
-             & (mean[rows, target].min(axis=1) >= 34))
-    if not valid.any():
+    for offset in (38, 28):
+        target = cols - offset
+        noise = np.sqrt(np.maximum(0, variance[rows, target])).max(axis=1)
+        color = mean[rows, target]
+        match = np.abs(color - tile[rows - 7, cols]).max(axis=1)
+        valid = (inner - outer >= 16) & (inner < 90) & (match < 20)
+        if offset == 38:
+            valid &= (noise < 18) & (color.min(axis=1) >= 34)
+        else:
+            # A narrower strip needs a more uniform, clearly lit patch.
+            valid &= (noise < 13) & (color.min(axis=1) >= 20) & (color.max(axis=1) >= 65)
+        if valid.any():
+            break
+    else:
         return None
     i = np.where(valid, local[lines, cols] - noise, -np.inf).argmax()
     point = scale_point((int(target[i]) + 362, int(rows[i]) + 185),
                         from_resolution=(2560, 1440), to_resolution=baseline_resolution)
     return {"point": list(point), "evidence": {"method": "fragmented_ridge",
-            "columns": int(totals[lines[i]]), "local_columns": int(local[lines[i], cols[i]]),
+            "offset": offset, "columns": int(totals[lines[i]]), "local_columns": int(local[lines[i], cols[i]]),
             "intercept": int(lines[i])}}
 
 
