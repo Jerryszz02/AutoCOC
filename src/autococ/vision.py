@@ -2318,8 +2318,13 @@ class ScreenshotRecognizer:
                 for x in np.flatnonzero(edge_direction >= 450):
                     left, right = int(x), int(x) + 88
                     box = (left, 595, right, 711)
+                    # A contour can include one extra pixel on the right. Keep
+                    # that box, but bind the portrait and both reads to the
+                    # independent vertical edges of the card.
+                    overlaps = [b for b in boxes if min(b[2], right) > max(b[0], left)]
                     if (right > 1277 or edge_direction[right - 1] > -450
-                            or any(b != box and min(b[2], right) > max(b[0], left) for b in boxes)
+                            or len(overlaps) > 1
+                            or any(b not in (box, (left, 595, right + 1, 711)) for b in overlaps)
                             or not supported_sides(left, right) or colored_bottom(left, right) != 711
                             or any(self._in_observed_roi(t, (left, 588, right, 627)) for t in count_texts)):
                         continue
@@ -2340,7 +2345,7 @@ class ScreenshotRecognizer:
                     count_texts.append(count)
                     local_count_proofs[count] = {"source": "bordered_archer_header", "frame": str(path),
                                                  "native_rois": native, "readings": [asdict(v[0]) for v in lines]}
-                    if box not in boxes:
+                    if not overlaps:
                         boxes.append(box)
 
             # A map-coloured strip can extend a header to its neighbour's
