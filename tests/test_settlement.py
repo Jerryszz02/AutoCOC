@@ -577,12 +577,30 @@ class BrightStarTests(unittest.TestCase):
     def test_dull_background_requires_consistent_foreground_and_current_result(self):
         image = self.image()
         self.assertIsNone(recognize_earned_stars(image)["count"])
-        for version, percentage in (("19.32.21", 50), ("18.647.2", 29), ("19.32.21", None)):
+        for version, percentage in (("19.32.21", 100), ("18.647.2", 29), ("19.32.21", None)):
             self.assertIsNone(recognize_earned_stars(
                 image, client_version=version, percentage=percentage)["count"])
         result = recognize_earned_stars(image, client_version="19.32.21", percentage=29)
         self.assertEqual(result["count"], 1)
         self.assertEqual(result["evidence"]["brightness_checks"], [175, 195])
+        self.assertEqual(recognize_earned_stars(image, client_version="19.32.21", percentage=60)["count"], 1)
+
+    def test_second_star_must_survive_both_brightness_checks(self):
+        for value, expected in ((240, 2), (185, None), (152, None)):
+            with self.subTest(value=value):
+                image = self.image()
+                image[25:54, 657:703] = 0
+                image[25:54, 750:796] = 152
+                points = []
+                for i in range(10):
+                    angle = -math.pi / 2 + i * math.pi / 5
+                    radius = 86 if i % 2 == 0 else 39
+                    points.append([round(641 + math.cos(angle) * radius), round(112 + math.sin(angle) * radius)])
+                cv2.fillPoly(image, [np.array(points, np.int32)], (value,) * 3)
+                self.assertEqual(recognize_earned_stars(
+                    image, client_version="19.32.21", percentage=60)["count"], expected)
+                self.assertIsNone(recognize_earned_stars(
+                    image, client_version="19.32.21", percentage=29)["count"])
 
     def test_partial_star_and_unresolved_shapes_remain_unknown(self):
         for mode in ("incomplete", "bright_fragment", "ambiguous_brightness", "large_shadow", "wrong_location"):

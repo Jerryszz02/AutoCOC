@@ -121,12 +121,13 @@ def recognize_earned_stars(image, *, client_version=None, percentage=None) -> di
     """Count complete bright five-point silhouettes at the 1280x720 baseline."""
     result = _count_silhouettes(image, 140)
     if (result["count"] is not None or client_version != "19.32.21"
-            or type(percentage) is not int or not 0 < percentage < 50):
+            or type(percentage) is not int or not 0 < percentage < 100):
         return result
-    # The shaded village behind a one-star win can touch the white outline
+    # The shaded village behind a victory can touch the white outline
     # or leave small grey fragments. Never discard a second star-sized object.
     shapes = result["evidence"]["shapes"]
-    if sum(shape["area"] >= 4000 for shape in shapes) != 1:
+    large = [shape for shape in shapes if shape["area"] >= 4000]
+    if not 1 <= len(large) <= (2 if percentage >= 50 else 1):
         return result
     for shape in shapes:
         left, top, right, bottom = shape["bbox_at_1280x720"]
@@ -134,15 +135,19 @@ def recognize_earned_stars(image, *, client_version=None, percentage=None) -> di
             return result
     foreground = _count_silhouettes(image, 175)
     bright = _count_silhouettes(image, 195)
-    if foreground["count"] != 1 or bright["count"] != 1:
+    if foreground["count"] != len(large) or bright["count"] != len(large):
         return result
-    first, second = (reading["evidence"]["shapes"][0] for reading in (foreground, bright))
-    bounds = first["bbox_at_1280x720"]
-    if (any(abs(a - b) > 6 for a, b in zip(bounds, (458, 88, 583, 203)))
-            or any(abs(a - b) > 3 for a, b in zip(bounds, second["bbox_at_1280x720"]))
-            or abs(first["area"] - second["area"]) > .05 * first["area"]):
-        return result
-    foreground["evidence"].update(brightness_checks=[175, 195], bright_shape=second,
+    expected = [(458, 88, 583, 203), (558, 27, 724, 180)]
+    def ordered(reading):
+        return sorted(reading["evidence"]["shapes"], key=lambda s: s["bbox_at_1280x720"][0])
+
+    for first, second, target in zip(ordered(foreground), ordered(bright), expected):
+        bounds = first["bbox_at_1280x720"]
+        if (any(abs(a - b) > 6 for a, b in zip(bounds, target))
+                or any(abs(a - b) > 3 for a, b in zip(bounds, second["bbox_at_1280x720"]))
+                or abs(first["area"] - second["area"]) > .05 * first["area"]):
+            return result
+    foreground["evidence"].update(brightness_checks=[175, 195], bright_shapes=ordered(bright),
                                   initial_shapes=shapes)
     return foreground
 
