@@ -326,12 +326,16 @@ def outer_grass_probe(path, baseline_resolution):
     valid = ((intercept >= 412) & (intercept <= 450) & (x >= 10) & (x <= 170)
              & (y >= 10) & (y < 115) & (coverage >= .95))
     clearance = cv2.distanceTransform(grass, cv2.DIST_L2, 5)
+    # An open but featureless or highly textured patch must not veto other
+    # candidates in the same strip. Rank only fully qualified patches.
+    values = value.astype(np.float64)
+    texture_map = np.sqrt(np.maximum(0, cv2.blur(values * values, (15, 15))
+                                    - cv2.blur(values, (15, 15)) ** 2))
+    valid &= (clearance >= 7) & (texture_map >= 2) & (texture_map <= 26)
+    if not valid.any():
+        return None
     row, col = np.unravel_index(np.where(valid, clearance, -1).argmax(), grass.shape)
-    if not valid[row, col] or clearance[row, col] < 7:
-        return None
-    texture = float(value[row-7:row+8, col-7:col+8].std())
-    if not 2 <= texture <= 26:
-        return None
+    texture = float(texture_map[row, col])
     point = scale_point((int(col) + 220, int(row) + 160), from_resolution=(1280, 720),
                         to_resolution=baseline_resolution)
     return {"point": list(point), "evidence": {"method": "outer_grass", "texture": texture,
