@@ -20,6 +20,32 @@ from autococ.vision import ScreenshotRecognizer, _colliding_card_groups
 class BattleCardTests(unittest.TestCase):
     root = Path(__file__).resolve().parents[1]
 
+    def test_nested_troop_contour_requires_matching_portraits_and_one_header(self):
+        vision = ScreenshotRecognizer(provider=Mock())
+        vision.client_version = "19.32.21"
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        image[595:711, 209:297] = (255, 180, 70)
+        image[630:636, 296:305] = (255, 180, 70)
+        image[625:695, 302:305] = (75, 24, 19)
+        image[595:711, 306:394] = (255, 180, 70)
+        with TemporaryDirectory() as folder, patch("autococ.unit_catalog.recognize_card_identity") as identify:
+            path = Path(folder) / "toolbar.png"
+            cv2.imencode(".png", image)[1].tofile(path)
+            for case in ("aligned", "identity_conflict", "count_conflict"):
+                with self.subTest(case=case):
+                    def portrait(image, box, kind, **kwargs):
+                        wrong = case == "identity_conflict" and box[2] == 305
+                        return dict(unit_id="archer" if wrong else "wizard", confidence=.99,
+                                    version_verified=True, template_client_version="19.32.21")
+
+                    identify.side_effect = portrait
+                    texts = [OCRText("x2", .99, (258, 594, 294, 621))]
+                    if case == "count_conflict":
+                        texts.append(OCRText("x1", .99, (260, 596, 292, 619)))
+                    slots = vision._battle_observation(path, texts, "enemy_village")["slots"]
+                    self.assertEqual([s["bbox"] for s in slots if s["bbox"][0] == 209],
+                                     [[209, 595, 297, 711]] if case == "aligned" else [])
+
     def test_exhausted_card_ignores_only_map_text_above_two_verified_zeros(self):
         provider = Mock()
         vision = ScreenshotRecognizer(provider=provider)

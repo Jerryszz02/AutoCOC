@@ -2368,9 +2368,16 @@ class ScreenshotRecognizer:
                 if len(overlaps) != 1:
                     continue
                 outer = overlaps[0]
+                # When the outer contour joins the next card, its right
+                # edge can be weak. Require the next card's independent
+                # rising edge and both strong sides of the inner portrait.
+                joined = (edge_direction[left] >= 450 and edge_direction[right - 1] <= -450
+                          and any(0 <= b[0] - outer[2] <= 2 and b[1::2] == inner[1::2]
+                                  and edge_direction[b[0]] >= 450 and supported_sides(b[0], b[2])
+                                  for b in boxes))
                 if not (0 <= left - outer[0] <= 2 and 5 <= outer[2] - right <= 10
                         and outer[1::2] == inner[1::2] and colored_bottom(left, right) == bottom
-                        and edge_direction[right-1] < edge_direction[outer[2]-1] <= -150):
+                        and (joined or edge_direction[right-1] < edge_direction[outer[2]-1] <= -150)):
                     continue
                 headers = [item for item in count_texts if self._in_observed_roi(item, (outer[0], 588, outer[2], 627))
                            and re.fullmatch(r"[xX×]\s*[0-9]+", item.text.strip()) and .9 <= item.confidence <= 1]
