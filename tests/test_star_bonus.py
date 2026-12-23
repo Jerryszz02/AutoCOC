@@ -124,6 +124,27 @@ def test_five_stars_to_temporary_storage_then_home(tmp_path, session):
     assert receipt["returned_home"] and session.tap.call_count == 6
 
 
+def test_second_strike_ignores_only_weak_icon_in_left_pin(tmp_path):
+    path = tmp_path / "pins.png"
+    draw(path, 2)
+    icon = dict(SKIP, text="小", bbox=(519, 566, 579, 640), confidence=.876)
+    assert observe_star_bonus(path, [icon], VERSION, BASE)["remaining"] == 2
+    for other in (dict(icon, confidence=.98), dict(icon, bbox=(619, 566, 679, 640)), dict(icon, text="买")):
+        assert observe_star_bonus(path, [other], VERSION, BASE) is None
+
+
+def test_stored_battle_snack_requires_known_title_and_no_other_action(tmp_path):
+    path = tmp_path / "snack.png"
+    rows = snapshot(path, "stored").observations["ocr"][:3]
+    rows[0] = dict(rows[0], text="2倍战斗糕点", bbox=(553, 114, 700, 154))
+    proof = observe_star_bonus(path, rows, VERSION, BASE)
+    assert proof["item"] == "2倍战斗糕点" and proof["stage"] == "continue"
+    for title in ("2倍战斗糕点100", "2宝石", "使用2倍战斗糕点", "2倍"):
+        assert observe_star_bonus(path, [dict(rows[0], text=title), *rows[1:]], VERSION, BASE) is None
+    for extra in ("使用", "购买", "继续", "10"):
+        assert observe_star_bonus(path, rows + [dict(SKIP, text=extra)], VERSION, BASE) is None
+
+
 def test_only_observed_closed_surface(tmp_path):
     path = tmp_path / "first.png"
     draw(path)

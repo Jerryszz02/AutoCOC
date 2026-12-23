@@ -87,7 +87,8 @@ def observe_star_bonus(path, ocr, version, baseline):
         message = _exact(ocr, "物品已运送到临时仓库。", (425, 505, 850, 578))
         buttons = _exact(ocr, "继续", (560, 580, 710, 650))
         titles = [text for text, row in zip(labels, ocr)
-                  if re.fullmatch(r"[一-龥]{2,12}", text) and _exact([row], text, (425, 98, 850, 175))]
+                  if (text == "2倍战斗糕点" or re.fullmatch(r"[一-龥]{2,12}", text))
+                  and _exact([row], text, (425, 98, 850, 175))]
         green = (h > 30) & (h < 60) & (s > 90) & (v > 170)
         wood = (h >= 9) & (h <= 27) & (s >= 120) & (v > 100)
         skip = _exact(ocr, "跳过", (1150, 620, 1230, 685))
@@ -107,9 +108,9 @@ def observe_star_bonus(path, ocr, version, baseline):
     if pins is None:
         return None
     if pins:
-        # On the last strike the empty rolling-pin icon sometimes reads as 小.
+        # The first empty rolling-pin icon sometimes reads as 小.
         captions = [t for t, row in zip(labels, ocr) if not (
-            pins == 1 and t == "小" and _box_in(row.get("bbox"), (510, 555, 585, 650))
+            pins in (1, 2) and t == "小" and _box_in(row.get("bbox"), (510, 555, 585, 650))
             and type(row.get("confidence")) in (float, int) and 0 <= row["confidence"] < .9)]
         if (any(t.strip("！!") not in {"点击", "轻点", "普通", "稀有", "史诗", "传奇", "跳过", ""} for t in captions)
                 or ((s >= 145) & (h <= 16) & (v > 100))[248:426, 531:735].mean() < .5):
