@@ -117,8 +117,37 @@ def locate_number_line(image, roi: tuple[int, int, int, int]) -> tuple[int, int,
     return tuple(map(int, (left + x1 - 2, top + y1 - 2, left + x2 + 2, top + y2 + 2)))
 
 
-def recognize_earned_stars(image) -> dict:
+def recognize_earned_stars(image, *, client_version=None, percentage=None) -> dict:
     """Count complete bright five-point silhouettes at the 1280x720 baseline."""
+    result = _count_silhouettes(image, 140)
+    if (result["count"] is not None or client_version != "19.32.21"
+            or type(percentage) is not int or not 0 < percentage < 50):
+        return result
+    # The shaded village behind a one-star win can touch the white outline
+    # or leave small grey fragments. Never discard a second star-sized object.
+    shapes = result["evidence"]["shapes"]
+    if sum(shape["area"] >= 4000 for shape in shapes) != 1:
+        return result
+    for shape in shapes:
+        left, top, right, bottom = shape["bbox_at_1280x720"]
+        if shape["area"] < 4000 and (shape["verified"] or max(right - left, bottom - top) >= 80):
+            return result
+    foreground = _count_silhouettes(image, 175)
+    bright = _count_silhouettes(image, 195)
+    if foreground["count"] != 1 or bright["count"] != 1:
+        return result
+    first, second = (reading["evidence"]["shapes"][0] for reading in (foreground, bright))
+    bounds = first["bbox_at_1280x720"]
+    if (any(abs(a - b) > 6 for a, b in zip(bounds, (458, 88, 583, 203)))
+            or any(abs(a - b) > 3 for a, b in zip(bounds, second["bbox_at_1280x720"]))
+            or abs(first["area"] - second["area"]) > .05 * first["area"]):
+        return result
+    foreground["evidence"].update(brightness_checks=[175, 195], bright_shape=second,
+                                  initial_shapes=shapes)
+    return foreground
+
+
+def _count_silhouettes(image, minimum_value: int) -> dict:
     import cv2
     import numpy as np
 
@@ -127,7 +156,7 @@ def recognize_earned_stars(image) -> dict:
     roi = (430, 20, 845, 220)
     left, top, right, bottom = roi
     hsv = cv2.cvtColor(image[top:bottom, left:right], cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, np.array([0, 0, 140]), np.array([180, 75, 255]))
+    mask = cv2.inRange(hsv, np.array([0, 0, minimum_value]), np.array([180, 75, 255]))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     evidence = {"method": "complete_five_concave_star_silhouettes", "roi_at_1280x720": list(roi), "shapes": []}

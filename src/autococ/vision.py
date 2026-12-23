@@ -1705,7 +1705,8 @@ class ScreenshotRecognizer:
         if "victory" in anchors and "defeat" not in anchors:
             from .settlement import recognize_earned_stars
 
-            star_result = recognize_earned_stars(image)
+            star_result = recognize_earned_stars(image, client_version=self.client_version,
+                                                 percentage=percentage)
             stars = star_result["count"]
             evidence["stars"] = {"source": "explicit_victory_star_shapes", "result": anchors["victory"],
                                  **star_result["evidence"]}

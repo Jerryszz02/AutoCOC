@@ -561,6 +561,47 @@ class CurrentReceivedSettlementTests(unittest.TestCase):
         self.assertIsNone(without_star["evidence"]["layout"])
 
 
+class BrightStarTests(unittest.TestCase):
+    @staticmethod
+    def image():
+        image = np.zeros((720, 1280, 3), np.uint8)
+        points = []
+        for i in range(10):
+            angle = -math.pi / 2 + i * math.pi / 5
+            radius = 65 if i % 2 == 0 else 29
+            points.append([round(520 + math.cos(angle) * radius), round(152 + math.sin(angle) * radius)])
+        cv2.fillPoly(image, [np.array(points, np.int32)], (238, 238, 238))
+        image[25:54, 657:703] = 152
+        return image
+
+    def test_dull_background_requires_consistent_foreground_and_current_result(self):
+        image = self.image()
+        self.assertIsNone(recognize_earned_stars(image)["count"])
+        for version, percentage in (("19.32.21", 50), ("18.647.2", 29), ("19.32.21", None)):
+            self.assertIsNone(recognize_earned_stars(
+                image, client_version=version, percentage=percentage)["count"])
+        result = recognize_earned_stars(image, client_version="19.32.21", percentage=29)
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["evidence"]["brightness_checks"], [175, 195])
+
+    def test_partial_star_and_unresolved_shapes_remain_unknown(self):
+        for mode in ("incomplete", "bright_fragment", "ambiguous_brightness", "large_shadow", "wrong_location"):
+            with self.subTest(mode=mode):
+                image = self.image()
+                if mode == "incomplete":
+                    image[80:123, 495:545] = 0
+                elif mode == "bright_fragment":
+                    image[25:54, 657:703] = 224
+                elif mode == "ambiguous_brightness":
+                    image[25:54, 657:703] = 184
+                elif mode == "large_shadow":
+                    image[25:58, 657:758] = 152
+                else:
+                    image = np.roll(image, 58, axis=1)
+                self.assertIsNone(recognize_earned_stars(
+                    image, client_version="19.32.21", percentage=29)["count"])
+
+
 class VictorySettlementTests(unittest.TestCase):
     root = Path(__file__).resolve().parents[1]
     fixture_directory = root / "reports/20260924-004347-675110-2e2b80bd"
