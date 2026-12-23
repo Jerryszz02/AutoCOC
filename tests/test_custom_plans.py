@@ -306,6 +306,13 @@ def test_western_grass_corner_needs_extra_clearance_and_stays_below_hud(monkeypa
     image[636:692, 278:334] = patch
     x, y = terrain.outer_grass_probe("corner", (1280, 720))["point"]
     assert 140 <= x <= 230 and 275 <= y <= 350 and 412 <= y + .75 * x <= 450
+    image[:] = 0
+    image[704:760, 192:248] = patch
+    x, y = terrain.outer_grass_probe("far-corner", (1280, 720))["point"]
+    assert 105 <= x < 124 and 352 <= y < 380 and 412 <= y + .75 * x <= 450
+    image[:] = 0
+    image[720:776, 152:208] = patch
+    assert terrain.outer_grass_probe("outside-map", (1280, 720)) is None
 
 
 def test_grass_probe_ranks_only_textured_candidates(monkeypatch):
