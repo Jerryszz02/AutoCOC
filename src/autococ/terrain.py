@@ -315,7 +315,7 @@ def outer_grass_probe(path, baseline_resolution):
 
 
 def blue_floor_probe(path, baseline_resolution):
-    """Nominate one point outside a thin red ridge on a blue isometric floor."""
+    """Nominate one point outside a thin red ridge on a verified isometric floor."""
     import cv2
     import numpy as np
 
@@ -340,13 +340,13 @@ def blue_floor_probe(path, baseline_resolution):
     y = round(intercept - .75 * x)
     if not (support[intercept, col] >= 108 and 780 <= intercept <= 1020
             and 480 <= x <= 879 and 280 <= y <= 600):
-        return _pale_tile_probe(tile, red, peak, baseline_resolution)
+        return _coloured_tile_probe(tile, red, peak, baseline_resolution)
     point = scale_point((x - 54, y), from_resolution=(2560, 1440), to_resolution=baseline_resolution)
     return {"point": list(point), "evidence": {"method": "blue_floor_ridge",
             "columns": int(support[intercept, col]), "intercept": intercept}}
 
 
-def _pale_tile_probe(tile, red, peak, baseline_resolution):
+def _coloured_tile_probe(tile, red, peak, baseline_resolution):
     """Check both tile colours and a clear patch outside a thin red boundary."""
     import cv2
     import numpy as np
@@ -355,17 +355,35 @@ def _pale_tile_probe(tile, red, peak, baseline_resolution):
     outer = ((green >= 160) & (green - blue >= 5) & (green - blue <= 45)
              & (blue - r >= 8) & (blue - r <= 45))
     inner = (green > 140) & (green - blue > 10) & (np.abs(blue - r) < 14)
-    y, x = np.where((peak > 85) & (red[6:-6] > 40) & outer[:-12] & inner[12:])
-    if len(x) < 95:
+    pale = (peak > 85) & (red[6:-6] > 40) & outer[:-12] & inner[12:]
+    probe = _tile_ridge(pale, outer, baseline_resolution, "pale_tile_ridge", 95, 950)
+    if probe:
+        return probe
+
+    # The warm stone floor is red on both sides. Require the inner strip to
+    # have a stronger tint than the exterior as well as a separate red ridge.
+    stone = ((r >= 150) & (green >= 117) & (green - blue >= 7) & (green - blue <= 52)
+             & (r - green >= 5) & (r - green <= 50))
+    warm = ((peak > 60) & (red[6:-6] > 108) & stone[:-12]
+            & (red[12:] - red[:-12] > 10) & (red[12:] < 90))
+    return _tile_ridge(warm, stone, baseline_resolution, "warm_tile_ridge", 90, 980)
+
+
+def _tile_ridge(mask, outer, baseline_resolution, method, min_columns, max_intercept):
+    import cv2
+    import numpy as np
+
+    y, x = np.where(mask)
+    if len(x) < min_columns:
         return None
     votes = np.zeros((1400, 520), np.uint8)
     votes[np.rint(y + 226 + (x + 420) * .75).astype(int), x] = 1
     hits = cv2.dilate(votes, np.ones((5, 1), np.uint8))
     support = cv2.boxFilter(hits, cv2.CV_32F, (101, 1), normalize=False,
                             borderType=cv2.BORDER_CONSTANT)
-    intercepts, cols = np.where(support >= 95)
+    intercepts, cols = np.where(support >= min_columns)
     rows = np.rint(intercepts - 220 - .75 * (cols + 420)).astype(int)
-    valid = ((intercepts >= 815) & (intercepts <= 950) & (cols >= 70) & (cols <= 459)
+    valid = ((intercepts >= 815) & (intercepts <= max_intercept) & (cols >= 70) & (cols <= 459)
              & (rows >= 60) & (rows <= 380))
     coverage = cv2.boxFilter(outer.astype(np.float32), -1, (23, 23))
     for i in np.argsort(-support[intercepts, cols]):
@@ -373,7 +391,7 @@ def _pale_tile_probe(tile, red, peak, baseline_resolution):
             continue
         x, y = int(cols[i]) + 420 - 54, int(rows[i]) + 220
         point = scale_point((x, y), from_resolution=(2560, 1440), to_resolution=baseline_resolution)
-        return {"point": list(point), "evidence": {"method": "pale_tile_ridge",
+        return {"point": list(point), "evidence": {"method": method,
                 "columns": int(support[intercepts[i], cols[i]]), "intercept": int(intercepts[i])}}
     return None
 
