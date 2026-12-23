@@ -292,6 +292,22 @@ def test_dark_floor_requires_clear_narrow_strip_matching_the_edge(monkeypatch):
     assert terrain.blue_floor_probe("covered", (1280, 720)) is None
 
 
+def test_western_grass_corner_needs_extra_clearance_and_stays_below_hud(monkeypatch):
+    import numpy as np
+    from autococ import terrain
+
+    image = np.zeros((1440, 2560, 3), dtype=np.uint8)
+    monkeypatch.setattr(terrain, "read_frame", lambda path: image)
+    patch = np.full((56, 56, 3), (40, 170, 130), dtype=np.uint8)
+    patch[::4] += 25
+    image[320:376, 280:336] = patch
+    image[650:682, 290:322] = patch[:32, :32]
+    assert terrain.outer_grass_probe("hud-or-small", (1280, 720)) is None
+    image[636:692, 278:334] = patch
+    x, y = terrain.outer_grass_probe("corner", (1280, 720))["point"]
+    assert 140 <= x <= 230 and 275 <= y <= 350 and 412 <= y + .75 * x <= 450
+
+
 def test_grass_probe_ranks_only_textured_candidates(monkeypatch):
     import numpy as np
     from autococ import terrain

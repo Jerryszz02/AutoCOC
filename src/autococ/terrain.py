@@ -315,16 +315,17 @@ def outer_grass_probe(path, baseline_resolution):
     image = read_frame(path)
     if image.shape[:2] != (1440, 2560):
         return None
-    tile = cv2.resize(image[320:570, 440:1340], (450, 125), interpolation=cv2.INTER_AREA)
+    tile = cv2.resize(image[320:730, 240:820], (290, 205), interpolation=cv2.INTER_AREA)
     hue, saturation, value = cv2.split(cv2.cvtColor(tile, cv2.COLOR_BGR2HSV))
     grass = ((hue >= 27) & (hue <= 85) & (saturation >= 80)
              & (saturation <= 235) & (value >= 80)).astype(np.uint8)
     y, x = np.indices(grass.shape)
     # Only nominate points on the western strip, outside HUD and toolbar.
-    intercept = y + 160 + (x + 220) * .75
+    intercept = y + 160 + (x + 120) * .75
     coverage = cv2.boxFilter(grass.astype(np.float32), -1, (15, 15))
-    valid = ((intercept >= 412) & (intercept <= 450) & (x >= 10) & (x <= 170)
-             & (y >= 10) & (y < 115) & (coverage >= .95))
+    upper = (x >= 110) & (x <= 270) & (y >= 10) & (y < 115)
+    corner = (x >= 20) & (x <= 110) & (y >= 115) & (y <= 190) & (hue >= 30)
+    valid = (intercept >= 412) & (intercept <= 450) & (coverage >= .95)
     clearance = cv2.distanceTransform(grass, cv2.DIST_L2, 5)
     # An open but featureless or highly textured patch must not veto other
     # candidates in the same strip. Rank only fully qualified patches.
@@ -332,11 +333,17 @@ def outer_grass_probe(path, baseline_resolution):
     texture_map = np.sqrt(np.maximum(0, cv2.blur(values * values, (15, 15))
                                     - cv2.blur(values, (15, 15)) ** 2))
     valid &= (clearance >= 7) & (texture_map >= 2) & (texture_map <= 26)
+    # Prefer the original upper flank. The corner sits below the resource
+    # panel and needs more space between trees, statues and the outer rim.
+    if (valid & upper).any():
+        valid &= upper
+    else:
+        valid &= corner & (clearance >= 10)
     if not valid.any():
         return None
     row, col = np.unravel_index(np.where(valid, clearance, -1).argmax(), grass.shape)
     texture = float(texture_map[row, col])
-    point = scale_point((int(col) + 220, int(row) + 160), from_resolution=(1280, 720),
+    point = scale_point((int(col) + 120, int(row) + 160), from_resolution=(1280, 720),
                         to_resolution=baseline_resolution)
     return {"point": list(point), "evidence": {"method": "outer_grass", "texture": texture,
             "grass_fraction": float(coverage[row, col])}}
