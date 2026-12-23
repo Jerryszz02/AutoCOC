@@ -209,6 +209,22 @@ def test_zoom_landmarks_require_distributed_exact_matches():
     assert _stationary_landmarks(left, left, distances) is None
 
 
+def test_western_corner_needs_dark_clear_exterior_and_strong_local_ridge():
+    import cv2
+    import numpy as np
+    from autococ import terrain
+
+    image = np.full((1440, 2560, 3), (104, 91, 53), dtype=np.uint8)
+    cv2.fillConvexPoly(image, np.array([(320, 716), (560, 536), (560, 750), (320, 750)]),
+                       (78, 75, 82))
+    cv2.line(image, (320, 714), (560, 534), (28, 35, 170), 2)
+    probe = terrain._fragmented_ridge_probe(image, (1280, 720))
+    assert probe["evidence"]["local_columns"] >= 70
+    assert 160 <= probe["point"][0] <= 227 and 304 <= probe["point"][1] <= 360
+    cv2.line(image, (290, 714), (530, 534), (220, 220, 220), 25)
+    assert terrain._fragmented_ridge_probe(image, (1280, 720)) is None
+
+
 def test_fragmented_ridge_needs_local_support_and_matching_exterior(monkeypatch):
     import cv2
     import numpy as np

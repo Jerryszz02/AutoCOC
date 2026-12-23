@@ -380,21 +380,26 @@ def _fragmented_ridge_probe(image, baseline_resolution):
     import cv2
     import numpy as np
 
-    tile = image[185:700, 362:1100].astype(np.float32)
+    tile = image[185:745, 260:1100].astype(np.float32)
     red = tile[:, :, 2] - (tile[:, :, 0] + tile[:, :, 1]) * .5
     peak = red[5:-5] - np.maximum(red[:-10], red[10:])
     y, x = np.where((peak > 52) & (red[5:-5] > 55))
-    if x.size < 300:
+    if x.size < 200:
         return None
     votes = np.zeros((1600, tile.shape[1]), np.uint8)
-    votes[np.rint(y + 190 + (x + 362) * .75).astype(int), x] = 1
+    votes[np.rint(y + 190 + (x + 260) * .75).astype(int), x] = 1
     hits = cv2.dilate(votes, np.ones((5, 1), np.uint8))
     totals = hits.sum(axis=1)
     local = cv2.boxFilter(hits, cv2.CV_32F, (81, 1), normalize=False, borderType=cv2.BORDER_CONSTANT)
-    lines, cols = np.where((local >= 63) & (hits > 0) & (totals[:, None] >= 300))
-    rows = np.rint(lines - .75 * (cols + 362)).astype(int) - 185
-    valid = ((lines >= 815) & (lines <= 1020) & (rows >= 65) & (rows <= 423)
-             & (cols >= 70) & (cols <= 610))
+    lines, cols = np.where((local >= 63) & (hits > 0) & (totals[:, None] >= 200))
+    rows = np.rint(lines - .75 * (cols + 260)).astype(int) - 185
+    upper = ((rows >= 65) & (rows <= 423) & (cols >= 172) & (cols <= 712)
+             & (totals[lines] >= 300))
+    # At the western corner the visible sweep is shorter. Require a longer
+    # uninterrupted local segment and a clear, dark exterior below the HUD.
+    corner = ((rows > 423) & (rows <= 535) & (cols >= 100) & (cols <= 220)
+              & (local[lines, cols] >= 70))
+    valid = (lines >= 815) & (lines <= 1020) & (upper | corner)
     lines, cols, rows = lines[valid], cols[valid], rows[valid]
     if not lines.size:
         return None
@@ -409,6 +414,7 @@ def _fragmented_ridge_probe(image, baseline_resolution):
         color = mean[rows, target]
         match = np.abs(color - tile[rows - 7, cols]).max(axis=1)
         valid = (inner - outer >= 16) & (inner < 90) & (match < 20)
+        valid &= (rows <= 423) | ((outer < -14) & (noise < 10) & (color.max(axis=1) < 155))
         if offset == 38:
             valid &= (noise < 18) & (color.min(axis=1) >= 34)
         else:
@@ -419,7 +425,7 @@ def _fragmented_ridge_probe(image, baseline_resolution):
     else:
         return None
     i = np.where(valid, local[lines, cols] - noise, -np.inf).argmax()
-    point = scale_point((int(target[i]) + 362, int(rows[i]) + 185),
+    point = scale_point((int(target[i]) + 260, int(rows[i]) + 185),
                         from_resolution=(2560, 1440), to_resolution=baseline_resolution)
     return {"point": list(point), "evidence": {"method": "fragmented_ridge",
             "offset": offset, "columns": int(totals[lines[i]]), "local_columns": int(local[lines[i], cols[i]]),
