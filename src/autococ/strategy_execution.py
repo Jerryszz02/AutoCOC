@@ -388,12 +388,13 @@ def _consume(session, frame: SceneSnapshot, card: dict, points: list[list[int]],
              "issued_placements": 0, "consumed": 0, "points": points, "before_frame": before}
     receipt["actions"].append(event)
     if kind == "troop":
-        # One selected stack and a fixed camera: issue the planned line at the
-        # legacy 0.12 s cadence, then read the count for the entire batch.
+        # A stationary, verified ground probe can receive many taps at the
+        # same point. Space them out without issuing any extra placements.
         observed_at = frame.observations.get("observed_at_monotonic")
         if not isinstance(observed_at, (int, float)) or not math.isfinite(observed_at):
             observed_at = time.monotonic()
         probe = receipt.get("ground_probe") if single else None
+        interval = .35 if probe else .12
         for point in points:
             _check(session, deadline)
             if time.monotonic() - observed_at > 20:
@@ -406,9 +407,9 @@ def _consume(session, frame: SceneSnapshot, card: dict, points: list[list[int]],
             session.tap(frame, point, reason="Place selected troop along planned line")
             event["issued_placements"] += 1
             receipt["issued_placements"] += 1
-            time.sleep(min(.12, max(0, deadline - time.monotonic())))
+            time.sleep(min(interval, max(0, deadline - time.monotonic())))
             if probe and not probe.get("confirmed_frame"):
-                time.sleep(.35)
+                time.sleep(min(.35, max(0, deadline - time.monotonic())))
                 for _ in range(3):
                     frame = _fresh(session, "ground-probe-consumption", receipt, deadline,
                                    purpose="troop_count", slot=card)
