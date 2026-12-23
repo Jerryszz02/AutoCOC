@@ -192,6 +192,28 @@ def test_warm_floor_requires_long_ridge_tint_change_and_clear_exterior(monkeypat
     assert terrain.blue_floor_probe("covered", (1280, 720)) is None
 
 
+def test_dark_floor_requires_clear_narrow_strip_matching_the_edge(monkeypatch):
+    import cv2
+    import numpy as np
+    from autococ import terrain
+
+    image = np.full((1440, 2560, 3), (89, 91, 58), dtype=np.uint8)
+    monkeypatch.setattr(terrain, "read_frame", lambda path: image)
+    cv2.line(image, (640, 516), (900, 321), (42, 40, 160), 2)
+    assert terrain.blue_floor_probe("no-shift", (1280, 720)) is None
+    cv2.fillConvexPoly(image, np.array([(640, 518), (900, 323), (900, 540), (640, 540)]),
+                       (72, 72, 78))
+    result = terrain.blue_floor_probe("dark", (1280, 720))
+    assert result["evidence"]["method"] == "dark_tile_ridge"
+    assert result["evidence"]["columns"] >= 95
+    x, y = result["point"]
+    assert 484 < y + .75 * x < 490
+    cv2.line(image, (610, 516), (870, 321), (150, 130, 95), 10)
+    assert terrain.blue_floor_probe("decorated", (1280, 720)) is None
+    cv2.line(image, (610, 516), (870, 321), (0, 0, 0), 24)
+    assert terrain.blue_floor_probe("covered", (1280, 720)) is None
+
+
 def test_small_grass_probe_excludes_flat_ground_and_interior(monkeypatch):
     import numpy as np
     from autococ import terrain

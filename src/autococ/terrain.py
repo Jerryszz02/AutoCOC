@@ -366,10 +366,22 @@ def _coloured_tile_probe(tile, red, peak, baseline_resolution):
              & (r - green >= 5) & (r - green <= 50))
     warm = ((peak > 60) & (red[6:-6] > 108) & stone[:-12]
             & (red[12:] - red[:-12] > 10) & (red[12:] < 90))
-    return _tile_ridge(warm, stone, baseline_resolution, "warm_tile_ridge", 90, 980)
+    probe = _tile_ridge(warm, stone, baseline_resolution, "warm_tile_ridge", 90, 980)
+    if probe:
+        return probe
+
+    # Some dark floors have only a narrow clear strip between decorations
+    # and the red line. Prove the strip is continuous up to the boundary.
+    brightness = tile.max(axis=2)
+    dark = (red < -14) & (brightness > 45) & (brightness < 155)
+    ridge = ((peak > 55) & (red[6:-6] > 60) & dark[:-12]
+             & (red[12:] - red[:-12] > 15) & (red[12:] < 90))
+    return _tile_ridge(ridge, dark, baseline_resolution, "dark_tile_ridge", 95, 1020,
+                       narrow_strip=tile)
 
 
-def _tile_ridge(mask, outer, baseline_resolution, method, min_columns, max_intercept):
+def _tile_ridge(mask, outer, baseline_resolution, method, min_columns, max_intercept, *,
+                narrow_strip=None):
     import cv2
     import numpy as np
 
@@ -383,13 +395,23 @@ def _tile_ridge(mask, outer, baseline_resolution, method, min_columns, max_inter
                             borderType=cv2.BORDER_CONSTANT)
     intercepts, cols = np.where(support >= min_columns)
     rows = np.rint(intercepts - 220 - .75 * (cols + 420)).astype(int)
-    valid = ((intercepts >= 815) & (intercepts <= max_intercept) & (cols >= 70) & (cols <= 459)
+    right = 459 if narrow_strip is None else 475
+    valid = ((intercepts >= 815) & (intercepts <= max_intercept) & (cols >= 70) & (cols <= right)
              & (rows >= 60) & (rows <= 380))
-    coverage = cv2.boxFilter(outer.astype(np.float32), -1, (23, 23))
+    offset, size = (54, 23) if narrow_strip is None else (30, 19)
+    coverage = cv2.blur(outer.astype(np.float32), (size, size))
     for i in np.argsort(-support[intercepts, cols]):
-        if not valid[i] or coverage[rows[i], cols[i] - 54] < .95:
+        row, col = int(rows[i]), int(cols[i])
+        if not valid[i] or coverage[row, col - offset] < .95:
             continue
-        x, y = int(cols[i]) + 420 - 54, int(rows[i]) + 220
+        if narrow_strip is not None:
+            if not hits[intercepts[i], col]:
+                continue
+            patch = narrow_strip[row-9:row+10, col-offset-9:col-offset+10]
+            if (patch.std(axis=(0, 1)).max() >= 10
+                    or np.abs(patch.mean(axis=(0, 1)) - narrow_strip[row-6, col]).max() >= 20):
+                continue
+        x, y = col + 420 - offset, row + 220
         point = scale_point((x, y), from_resolution=(2560, 1440), to_resolution=baseline_resolution)
         return {"point": list(point), "evidence": {"method": method,
                 "columns": int(support[intercepts[i], cols[i]]), "intercept": int(intercepts[i])}}
