@@ -192,6 +192,28 @@ def test_warm_floor_requires_long_ridge_tint_change_and_clear_exterior(monkeypat
     assert terrain.blue_floor_probe("covered", (1280, 720)) is None
 
 
+def test_fragmented_ridge_needs_local_support_and_matching_exterior(monkeypatch):
+    import cv2
+    import numpy as np
+    from autococ import terrain
+
+    image = np.full((1440, 2560, 3), (58, 58, 58), dtype=np.uint8)
+    monkeypatch.setattr(terrain, "read_frame", lambda path: image)
+    cv2.fillConvexPoly(image, np.array([(420, 679), (1020, 229), (1020, 700), (420, 700)]),
+                       (55, 55, 89))
+    for x in range(420, 1020, 60):
+        y = 994 - x * 3 // 4
+        cv2.line(image, (x, y), (x + 32, y - 24), (30, 32, 162), 2)
+    assert terrain.blue_floor_probe("scattered", (1280, 720)) is None
+    cv2.line(image, (640, 514), (820, 379), (30, 32, 162), 2)
+    result = terrain.blue_floor_probe("supported", (1280, 720))
+    assert result["evidence"]["method"] == "fragmented_ridge"
+    assert result["evidence"]["columns"] >= 300
+    assert result["evidence"]["local_columns"] >= 63
+    cv2.line(image, (382, 679), (982, 229), (111, 111, 111), 22)
+    assert terrain.blue_floor_probe("mismatch", (1280, 720)) is None
+
+
 def test_first_edge_rejects_parallel_road_and_interior_at_both_scales():
     from autococ.deployment import _first_edge_in_field
 

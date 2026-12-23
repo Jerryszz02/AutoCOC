@@ -340,10 +340,54 @@ def blue_floor_probe(path, baseline_resolution):
     y = round(intercept - .75 * x)
     if not (support[intercept, col] >= 108 and 780 <= intercept <= 1020
             and 480 <= x <= 879 and 280 <= y <= 600):
-        return _coloured_tile_probe(tile, red, peak, baseline_resolution)
+        return (_coloured_tile_probe(tile, red, peak, baseline_resolution)
+                or _fragmented_ridge_probe(image, baseline_resolution))
     point = scale_point((x - 54, y), from_resolution=(2560, 1440), to_resolution=baseline_resolution)
     return {"point": list(point), "evidence": {"method": "blue_floor_ridge",
             "columns": int(support[intercept, col]), "intercept": intercept}}
+
+
+def _fragmented_ridge_probe(image, baseline_resolution):
+    """Join separated red segments, but never nominate a point across a gap."""
+    import cv2
+    import numpy as np
+
+    tile = image[185:700, 362:1100].astype(np.float32)
+    red = tile[:, :, 2] - (tile[:, :, 0] + tile[:, :, 1]) * .5
+    peak = red[5:-5] - np.maximum(red[:-10], red[10:])
+    y, x = np.where((peak > 52) & (red[5:-5] > 55))
+    if x.size < 300:
+        return None
+    votes = np.zeros((1600, tile.shape[1]), np.uint8)
+    votes[np.rint(y + 190 + (x + 362) * .75).astype(int), x] = 1
+    hits = cv2.dilate(votes, np.ones((5, 1), np.uint8))
+    totals = hits.sum(axis=1)
+    local = cv2.boxFilter(hits, cv2.CV_32F, (81, 1), normalize=False, borderType=cv2.BORDER_CONSTANT)
+    lines, cols = np.where((local >= 63) & (hits > 0) & (totals[:, None] >= 300))
+    rows = np.rint(lines - .75 * (cols + 362)).astype(int) - 185
+    valid = ((lines >= 815) & (lines <= 1020) & (rows >= 65) & (rows <= 423)
+             & (cols >= 70) & (cols <= 610))
+    lines, cols, rows = lines[valid], cols[valid], rows[valid]
+    if not lines.size:
+        return None
+
+    # Match the clear patch to the exterior colour immediately above the line.
+    target = cols - 38
+    mean = cv2.blur(tile, (19, 19))
+    variance = cv2.blur(tile * tile, (19, 19)) - mean * mean
+    noise = np.sqrt(np.maximum(0, variance[rows, target])).max(axis=1)
+    outer, inner = red[rows - 7, cols], red[rows + 7, cols]
+    match = np.abs(mean[rows, target] - tile[rows - 7, cols]).max(axis=1)
+    valid = ((inner - outer >= 16) & (inner < 90) & (noise < 18) & (match < 20)
+             & (mean[rows, target].min(axis=1) >= 34))
+    if not valid.any():
+        return None
+    i = np.where(valid, local[lines, cols] - noise, -np.inf).argmax()
+    point = scale_point((int(target[i]) + 362, int(rows[i]) + 185),
+                        from_resolution=(2560, 1440), to_resolution=baseline_resolution)
+    return {"point": list(point), "evidence": {"method": "fragmented_ridge",
+            "columns": int(totals[lines[i]]), "local_columns": int(local[lines[i], cols[i]]),
+            "intercept": int(lines[i])}}
 
 
 def _coloured_tile_probe(tile, red, peak, baseline_resolution):
