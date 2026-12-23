@@ -699,7 +699,8 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
         time.sleep(1)
         current = session.observe("line-zoom-verified")
         _battle_frame(current)
-        motion = measure_camera_motion(before.screenshot_path, current.screenshot_path)
+        motion = measure_camera_motion(before.screenshot_path, current.screenshot_path,
+                                       verify_landmarks=getattr(session, "single_round", False) is True)
         receipt["evidence"].extend([str(before.screenshot_path), str(current.screenshot_path)])
     receipt["minimum_zoom"] = {"verified": motion["stationary"] is True, "motion": motion,
                                "frame": str(current.screenshot_path)}

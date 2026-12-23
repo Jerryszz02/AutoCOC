@@ -192,6 +192,23 @@ def test_warm_floor_requires_long_ridge_tint_change_and_clear_exterior(monkeypat
     assert terrain.blue_floor_probe("covered", (1280, 720)) is None
 
 
+def test_zoom_landmarks_require_distributed_exact_matches():
+    import numpy as np
+    from autococ.terrain import _stationary_landmarks
+
+    points = np.array([(x, y) for x in range(300, 1000, 35) for y in range(160, 480, 20)])
+    distances = [8] * len(points)
+    assert _stationary_landmarks(points, points, distances)["inliers"] == len(points)
+    assert _stationary_landmarks(points, points + 1, distances) is None
+    assert _stationary_landmarks(points, points, [12] * len(points)) is None
+    shifted = points.copy()
+    shifted[:40] += 1
+    assert _stationary_landmarks(points, shifted, distances) is None
+    left = points.copy()
+    left[:, 0] //= 2
+    assert _stationary_landmarks(left, left, distances) is None
+
+
 def test_fragmented_ridge_needs_local_support_and_matching_exterior(monkeypatch):
     import cv2
     import numpy as np

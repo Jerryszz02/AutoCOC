@@ -116,7 +116,23 @@ def find_line_deployment_edges(screenshot_path: str | Path, *, baseline_resoluti
             for edge, line in enumerate((upper, lower)) for point in line[3]]
 
 
-def measure_camera_motion(before_path: str | Path, after_path: str | Path) -> dict:
+def _stationary_landmarks(points, targets, distances):
+    """Require exact, high-similarity correspondences throughout the map."""
+    import numpy as np
+
+    strong = np.asarray(distances) < 12
+    fixed = strong & np.all(points == targets, axis=1)
+    count = int(fixed.sum())
+    if count < 200 or count < .9 * strong.sum():
+        return None
+    grid = np.histogram2d(*points[fixed].T, bins=[[240, 645, 1050], [150, 320, 490]])[0]
+    if grid.min() < 25:
+        return None
+    return {"matched_points": int(strong.sum()), "inliers": count, "quadrants": grid.astype(int).tolist()}
+
+
+def measure_camera_motion(before_path: str | Path, after_path: str | Path, *,
+                          verify_landmarks: bool = False) -> dict:
     """Compare map features only; unknown correspondence never authorizes a retry."""
     import cv2
     import numpy as np
@@ -148,6 +164,14 @@ def measure_camera_motion(before_path: str | Path, after_path: str | Path) -> di
         return result
     count = int(inliers.sum())
     result.update(inliers=count, affine=affine.tolist())
+    # Repetitive buildings produce mismatched descriptors. Only re-evaluate a
+    # near-identity fit, never a measured movement or an unlocated camera.
+    if (verify_landmarks and .75 <= count / len(matches) < .8
+            and np.max(np.abs(affine - np.eye(2, 3))) < .001):
+        fixed = _stationary_landmarks(before, after, [match.distance for match in matches])
+        if fixed:
+            result.update(stationary=True, exact_landmarks=fixed)
+            return result
     # A zoom/rotation or inconsistent matches are not evidence of a stationary map.
     if (count < 40 or count / len(matches) < .8 or abs(affine[0, 0] - 1) > .02
             or abs(affine[0, 1]) > .02):
