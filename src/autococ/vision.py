@@ -1854,6 +1854,59 @@ class ScreenshotRecognizer:
                 evidence["resources"][name] = {**asdict(item), "source": source, "resource_icon": icon}
         return values, evidence
 
+    def _selected_electro_count(self, path, image, resolution, box, count, identity):
+        """Recheck a clipped x1 only when the selected card has ink beyond the OCR box."""
+        import cv2
+        import numpy as np
+        from .battle_vision import selected_card_bbox
+
+        if (self.client_version != "19.32.21" or identity.get("unit_id") != "electro_dragon"
+                or not re.fullmatch(r"[xX×]\s*1", count.text.strip())):
+            return count, None
+        left, top, right, bottom = scale_box(
+            count.bbox, from_resolution=self.baseline_resolution, to_resolution=(1280, 720))
+        if not (12 <= box[2] - right <= 25 and 24 <= right - left <= 42
+                and 585 <= top <= 597 and 611 <= bottom <= 621):
+            return count, None
+        selected = selected_card_bbox(path, box)
+        if selected is None:
+            return count, None
+        # Exclude the white selection rim. A genuine single digit has no
+        # digit-sized white component to the right of its full-frame box.
+        _, y, end, _ = selected
+        x1 = end - 5
+        if x1 <= right:
+            return count, None
+        tail = cv2.cvtColor(image[y + 4:y + 22, right:x1], cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(tail, np.array([0, 0, 190]), np.array([180, 95, 255]))
+        stats = cv2.connectedComponentsWithStats(mask)[2][1:]
+        if not any(w >= 7 and h >= 10 and area >= 60 for _, _, w, h, area in stats):
+            return count, None
+        reader = getattr(self.provider, "recognize_line", None)
+        if (not callable(reader) or identity.get("version_verified") is not True
+                or identity.get("template_client_version") != self.client_version
+                or not .97 <= identity["confidence"] <= 1):
+            return None, None
+        rois = [(end - 60, y, end - 2, y + 28), (end - 56, y + 1, end - 3, y + 27)]
+        if any(x0 < box[0] or x0 > left or x1 > box[2] for x0, _, x1, _ in rois):
+            return None, None
+        native = [scale_box(roi, from_resolution=(1280, 720), to_resolution=resolution) for roi in rois]
+        readings = []
+        for roi in native:
+            try:
+                line = reader(path, roi)
+            except OCRError:
+                return None, None
+            if (not isinstance(line, list) or len(line) != 1 or not isinstance(line[0], OCRText)
+                    or line[0].bbox != roi or not max(.97, self.ocr_config.confidence_threshold) <= line[0].confidence <= 1
+                    or not re.fullmatch(r"[xX×]10", line[0].text.strip())):
+                return None, None
+            readings.append(line[0])
+        return self._baseline_result(readings[0], resolution), {
+            "source": "selected_electro_header", "frame": str(path), "clipped": asdict(count),
+            "selected_at_1280x720": list(selected), "native_rois": native,
+            "readings": [asdict(item) for item in readings]}
+
     def _battle_observation(self, path: Path, texts: list[OCRText], scene: str) -> dict[str, object]:
         import cv2
         import numpy as np
@@ -2491,6 +2544,11 @@ class ScreenshotRecognizer:
                 or not (supported_sides(box[0], box[2]) or edge_backed_card(box[0], box[2]))
             ):
                 count = None
+            count_proof = local_count_proofs.get(count, {})
+            if count is not None and kind == "troop" and not is_event and clan_evidence is None:
+                count, reread = self._selected_electro_count(path, image, resolution, box, count, identity)
+                if reread is not None:
+                    count_proof = reread
             slots.append({
                 "index": index, "kind": kind, "bbox": list(baseline_box),
                 "unit_id": identity["unit_id"], "confidence": identity["confidence"],
@@ -2502,7 +2560,7 @@ class ScreenshotRecognizer:
                              "hero_pet_icon": hero_evidence,
                              "clan_badge": clan_evidence,
                              "event_portrait": event_portrait if is_event else None,
-                             "count": ({**asdict(count), **local_count_proofs.get(count, {})}
+                             "count": ({**asdict(count), **count_proof}
                                        if count is not None else None)},
             })
             slots[-1]["evidence"]["identity"] = identity

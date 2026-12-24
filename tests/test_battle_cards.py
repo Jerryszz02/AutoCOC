@@ -20,6 +20,35 @@ from autococ.vision import ScreenshotRecognizer, _colliding_card_groups
 class BattleCardTests(unittest.TestCase):
     root = Path(__file__).resolve().parents[1]
 
+    def test_clipped_selected_electro_requires_two_complete_header_reads(self):
+        path = self.root / "tests/fixtures/selected-electro-dragon-adjacent-20261015.png"
+        provider = Mock()
+        vision = ScreenshotRecognizer(provider=provider)
+        vision.client_version = "19.32.21"
+        clipped = OCRText("x1", .9939, (130, 588, 165, 616))
+        for second, confidence, expected in (("x10", .99, 10), ("x1", .99, None),
+                                             ("x10", .96, None), ("x100", .99, None)):
+            with self.subTest(second=second, confidence=confidence):
+                reads = iter([("x10", .99), (second, confidence)])
+                provider.recognize_line.side_effect = lambda p, roi: [OCRText(*next(reads), roi)]
+                slot = vision._battle_observation(path, [clipped], "enemy_village")["slots"][0]
+                self.assertEqual(slot["count"], expected)
+                proof = slot["evidence"]["count"]
+                if expected is None:
+                    self.assertIsNone(proof)
+                else:
+                    self.assertEqual(proof["clipped"]["bbox"], clipped.bbox)
+                    self.assertEqual(proof["source"], "selected_electro_header")
+                    self.assertEqual(len(set(proof["native_rois"])), 2)
+                    self.assertEqual([row["text"] for row in proof["readings"]], ["x10", "x10"])
+
+        provider.recognize_line.reset_mock()
+        for texts, expected in (([replace(clipped, bbox=(149, 590, 181, 616))], 1),
+                                ([clipped, replace(clipped, text="x2")], None)):
+            slot = vision._battle_observation(path, texts, "battle")["slots"][0]
+            self.assertEqual(slot["count"], expected)
+        provider.recognize_line.assert_not_called()
+
     def test_nested_troop_contour_requires_matching_portraits_and_one_header(self):
         vision = ScreenshotRecognizer(provider=Mock())
         vision.client_version = "19.32.21"
