@@ -21,6 +21,28 @@ CHAT_REQUEST_REGION = (365, 635, 489, 719)
 SEND_REGION = (300, 400, 1000, 600)
 CHAT_MESSAGES_REGION = (0, 60, 490, 635)
 MAX_DONATION_SCAN_PAGES = 4
+CAKE_NOTICE = "部落城堡蛋糕块已免费为您的部落城堡补满增援"
+CAKE_NOTICE_REGION = (414, 190, 866, 222)
+
+
+def _full_castle_notice(session: GameSession, notice: SceneSnapshot) -> tuple[str, float]:
+    """Verify the disabled-button toast on the original 19.32.21 chat frame."""
+    for row in _ocr_in(notice, (300, 160, 980, 260)):
+        if not .95 <= row["confidence"] <= 1:
+            continue
+        label = row["text"].rstrip("！!")
+        if label in {CAKE_NOTICE, "部落城堡已满"}:
+            return "frame_ocr", row["confidence"]
+        # The chat league range can overlap the left edge of the long red toast.
+        # A merged line is only a cue to re-read the centered text, never proof.
+        if not re.fullmatch(r"[0-9]{1,4}[-–][0-9]{1,4}" + CAKE_NOTICE, label):
+            continue
+        lines = session.recognizer.recognize_region(
+            notice.screenshot_path, CAKE_NOTICE_REGION, single_line=True)
+        if (len(lines) == 1 and .95 <= lines[0].confidence <= 1
+                and lines[0].text.rstrip("！!") == CAKE_NOTICE):
+            return "toast_line_ocr", lines[0].confidence
+    raise FlowError("Disabled request has no verified full-castle notice")
 
 
 def request_reinforcements(session: GameSession) -> TaskResult:
@@ -54,12 +76,9 @@ def request_reinforcements(session: GameSession) -> TaskResult:
                     notice = session.observe("request-disabled-notice")
                     evidence.append(notice.screenshot_path)
                     _require_scene(notice, {"clan_chat"})
-                    messages = _ocr_in(notice, (300, 160, 980, 260))
-                    if not any(row["confidence"] >= .95 and row["text"].rstrip("！!") in {
-                            "部落城堡蛋糕块已免费为您的部落城堡补满增援", "部落城堡已满"} for row in messages):
-                        raise FlowError("Disabled request has no verified full-castle notice")
-                    metrics["full_notice"] = True
-                    metrics["disabled_score"] = match.confidence
+                    source, confidence = _full_castle_notice(session, notice)
+                    metrics.update(full_notice=True, disabled_score=match.confidence,
+                                   full_notice_source=source, full_notice_confidence=confidence)
                     return TaskResult("request", "skipped", "clan_castle_full", started_at,
                                       time.monotonic() - started, evidence, metrics)
             session.click_template(current, "chat_request", roi=CHAT_REQUEST_REGION)
