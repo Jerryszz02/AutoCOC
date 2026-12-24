@@ -81,7 +81,11 @@ def request_reinforcements(session: GameSession) -> TaskResult:
                                    full_notice_source=source, full_notice_confidence=confidence)
                     return TaskResult("request", "skipped", "clan_castle_full", started_at,
                                       time.monotonic() - started, evidence, metrics)
-            session.click_template(current, "chat_request", roi=CHAT_REQUEST_REGION)
+                if _ocr_in(current, CHAT_REQUEST_REGION):
+                    raise FlowError("Unexpected text on request control; cannot exclude a cost")
+                session.click(current, "request_open", region=CHAT_REQUEST_REGION)
+            else:
+                session.click_template(current, "chat_request", roi=CHAT_REQUEST_REGION)
             current = session.wait_for({"request"}, timeout_sec=45, label="request-dialog")
             evidence.append(current.screenshot_path)
 

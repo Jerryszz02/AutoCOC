@@ -30,6 +30,7 @@ python scripts/daily_evidence.py --combo reports/run-<本次编号>.json
 
 ### 减少重复实测
 
+- 19.32.21 求援入口先核对城堡加号图标和按钮底色。绿色只允许打开请求窗，仍要核验免费发送条件。灰色按钮须有满堡提示才能记作满堡检查。若提示与聊天里的段位数字重叠，会在同一张截图上单独识别提示行。排查时对照 `social-chat` 和 `request-disabled-notice` 帧，满堡回执的 `full_notice_source` 标明使用整帧还是提示行。回放不计入实机次数。
 - 地形或兵卡异常时，把 `AUTOCOC_COMBO_REPLAY` 设为本机一组原始报告路径的通配符，例如 `reports/run-20261223-*.json`，运行 `python -m pytest -q tests/test_combo_replay.py`。它复用原始侦察观测，在旧画面上重新识别缩放、选兵、边界和兵数，核对历史失败样本能否在倒计时内选点。已有成功场次若当时仅在开战后才选点，要求不晚于原帧。候选点仍需实机验证。新地图应独立保留作复核。
 - 验收计数或收尾异常时，运行 `python -m pytest -q tests/test_combo.py`。用模拟时钟核查 3,599 秒和 3,600 秒、预算不足、重复证据、回村和异常停止。运行 `tests/test_single_round_replay.py` 时可将 `AUTOCOC_QUEUE_REPLAY` 设为完整独立队列的本机事件目录。回放材料留在本机。
 - 断线或前台变化先核对设备占用和现场时间。任何结果不明的提交均保留待核记录，不盲目重试。原因未变化时不反复开长测。

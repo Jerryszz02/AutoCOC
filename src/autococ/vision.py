@@ -12,7 +12,7 @@ import time
 from .config import OCRConfig
 from .images import read_frame, read_template
 from .errors import LocatorError, OCRError, SceneError
-from .locator import find_template, scale_box
+from .locator import find_color_feature, find_template, scale_box
 from .ocr import OCRProvider, OCRText, create_ocr_provider, filter_ocr_results
 from .scene import SCENE_ACCOUNT_IN_USE, SCENE_BATTLE, SCENE_BATTLE_REWARD, SCENE_CLAN_CHAT, SCENE_DISCONNECTED, SCENE_ENEMY_VILLAGE, SCENE_MAINTENANCE, SCENE_POPUP, SCENE_REQUEST, SCENE_SEARCH, SCENE_SETTLEMENT, SCENE_STARTING, SCENE_TRAINING, SCENE_UNKNOWN, SCENE_VILLAGE, SceneSnapshot, account_in_use_dialog_evidence, classify_scene_text, surrender_dialog_evidence
 from .model_vision import ModelUnavailable, SceneModel, BuildingModel
@@ -2552,26 +2552,36 @@ class ScreenshotRecognizer:
         return 0.3 <= cx <= 0.49 if name == "cancel" else 0.52 <= cx <= 0.71
 
     def _chat_navigation(self, name: str, path: Path, resolution: tuple[int, int]) -> dict[str, object] | None:
+        current_request = name == "request_open" and self.client_version == "19.32.21"
         filename, region = {
             "request_open": ("chat_request.png", (374, 640, 484, 715)),
             "chat_latest": ("chat_latest.png", (0, 530, 100, 650)),
         }[name]
+        if current_request:
+            # The two states share the castle-plus glyph at this client's new size.
+            # Match its shape, then require green inside that exact button.
+            filename = "chat_disabled_19_32_21.png"
         template = Path(__file__).resolve().parents[2] / "assets/templates" / filename
         if not template.is_file():
             return None
         roi = scale_box(region, from_resolution=(1280, 720), to_resolution=self.baseline_resolution)
         try:
-            match = find_template(path, template, threshold=0.9, roi=roi,
+            match = find_template(path, template, threshold=.95 if current_request else .9,
+                                  grayscale=current_request, roi=roi,
                                   roi_base_resolution=self.baseline_resolution, template_base_resolution=(1280, 720))
+            if match.bounds is None:
+                return None
+            if current_request:
+                green = find_color_feature(path, name="request_green", lower=(33, 105, 125),
+                                           upper=(56, 255, 255), threshold=.30, roi=match.bounds)
         except LocatorError:
-            return None
-        if match.bounds is None:
             return None
         bounds = match.bounds
         box = scale_box((bounds.left, bounds.top, bounds.right, bounds.bottom),
                         from_resolution=resolution, to_resolution=self.baseline_resolution)
         return {"name": name, "text": {"request_open": "请求增援（图标）", "chat_latest": "回到最新消息（图标）"}[name],
                 "method": "template", "semantic": "navigation_only",
+                **({"green_fraction": green.confidence} if current_request else {}),
                 "bbox": list(box), "point": [(box[0] + box[2]) // 2, (box[1] + box[3]) // 2],
                 "confidence": match.confidence, "template": str(template)}
 

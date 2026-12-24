@@ -182,6 +182,7 @@ def find_template(
     roi: Bounds | tuple[int, int, int, int] | None = None,
     roi_base_resolution: tuple[int, int] | None = None,
     template_base_resolution: tuple[int, int] | None = None,
+    grayscale: bool = False,
 ) -> LocatorResult:
     screenshot = Path(screenshot_path)
     template = Path(template_path)
@@ -228,6 +229,9 @@ def find_template(
     if template_img.shape[0] > search_img.shape[0] or template_img.shape[1] > search_img.shape[1]:
         raise LocatorError("Template image is larger than the search region")
 
+    if grayscale:
+        search_img = cv2.cvtColor(search_img, cv2.COLOR_BGR2GRAY)
+        template_img = cv2.cvtColor(template_img, cv2.COLOR_BGR2GRAY)
     result = cv2.matchTemplate(search_img, template_img, cv2.TM_CCOEFF_NORMED)
     _, max_value, _, max_location = cv2.minMaxLoc(result)
     if max_value < threshold:
