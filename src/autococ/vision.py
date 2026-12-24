@@ -2126,7 +2126,10 @@ class ScreenshotRecognizer:
                     corrected.append(box)
                 # A named contour beginning at its neighbour's negative
                 # right edge is not a card when no own left edge survives.
-            boxes = corrected
+            # Header and body contours can converge on the exact same
+            # four edges. Keep one box so it cannot collide with itself.
+            # Different bounds and conflicting counts still fail closed.
+            boxes = list(dict.fromkeys(corrected))
 
         # Adjacent spell art can extend a coloured contour a few pixels into
         # its neighbour. Rebuild only collided groups from independent current

@@ -80,13 +80,18 @@ class BattleCardTests(unittest.TestCase):
         vision.provider.recognize_line.return_value = []
         vision.client_version = "19.32.21"
         with TemporaryDirectory() as folder, patch("autococ.unit_catalog.recognize_card_identity") as identify:
-            for case in ("aligned", "no_neighbor", "other_portrait", "two_counts"):
+            for case in ("aligned", "same_corrected_box", "no_neighbor", "other_portrait", "two_counts"):
                 with self.subTest(case=case):
                     image = np.zeros((720, 1280, 3), dtype=np.uint8)
                     if case != "no_neighbor":
                         image[595:711, 287:375] = (255, 180, 70)
                     image[595:711, 383:472] = (215, 138, 48)
+                    # A weaker map strip makes the full contour and header
+                    # converge to the exact same independently verified box.
                     image[625:695, 376:379] = (255, 180, 70)
+                    if case == "same_corrected_box":
+                        image[625:695, 376:379] = (140, 90, 32)
+                        image[625:695, 383] = (170, 106, 40)
                     image[630:636, 376:384] = (255, 180, 70)
                     path = Path(folder) / f"{case}.png"
                     cv2.imencode(".png", image)[1].tofile(path)
@@ -101,8 +106,9 @@ class BattleCardTests(unittest.TestCase):
                     if case == "two_counts":
                         texts.append(OCRText("x1", .99, (434, 595, 469, 620)))
                     slots = vision._battle_observation(path, texts, "enemy_village")["slots"]
-                    self.assertEqual([s["bbox"] for s in slots if s["bbox"][2] == 472],
-                                     [[383, 595, 472, 711]] if case == "aligned" else [])
+                    self.assertEqual([(s["bbox"], s["unit_id"], s["count"]) for s in slots if s["bbox"][2] == 472],
+                                     [([383, 595, 472, 711], "archer", 2)]
+                                     if case in {"aligned", "same_corrected_box"} else [])
 
     def test_exhausted_card_ignores_only_map_text_above_two_verified_zeros(self):
         provider = Mock()
