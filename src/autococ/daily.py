@@ -377,6 +377,13 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                      provenance=capture_run_provenance(config, "daily"))
     from .routine_config import routine_to_dict
     stats.provenance["plan"] = routine_to_dict(routine)
+    combo = None
+    if getattr(runner, "combo_acceptance", False) is True:
+        from .combo import ComboProgress, MIN_BATTLES, SUCCESS, check_window, progress_text
+        if not guarded:
+            raise ConfigError("组合验收需要已核验的单轮队列")
+        combo = ComboProgress(config.runtime.report_dir / stats.run_id)
+        stats.provenance["combo"] = combo.summary()
     if guarded:
         if runner.config.routine is None:
             stats.profile = "single"
@@ -390,12 +397,26 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
 
     def record(result, *, notify=True):
         nonlocal event_log_failed
+        counted = (combo is not None and stats.mode == "live" and result.status in {"succeeded", "skipped"}
+                   and result.metrics.get("receipt_kind") in {"battle", "request", "collect"})
+        if counted:
+            # SingleRunner has already confirmed Home, inventory and the pending action.
+            runner._check_stop()
+            session.pending.check()
+            if session.pending.action or runner.balance["gems"] != runner.initial["gems"]:
+                raise FlowError("组合验收存在未确认操作或宝石变化")
+            result.metrics.update(combo_elapsed_sec=time.monotonic() - connected_at, pending_clear=True)
         stats.record_task(result)
         if session is not None:
             runner._record_resolution(session, stats)
             if not event_log_failed and not runner._record_event(session, stats, result):
                 event_log_failed = True
                 raise FlowError("Unable to record verified result")
+        if counted:
+            combo.add(result.status, result.reason, result.metrics, result.evidence,
+                      result.metrics["combo_elapsed_sec"])
+            stats.provenance["combo"] = combo.summary()
+            runner.logger.info(progress_text(stats.provenance["combo"]))
         if notify:
             runner._notify("task_result", task=result.task, status=result.status, reason=result.reason,
                            evidence=result.evidence, metrics=result.metrics)
@@ -461,12 +482,22 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
             stats.stop_reason = "dry-run planning complete; real success count remains zero"
             return stats
         options = {"stop_event": runner.stop_event} if runner.stop_event is not None else {}
+        if combo is not None:
+            from datetime import datetime
+            check_window(datetime.now())
+            if stats.provenance["errors"]:
+                raise FlowError("无法记录完整的组合验收版本或配置")
         session = runner.session_factory(config, runner.adb, runner.serial, config.runtime.report_dir / stats.run_id,
-                                         launch=True, logger=runner.logger, **options)
+                                         launch=combo is None, logger=runner.logger, **options)
+        connected_at = time.monotonic()
         version = getattr(session, "client_version", None)
         if isinstance(version, str) and version:
             stats.provenance["client_version"] = version
         stats.events_path = session.events_path
+        if combo is not None:
+            session.event("combo_start", run_id=stats.run_id,
+                          source=stats.provenance["source_fingerprint_sha256"],
+                          config=stats.provenance["effective_config_sha256"])
         session.begin_task()
         if guarded:
             session.searches_left = min(routine.max_searches, routine.max_gold // 1800)
@@ -555,13 +586,26 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                     battles_completed=stats.battles_completed, battles_won=stats.battles_won,
                     goal_current=last_progress.current, goal_target=last_progress.target,
                     resources=last_progress.values if task.kind == "resources" else None)
-                if last_progress.completed:
+                if combo is not None and combo.ready:
+                    runner._check_stop()
+                    session.pending.check()
+                    stats.goals_completed += 1
+                    record(TaskResult(task.id, "succeeded", SUCCESS, evidence=list(last_progress.evidence),
+                                      metrics={"receipt_kind": "combo_goal", **combo.summary()}))
+                    stats.stop_reason = SUCCESS
+                    break
+                if last_progress.completed and combo is None:
                     stats.goals_completed += 1
                     record(TaskResult(task.id, "succeeded", "goal_reached", evidence=list(last_progress.evidence),
                                       metrics={"goal_current": last_progress.current, "goal_target": last_progress.target,
                                                "goals_completed": stats.goals_completed}))
                     break
                 remaining_task = task.max_duration_sec - (time.monotonic() - task_started_at)
+                if combo is not None and (completed >= task.max_battles or
+                                          completed + session.searches_left < MIN_BATTLES):
+                    record(TaskResult(task.id, "limited", "combo_targets_unmet",
+                                      evidence=list(last_progress.evidence), metrics=combo.summary()))
+                    break
                 if (completed >= task.max_battles or remaining_task <= 0
                         or guarded and (session.searches_left < 1 or remaining_task < 290)):
                     record(TaskResult(task.id, "limited", "task_limit_reached", evidence=list(last_progress.evidence),
@@ -582,6 +626,8 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                                 maintenance_limit = "global_battle_budget_insufficient"
                                 break
                             last_verified_home = maintenance(daily_task, periodic=True)
+                            if combo is not None and combo.ready:
+                                break
                     if maintenance_limit:
                         # A budget result was already recorded when global time was short.
                         if maintenance_limit == "task_limit_reached":

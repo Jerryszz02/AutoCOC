@@ -24,16 +24,19 @@ def test_replay_resource_queue(tmp_path, monkeypatch):
     events = events[:end + 1]
     original = next(row["metrics"] for row in events if row["kind"] == "task_result"
                     and row["metrics"].get("receipt_kind") == "battle")
-    timeline = deque(row for row in events if row["kind"] in {"observation", "tap", "back", "swipe"})
+    timeline = deque(row for row in events if row["kind"] in {
+        "observation", "tap", "back", "swipe", "verified_resource_tooltip_close_attempt"})
     config = load_config(single_round.ROOT / "config.example.toml")
     config = single_round.preset(replace(config, runtime=replace(config.runtime, dry_run=True)), searches=1)
     config = replace(config, runtime=replace(config.runtime, dry_run=False, poll_interval_sec=0,
                                               report_dir=tmp_path),
                      reporting=replace(config.reporting, write_markdown=False))
     monkeypatch.setattr(single_round, "foreground_package", lambda *a, **kw: single_round.PACKAGE)
+    monkeypatch.setattr("autococ.session.foreground_package", lambda *a, **kw: single_round.PACKAGE)
 
     class Fake:
         serial = config.adb.manual_serial.strip()
+        input_display_id = 2
         adb = None
         pinches = 0
 
@@ -46,7 +49,8 @@ def test_replay_resource_queue(tmp_path, monkeypatch):
 
         def tap(self, x, y):
             row = timeline.popleft()
-            assert row["kind"] == "tap" and [x, y] == [2*v for v in row["point"]]
+            assert row["kind"] in {"tap", "verified_resource_tooltip_close_attempt"}
+            assert [x, y] == [2*v for v in row["point"]]
 
         def back(self):
             assert timeline.popleft()["kind"] == "back"
@@ -67,6 +71,12 @@ def test_replay_resource_queue(tmp_path, monkeypatch):
     def factory(config, adb, serial, directory, **kwargs):
         reader = ScreenshotRecognizer(config.ocr, config.game.baseline_resolution)
         session = single_round.RoundSession(config, device, reader, directory, native=device)
+        # The next archived capture is already available, including settlement.
+        wait_for = session.wait_for
+        def replay_wait(*a, **kw):
+            kw["poll_interval_sec"] = 0
+            return wait_for(*a, **kw)
+        session.wait_for = replay_wait
         session.pending = single_round.PendingAction(tmp_path / "pending.json", directory.name)
         reader.recognize_announcements = True
         session.client_version = reader.client_version = "19.32.21"

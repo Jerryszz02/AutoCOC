@@ -319,6 +319,9 @@ def write_report(report_dir: Path, stats: RunStats, *, save_decision_trace: bool
         "## Task Results",
         "",
     ]
+    if "combo" in stats.provenance:
+        from .combo import DESCRIPTION, progress_text
+        lines.extend([DESCRIPTION, "", progress_text(stats.provenance["combo"]), ""])
     for result in payload["task_results"]:
         lines.extend([
             f"### {result['task']}: {result['status']}", "",

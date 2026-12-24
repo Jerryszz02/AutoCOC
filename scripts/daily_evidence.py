@@ -12,9 +12,14 @@ from autococ.daily_evidence import audit_daily_report
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path, help="One original run-*.json report")
+    parser.add_argument("--combo", action="store_true", help="Audit only the stage 1.5 combination run")
     parser.add_argument("--output", type=Path, help="New summary JSON path; never overwrites")
     args = parser.parse_args()
-    summary = audit_daily_report(args.report)
+    if args.combo:
+        from autococ.combo_evidence import audit_combo_report
+        summary = audit_combo_report(args.report)
+    else:
+        summary = audit_daily_report(args.report)
     encoded = json.dumps(summary, ensure_ascii=False, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -22,6 +27,8 @@ def main() -> None:
             stream.write(encoded)
     else:
         print(encoded, end="")
+    if args.combo and summary["status"] != "PASS":
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
