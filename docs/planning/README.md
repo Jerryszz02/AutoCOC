@@ -1,10 +1,34 @@
 # AutoCOC 日常助手规划索引
 
+**[部落竞赛与限时活动](clan-games.md)** · [自定义日常与定时运行](custom-daily.md)
+
+2026-12-24 · 活动功能规划 · 项目根目录 `AutoCOC/`。AutoCOC 是 Windows 和 MuMu 上的部落冲突日常助手。下一步优先验证部落竞赛，普通代币和特殊兵种活动按实际开放时间接入。
+
+## 当前安排
+
+| 优先级 | 范围 | 核对结果与下一步 |
+| --- | --- | --- |
+| 本期先做 | 1.4 部落竞赛 | 主分支 `f6f89ba` 已有旧版已接任务入口。新版读板、自动接取和连续得分均在计划中。先取得本期样本，验证已接一条，再接入自动选任务 |
+| 同步推进 | 1.1–1.3、1.5 和 2 | [PR #14](https://github.com/Jerryszz02/AutoCOC/pull/14) 的 `68e76ef` 有自定义队列、库存目标和桌面多方案，核对时未合并。[独立十场已通过，60 分钟组合及免费发送待验](https://github.com/Jerryszz02/AutoCOC/blob/68e76ef5ffdc7c03f703a80dfd975ca0499730f1/docs/PROGRESS.md)。战斗优先改善拿星率和单位时间净收益 |
+| 有活动时 | 1.4 代币与特殊兵种 | 待确认本期任务条件、积分门槛及活动兵栏。先核对进度或兵卡，按类型独立验收。保留旧版隔离 |
+| 后续 | 3 定时与托盘、4 打包 | 沿用原计划。真实捐兵仍暂停 |
+
+## 本次核对
+
+- 对照 `git diff origin/main..origin/agent/custom-daily-desktop`、[进度读取](../../src/autococ/objectives.py)、[竞赛示例](../examples/clan-games.adapter.toml)和 12 月 23 日 23 份本地实机报告。用模拟输入复核 #14 的混跑限制和额外兵卡保护。本次未连接设备，当前挑战和账号参赛状态待确认。
+- 在 `f6f89ba` 用 `python -m pytest -q -p no:cacheprovider tests/test_daily.py tests/test_objectives.py tests/test_objectives_navigation.py tests/test_event_troops.py tests/test_event_rewards.py` 核对现有行为。Windows 默认换行导致一项历史样本校验失败，按 Git 原始 LF 字节重跑后 116 项、66 个子测试通过。#14 已为这两份样本指定 LF。
+- 新增[活动计划](clan-games.md)，同步[日常计划](custom-daily.md)和本索引。设计、验收与失败处理集中在活动计划，未退役文档。未改产品或操作入口，沿用[开发指南](../developer-guide.md)、[进度记录](../PROGRESS.md)及[长期验收](../ACCEPTANCE.md)。实现看对应分支代码，实测看同版报告，历史记录不代表本期状态。
+
+## 过往规划
+
+<details>
+<summary>2026-12-22 自定义日常的计划与核对记录</summary>
+
 **[下一阶段计划表 · 自定义日常与定时运行](custom-daily.md)**
 
 2026-12-22 更新，工作模式为下一阶段规划。项目根目录为 `AutoCOC/`。AutoCOC 是 Windows 和 MuMu 上的部落冲突日常助手。
 
-## 当前优先级
+### 当时的优先级
 
 | 顺序 | 计划交付 | 状态 |
 | --- | --- | --- |
@@ -15,14 +39,14 @@
 
 真实捐兵已暂停，保留自己请求援军和默认关闭的异常恢复。下方首版记录中的捐兵安排和「一轮只打一场」仅适用于旧方案。
 
-## 代码和验证依据
+### 当时的代码和验证依据
 
 - 主分支 `62a2128` 已有[可配置队列](../DAILY_ASSISTANT.md)和[桌面编辑器](../DESKTOP.md)。[PR #12](https://github.com/Jerryszz02/AutoCOC/pull/12) 的 `13f77bb` 尚未合并。该分支的固定单轮与自定义队列分别执行。12 月 21 日的实机主流程跑通一次，捐兵检查末帧失败，修复后仅回放通过。详见[该提交的验证记录](https://github.com/Jerryszz02/AutoCOC/blob/13f77bb291ad2cc7e394d273de67e43aeabaee1f/docs/PROGRESS.md)。
 - 本次核对两个提交的任务定义、桌面和命令行入口、目标读取、容量核账及本地实机报告。于 `13f77bb` 运行 `python -m pytest -q -p no:cacheprovider tests/test_daily.py tests/test_daily_cli.py tests/test_desktop.py tests/test_objectives.py tests/test_single_round.py`，116 项和 39 个子测试通过。仅验证既有离线行为，本次没有重跑实机或访问模型。
 - [开发指南](../developer-guide.md)解释代码，[进度页](../PROGRESS.md)记录对应分支的实测范围，[整体验收](../ACCEPTANCE.md)保留完整项目的长期标准。实际运行需核对同版的本地报告和事件。待确认项包括当前版仓库容量入口、可用活动及计分条件、真实免费请求机会、连续运行和跨天表现。
 - 新增[计划表](custom-daily.md)，更新本索引和[首版计划](STAGED_IMPLEMENTATION_PLAN.md)的适用范围。[技术方案](technical-design.md)、[异常恢复](exception-recovery.md)和[旧试点](PILOT_BATCH_0_1.md)继续作为参考。测试、调度、发布和回退要求合入计划表，待相应功能落地再补操作手册。本次无文档退役，未改使用说明或产品代码。
 
-## 历史记录
+</details>
 
 <details>
 <summary>2026-12-21 单轮日常的设计和核对记录</summary>
