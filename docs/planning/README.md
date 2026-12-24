@@ -1,15 +1,16 @@
 # AutoCOC 日常助手规划索引
 
-**[部落竞赛与限时活动](clan-games.md)** · [自定义日常与定时运行](custom-daily.md)
+**[基础战斗、部落竞赛与限时活动](clan-games.md)** · [自定义日常与定时运行](custom-daily.md)
 
-2026-12-24 · 活动功能规划 · 项目根目录 `AutoCOC/`。AutoCOC 是 Windows 和 MuMu 上的部落冲突日常助手。下一步优先验证部落竞赛，普通代币和特殊兵种活动按实际开放时间接入。
+2026-12-24 · 战斗与活动规划 · 项目根目录 `AutoCOC/`。AutoCOC 是 Windows 和 MuMu 上的部落冲突日常助手。基础战斗优先，活动识别同步开发。一个账号和一台模拟器轮流验证各项功能。
 
 ## 当前安排
 
 | 优先级 | 范围 | 核对结果与下一步 |
 | --- | --- | --- |
-| 本期先做 | 1.4 部落竞赛 | 主分支 `f6f89ba` 已有旧版已接任务入口。新版读板、自动接取和连续得分均在计划中。先取得本期样本，验证已接一条，再接入自动选任务 |
-| 同步推进 | 1.1–1.3、1.5 和 2 | [PR #14](https://github.com/Jerryszz02/AutoCOC/pull/14) 的 `68e76ef` 有自定义队列、库存目标和桌面多方案，核对时未合并。[独立十场已通过，60 分钟组合及免费发送待验](https://github.com/Jerryszz02/AutoCOC/blob/68e76ef5ffdc7c03f703a80dfd975ca0499730f1/docs/PROGRESS.md)。战斗优先改善拿星率和单位时间净收益 |
+| 先做 | 基础战斗 | 70 场历史资源战有 5 场拿星。先回放侦察与投放画面，比较进攻方向和投兵分布，再实测拿星率和每小时资源净收益 |
+| 并行开发 | 1.4 部落竞赛 | 主分支 `f6f89ba` 已有旧版已接任务入口。新版先采样和离线读板，基础打法验证后再测已接挑战、自动接取和连续得分。AI 仅为可选评估项 |
+| 独立验收 | 1.1–1.3、1.5 和 2 | [PR #14](https://github.com/Jerryszz02/AutoCOC/pull/14) 的 `68e76ef` 有自定义队列、库存目标和桌面多方案，核对时未合并。[独立十场已通过，60 分钟组合及免费发送待验](https://github.com/Jerryszz02/AutoCOC/blob/68e76ef5ffdc7c03f703a80dfd975ca0499730f1/docs/PROGRESS.md)。组合验收单独占用实例 |
 | 有活动时 | 1.4 代币与特殊兵种 | 待确认本期任务条件、积分门槛及活动兵栏。先核对进度或兵卡，按类型独立验收。保留旧版隔离 |
 | 后续 | 3 定时与托盘、4 打包 | 沿用原计划。真实捐兵仍暂停 |
 
@@ -17,7 +18,8 @@
 
 - 对照 `git diff origin/main..origin/agent/custom-daily-desktop`、[进度读取](../../src/autococ/objectives.py)、[竞赛示例](../examples/clan-games.adapter.toml)和 12 月 23 日 23 份本地实机报告。用模拟输入复核 #14 的混跑限制和额外兵卡保护。本次未连接设备，当前挑战和账号参赛状态待确认。
 - 在 `f6f89ba` 用 `python -m pytest -q -p no:cacheprovider tests/test_daily.py tests/test_objectives.py tests/test_objectives_navigation.py tests/test_event_troops.py tests/test_event_rewards.py` 核对现有行为。Windows 默认换行导致一项历史样本校验失败，按 Git 原始 LF 字节重跑后 116 项、66 个子测试通过。#14 已为这两份样本指定 LF。
-- 新增[活动计划](clan-games.md)，同步[日常计划](custom-daily.md)和本索引。设计、验收与失败处理集中在活动计划，未退役文档。未改产品或操作入口，沿用[开发指南](../developer-guide.md)、[进度记录](../PROGRESS.md)及[长期验收](../ACCEPTANCE.md)。实现看对应分支代码，实测看同版报告，历史记录不代表本期状态。
+- 补查本机模型清单、[文字识别](../../src/autococ/ocr.py)和[公告恢复](../../src/autococ/overlay.py)，回放 14 帧含竞赛字样的画面。用 `python -m pytest -q -p no:cacheprovider tests/test_ocr.py tests/test_overlay.py tests/test_objectives.py tests/test_objectives_navigation.py tests/test_event_troops.py tests/test_daily.py` 验证现有行为，118 项、34 个子测试通过，与上一组有重叠。#14 的 `tests/test_custom_plans.py::test_lock` 在临时目录通过。未调用在线模型，任务板识别和新打法尚未实测。
+- 新增[战斗与活动计划](clan-games.md)，同步[日常计划](custom-daily.md)、[识图分工](technical-design.md)和本索引。设计、验收与失败处理集中在计划中，未退役文档。未改产品或操作入口，沿用[开发指南](../developer-guide.md)、[进度记录](../PROGRESS.md)及[长期验收](../ACCEPTANCE.md)。实现看对应分支代码，实测看同版报告，历史记录不代表本期状态。
 
 ## 过往规划
 
