@@ -46,6 +46,35 @@ class BattleCardTests(unittest.TestCase):
                     self.assertEqual([s["bbox"] for s in slots if s["bbox"][0] == 209],
                                      [[209, 595, 297, 711]] if case == "aligned" else [])
 
+    def test_left_strip_needs_previous_card_and_consistent_archer_evidence(self):
+        vision = ScreenshotRecognizer(provider=Mock())
+        vision.provider.recognize_line.return_value = []
+        vision.client_version = "19.32.21"
+        with TemporaryDirectory() as folder, patch("autococ.unit_catalog.recognize_card_identity") as identify:
+            for case in ("aligned", "no_neighbor", "other_portrait", "two_counts"):
+                with self.subTest(case=case):
+                    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+                    if case != "no_neighbor":
+                        image[595:711, 287:375] = (255, 180, 70)
+                    image[595:711, 383:472] = (215, 138, 48)
+                    image[625:695, 376:379] = (255, 180, 70)
+                    image[630:636, 376:384] = (255, 180, 70)
+                    path = Path(folder) / f"{case}.png"
+                    cv2.imencode(".png", image)[1].tofile(path)
+
+                    def portrait(image, box, kind, **kwargs):
+                        wrong = case == "other_portrait" and box[0] == 376
+                        return dict(unit_id="wizard" if wrong else "archer", confidence=.98,
+                                    version_verified=True, template_client_version="19.32.21")
+
+                    identify.side_effect = portrait
+                    texts = [OCRText("x2", .99, (433, 594, 470, 621))]
+                    if case == "two_counts":
+                        texts.append(OCRText("x1", .99, (434, 595, 469, 620)))
+                    slots = vision._battle_observation(path, texts, "enemy_village")["slots"]
+                    self.assertEqual([s["bbox"] for s in slots if s["bbox"][2] == 472],
+                                     [[383, 595, 472, 711]] if case == "aligned" else [])
+
     def test_exhausted_card_ignores_only_map_text_above_two_verified_zeros(self):
         provider = Mock()
         vision = ScreenshotRecognizer(provider=provider)

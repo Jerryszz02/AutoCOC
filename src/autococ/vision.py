@@ -2377,9 +2377,18 @@ class ScreenshotRecognizer:
                           and any(0 <= b[0] - outer[2] <= 2 and b[1::2] == inner[1::2]
                                   and edge_direction[b[0]] >= 450 and supported_sides(b[0], b[2])
                                   for b in boxes))
-                if not (0 <= left - outer[0] <= 2 and 5 <= outer[2] - right <= 10
-                        and outer[1::2] == inner[1::2] and colored_bottom(left, right) == bottom
-                        and (joined or edge_direction[right-1] < edge_direction[outer[2]-1] <= -150)):
+                extends_right = (0 <= left - outer[0] <= 2 and 5 <= outer[2] - right <= 10
+                                 and (joined or edge_direction[right-1] < edge_direction[outer[2]-1] <= -150))
+                # A strip against the preceding card can also produce a stronger
+                # rising edge than the true left side. Require the same right
+                # edge, both inner sides, and the preceding card's closed border.
+                extends_left = (5 <= left - outer[0] <= 10 and outer[2] == right
+                                and edge_direction[left] >= 300 and edge_direction[right-1] <= -300
+                                and any(0 <= outer[0] - b[2] <= 2 and b[1::2] == inner[1::2]
+                                        and edge_direction[b[2]-1] <= -450 and supported_sides(b[0], b[2])
+                                        and colored_bottom(b[0], b[2]) == bottom for b in boxes))
+                if not ((extends_right or extends_left) and outer[1::2] == inner[1::2]
+                        and colored_bottom(left, right) == bottom):
                     continue
                 headers = [item for item in count_texts if self._in_observed_roi(item, (outer[0], 588, outer[2], 627))
                            and re.fullmatch(r"[xX×]\s*[0-9]+", item.text.strip()) and .9 <= item.confidence <= 1]
