@@ -110,6 +110,42 @@ class BattleCardTests(unittest.TestCase):
                                      [([383, 595, 472, 711], "archer", 2)]
                                      if case in {"aligned", "same_corrected_box"} else [])
 
+    def test_spent_neighbor_requires_closed_gray_card_and_agreeing_zeros(self):
+        vision = ScreenshotRecognizer(provider=Mock())
+        vision.provider.recognize_line.return_value = []
+        vision.client_version = "19.32.21"
+        with TemporaryDirectory() as folder, patch("autococ.unit_catalog.recognize_card_identity") as identify:
+            identify.return_value = dict(unit_id="archer", confidence=.98,
+                                         version_verified=True, template_client_version="19.32.21")
+            for case in ("spent", "no_bottom", "colored", "weak", "nonzero", "conflict", "scout"):
+                with self.subTest(case=case):
+                    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+                    image[595:711, 287:375] = 76
+                    if case == "no_bottom":
+                        image[710:715, 287:375] = 76
+                    if case == "colored":
+                        image[625:695, 295:365] = (20, 60, 150)
+                    image[595:711, 383:472] = (215, 138, 48)
+                    image[625:695, 376:379] = (255, 180, 70)
+                    image[630:636, 376:384] = (255, 180, 70)
+                    path = Path(folder) / f"{case}.png"
+                    cv2.imencode(".png", image)[1].tofile(path)
+                    texts = [OCRText("x2", .99, (433, 594, 470, 621))]
+                    if case == "conflict":
+                        texts.append(OCRText("x1", .99, (337, 594, 373, 621)))
+                    vision.provider.recognize_line_image.side_effect = [
+                        [OCRText("x0", .97, None)],
+                        [OCRText("x1" if case == "nonzero" else "x0", .89 if case == "weak" else .97, None)]]
+                    scene = "enemy_village" if case == "scout" else "battle"
+                    slots = vision._battle_observation(path, texts, scene)["slots"]
+                    live = [s for s in slots if s["bbox"][2] == 472]
+                    self.assertEqual([(s["unit_id"], s["count"]) for s in live],
+                                     [("archer", 2)] if case == "spent" else [])
+                    if live:
+                        proof = live[0]["evidence"]["spent_left_neighbor"]
+                        self.assertEqual(proof["frame"], str(path))
+                        self.assertEqual([item["threshold"] for item in proof["readings"]], [100, 110])
+
     def test_exhausted_card_ignores_only_map_text_above_two_verified_zeros(self):
         provider = Mock()
         vision = ScreenshotRecognizer(provider=provider)

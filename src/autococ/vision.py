@@ -2377,6 +2377,7 @@ class ScreenshotRecognizer:
                     if not any(min(right, box[2]) > max(left, box[0]) for box in boxes):
                         boxes.append(candidate["box"])
 
+        spent_neighbors = {}
         if self.client_version == "19.32.21":
             # A cyan map may join the last troop to the siege header while full
             # OCR misses its count. Require independent edges, a current portrait
@@ -2416,6 +2417,40 @@ class ScreenshotRecognizer:
                     if not overlaps:
                         boxes.append(box)
 
+            def spent_left_neighbor(strip_left):
+                # The last placement dims the preceding card and removes
+                # it from the colour mask. Require all four gray edges and
+                # two explicit current x0 reads before using it as a border.
+                end = strip_left - 1
+                start = end - 88
+                if (scene != SCENE_BATTLE or start < 3 or not callable(line_reader)
+                        or edge_direction[start] < 200 or edge_direction[end - 1] > -200
+                        or np.mean(hsv[625:695, start + 2:end - 2, 1] < 24) < .95):
+                    return None
+                gray = cv2.cvtColor(image[594:712, start + 10:end - 10], cv2.COLOR_BGR2GRAY)
+                gradient = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+                if np.median(gradient[1]) < 200 or np.median(gradient[-2]) > -130:
+                    return None
+                roi = (end - 48, 586, end, 625)
+                if any(self._in_observed_roi(item, roi) and item.confidence >= threshold
+                       and not re.fullmatch(r"[xX×]\s*0", item.text.strip()) for item in count_texts):
+                    return None
+                native = scale_box(roi, from_resolution=(1280, 720), to_resolution=resolution)
+                x0, y0, x1, y1 = native
+                header = cv2.cvtColor(original[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+                readings = []
+                for level in (100, 110):
+                    try:
+                        line = line_reader(cv2.threshold(header, level, 255, cv2.THRESH_BINARY)[1])
+                    except OCRError:
+                        return None
+                    if (not isinstance(line, list) or len(line) != 1 or not isinstance(line[0], OCRText)
+                            or not threshold <= line[0].confidence <= 1
+                            or not re.fullmatch(r"[xX×]0", line[0].text.strip())):
+                        return None
+                    readings.append({**asdict(line[0]), "threshold": level})
+                return {"frame": str(path), "native_roi": native, "readings": readings}
+
             # A map-coloured strip can extend a header to its neighbour's
             # edge. Collapse only a nested pair for the same current card.
             for inner in tuple(boxes):
@@ -2439,10 +2474,7 @@ class ScreenshotRecognizer:
                 # rising edge than the true left side. Require the same right
                 # edge, both inner sides, and the preceding card's closed border.
                 extends_left = (5 <= left - outer[0] <= 10 and outer[2] == right
-                                and edge_direction[left] >= 300 and edge_direction[right-1] <= -300
-                                and any(0 <= outer[0] - b[2] <= 2 and b[1::2] == inner[1::2]
-                                        and edge_direction[b[2]-1] <= -450 and supported_sides(b[0], b[2])
-                                        and colored_bottom(b[0], b[2]) == bottom for b in boxes))
+                                and edge_direction[left] >= 300 and edge_direction[right-1] <= -300)
                 if not ((extends_right or extends_left) and outer[1::2] == inner[1::2]
                         and colored_bottom(left, right) == bottom):
                     continue
@@ -2454,6 +2486,16 @@ class ScreenshotRecognizer:
                                                       client_version=self.client_version) for box in (inner, outer)]
                 if (all(p.get("version_verified") and p["unit_id"] and p["confidence"] >= .97 for p in portraits)
                         and portraits[0]["unit_id"] == portraits[1]["unit_id"]):
+                    if extends_left and not any(
+                            0 <= outer[0] - b[2] <= 2 and b[1::2] == inner[1::2]
+                            and edge_direction[b[2]-1] <= -450 and supported_sides(b[0], b[2])
+                            and colored_bottom(b[0], b[2]) == bottom for b in boxes):
+                        if (top, bottom) != (595, 711):
+                            continue
+                        spent = spent_left_neighbor(outer[0])
+                        if spent is None:
+                            continue
+                        spent_neighbors[inner] = spent
                     boxes.remove(outer)
 
         # An unresolved overlap is not two independently located cards.
@@ -2567,6 +2609,8 @@ class ScreenshotRecognizer:
                                        if count is not None else None)},
             })
             slots[-1]["evidence"]["identity"] = identity
+            if box in spent_neighbors:
+                slots[-1]["evidence"]["spent_left_neighbor"] = spent_neighbors[box]
         return {"phase": "scout" if scene == SCENE_ENEMY_VILLAGE else "active",
                 "countdown_seconds": parse_countdown(timer.text) if timer is not None else None,
                 "countdown_evidence": asdict(timer) if timer is not None else None,
