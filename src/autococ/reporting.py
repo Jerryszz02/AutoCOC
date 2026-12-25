@@ -322,9 +322,12 @@ def write_report(report_dir: Path, stats: RunStats, *, save_decision_trace: bool
     if "combo" in stats.provenance:
         from .combo import DESCRIPTION, progress_text
         lines.extend([DESCRIPTION, "", progress_text(stats.provenance["combo"]), ""])
+    from .plans import games_receipt
     for result in payload["task_results"]:
+        games = games_receipt(result.get("metrics"))
         lines.extend([
             f"### {result['task']}: {result['status']}", "",
+            *([games, ""] if games else []),
             f"- Reason: {result['reason']}",
             f"- Elapsed seconds: {result['elapsed_sec']:.2f}",
             "- Evidence: " + (", ".join(str(path) for path in result["evidence"]) or "none"), "",
@@ -522,17 +525,22 @@ def vision_agent_metrics(stats: RunStats) -> dict[str, object]:
 def resource_metrics(stats: RunStats, *, elapsed_sec: float | None = None) -> dict[str, object]:
     elapsed = stats.elapsed_sec if elapsed_sec is None else elapsed_sec
     live = stats.task_results if stats.mode == "live" else []
+    # Daily IDs are user-defined. Only legacy profile receipts infer the kind
+    # from the task name, never a goal summary or an activity named "battle".
+    def kind(result):
+        return result.metrics.get("receipt_kind", result.task if stats.profile not in {"daily", "single"} else None)
+
     battles = [result for result in live if
-               (result.status == "succeeded" and result.task == "battle") or
+               (result.status == "succeeded" and result.task == "battle" and kind(result) == "battle") or
                (result.metrics.get("receipt_kind") == "battle" and
                 result.metrics.get("returned_home") is True and
                 type(result.metrics.get("rounds_completed")) is int and
                 result.metrics["rounds_completed"] == 1)]
-    collections = [result for result in live if (result.task == "collect" or result.metrics.get("receipt_kind") == "collect")
+    collections = [result for result in live if kind(result) == "collect"
                    and result.status in {"succeeded", "failed"}]
-    donations = [result for result in live if (result.task in {"donate", "donation"} or result.metrics.get("receipt_kind") == "donate")
+    donations = [result for result in live if kind(result) in {"donate", "donation"}
                  and result.status in {"succeeded", "failed"}]
-    searches = [result for result in live if (result.task == "battle" or result.metrics.get("receipt_kind") == "battle")
+    searches = [result for result in live if kind(result) == "battle"
                 and result.status in {"succeeded", "failed", "limited"}]
     resources: dict[str, dict[str, int | float | None]] = {}
     for resource in ("gold", "elixir", "dark_elixir"):

@@ -1,0 +1,495 @@
+"""Offline hybrid path with a controlled clock, ticket, HUD and action ledger."""
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+
+from autococ import combat, hybrid_battle as h, hybrid_battle_map as maps, single_round
+from autococ.errors import DeploymentError, FlowError, StopRequested
+from autococ.scene import SceneSnapshot
+
+
+class Clock:
+    now = 100.
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def frame(label, at, seconds, active=False):
+    path = Path(label + ".png")
+    slots = [{"kind": "troop", "source": "army", "unit_id": unit, "count": count,
+              "bbox": [90+95*i, 595, 179+95*i, 710], "point": [135+95*i, 650],
+              "confidence": .99, "evidence": {"identity": {"version_verified": True}}}
+             for i, (unit, count) in enumerate(h.ROSTER)]
+    return SceneSnapshot("battle" if active else "enemy_village", .99, path, {
+        "observed_at_monotonic": at, "frame_id": label,
+        "resource_source": "enemy_available", "resources": {"gold": 250000, "elixir": 150000},
+        "expected_army_manifest": {"complete": True, "troops": slots},
+        "battle": {"phase": "active" if active else "scout", "slots": slots,
+                   "countdown_seconds": seconds, "countdown_evidence": {
+                       "source": "current_frame_ocr", "frame": str(path), "confidence": .99}}})
+
+
+class Ticket:
+    ready = 102.
+    delay = 0.
+    cancelled = False
+    requests = 0
+    answer = {"entry": ["B", "A"], "threat": ["Z1"], "reason": "chain"}
+
+    def start_battle(self, **kwargs):
+        assert self.requests == 0 and kwargs["image_path"] == Path("second.png")
+        assert set(kwargs["directions"]) == {"A", "B"}
+        assert kwargs["deadline"] == 115.
+        self.requests += 1
+        return self
+
+    def done(self):
+        return h.time.monotonic() >= self.ready
+
+    def result(self):
+        assert self.done() and not self.cancelled
+        h.time.sleep(self.delay)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+    def cancel(self):
+        self.cancelled = True
+
+
+LINE = [[320-8*i, 170+6*i] for i in range(10)]
+
+
+class Session:
+    task_deadline = deadline = 500.
+    action_count = 0
+    stopped = False
+    fault = None
+    override = None
+    selected = None
+
+    def __init__(self):
+        self.ticket = Ticket()
+        self.previous = frame("first", 92., 28)
+        self.scout = self.last_snapshot = frame("second", 96., 24)
+        self.native = self
+        self.recognizer = SimpleNamespace(battle_observer=SimpleNamespace(remember=lambda f: None))
+        self.config = SimpleNamespace(battle=SimpleNamespace(deploy_timeout_sec=180))
+        self.labels, self.placements, self.selections = [], [], []
+        self.remaining = dict(h.ROSTER)
+
+    def check_deadline(self):
+        if self.stopped:
+            raise StopRequested
+        if h.time.monotonic() >= self.task_deadline:
+            raise FlowError("deadline")
+
+    def _validate_snapshot(self, f):
+        assert f is self.last_snapshot
+        self.check_deadline()
+
+    def event(self, *args, **kwargs):
+        pass
+
+    def zoom_out(self):
+        assert self.ticket.requests == 1 and not self.ticket.cancelled
+        h.time.sleep(1)
+
+    def tap(self, f, point, *, reason):
+        if self.fault == "device_delay" and reason.startswith("Place"):
+            h.time.sleep(20)
+        self._validate_snapshot(f)
+        if point[1] > 570:
+            self.selected = h.ROSTER[(point[0]-135)//95][0]
+            self.selections.append(self.selected)
+            return
+        assert self.ticket.cancelled
+        self.placements.append(point)
+        if self.fault == "input":
+            raise FlowError("uncertain input")
+        if self.fault != "stuck":
+            self.remaining[self.selected] -= 1
+        if self.fault == "stop":
+            self.stopped = True
+
+    def observe(self, label):
+        self.labels.append(label)
+        now = h.time.monotonic()
+        active = bool(self.placements)
+        f = frame(str(len(self.labels)), now, 150 if active else int(120-now), active)
+        for slot in f.observations["battle"]["slots"]:
+            slot["count"] = self.remaining[slot["unit_id"]]
+        if self.override:
+            self.override(label, f)
+        h.time.sleep(1.5)
+        self.last_snapshot = f
+        return f
+
+    def run(self):
+        return h.deploy_hybrid(self, self.scout, self.previous, screened_at=100., client=self.ticket)
+
+
+def stack(f, card):
+    return next(c["count"] for c in f.observations["battle"]["slots"] if c["unit_id"] == card["unit_id"])
+
+
+@pytest.fixture
+def game(monkeypatch):
+    monkeypatch.setattr(h, "time", Clock())
+    monkeypatch.setattr(h, "_clear_view", lambda f: f)
+    monkeypatch.setattr(h, "_motion", lambda *a, **kw: True)
+    monkeypatch.setattr(h, "line_options", lambda f: {"A": deepcopy(LINE)})
+    monkeypatch.setattr(h, "validate_ground", lambda *a: None)
+    monkeypatch.setattr(h, "flank_state", lambda *a: "cleared")
+    monkeypatch.setattr(h, "selected_card_bbox", lambda p, b: b)
+    monkeypatch.setattr(h, "_verified_line_card_reading", lambda s, f, c: {
+        "frame": str(f.screenshot_path), "slot_bbox": c["bbox"], "count": stack(f, c),
+        "portrait_score": .99, "confidence": .99})
+    monkeypatch.setattr(h, "_remaining", lambda f, c, **k: stack(f, c))
+    return Session()
+
+
+def metrics(game):
+    receipt = game.run().observations["deployment"]
+    return dict(strategy="edrag_hybrid", rounds_completed=1, returned_home=True, inventory_reconciled=True,
+                victory=False, stars=0, search_cost_gold=h.PRICE, deployment=receipt)
+
+
+@pytest.mark.parametrize("ready", [100., 102., 107.])
+def test_parallel_preparation_and_exact_batches(game, ready):
+    game.ticket.ready = ready
+    result = metrics(game)
+    d = result["deployment"]
+    assert ("hybrid-refresh" in game.labels) == (ready == 107.)
+    assert d["direction"] == "A" and d["funnel"] == "both_observed"
+    assert game.labels.count("hybrid-flanks") == 2
+    assert game.selections == [unit for unit, _ in h.ROSTER]
+    assert game.placements[:10] == [LINE[0], LINE[-1], *LINE[1:9]]
+    assert len(game.placements) == 17 and not any(game.remaining.values())
+    assert game.ticket.cancelled and game.ticket.requests == 1
+    assert [a["after_count"] for a in d["actions"]] == [9, 8, 0, 0, 0, 0]
+    assert h.verified_hybrid_battle(result)
+    assert not single_round.verified_battle(result)
+
+
+def test_audit_fail_closed(game):
+    result = metrics(game)
+    for field, value in (("stars", False), ("rounds_completed", True), ("victory", True),
+                         ("returned_home", False), ("inventory_reconciled", False),
+                         ("search_cost_gold", 3600), ("strategy", "single_edge")):
+        assert not h.verified_hybrid_battle({**result, field: value}, max_searches=1)
+    for key, value in (("card_bbox", [90, 595, 180, 710]), ("source", "event"), ("after_count", 7),
+                       ("consumed", True), ("issued_points", [LINE[0]]), ("attempted_placements", 2),
+                       ("before_frame", result["deployment"]["actions"][0]["after_frame"])):
+        broken = deepcopy(result)
+        broken["deployment"]["actions"][1][key] = value
+        assert not h.verified_hybrid_battle(broken)
+    for key, value in (("actions", [result["deployment"]["actions"][0]]*6), ("line", [LINE[0]]*10),
+                       ("completed", False), ("attempted_placements", 18), ("evidence", []),
+                       ("advice", {"entry": ["B"]}), ("flank_observations", []), ("decision_sec", 25)):
+        d = {**result["deployment"], key: value}
+        assert not h.verified_hybrid_battle({**result, "deployment": d})
+
+
+@pytest.mark.parametrize("state", ["unknown", "present", "one"])
+def test_incomplete_flanks_use_only_approved_middle(game, monkeypatch, state):
+    monkeypatch.setattr(h, "flank_state", lambda a, b, box:
+                        ("cleared" if box[0] > 330 else "present") if state == "one" else state)
+    result = metrics(game)
+    assert result["deployment"]["funnel"] == "timeout" and h.verified_hybrid_battle(result)
+    assert game.placements[2:10] == LINE[1:9]
+
+
+@pytest.mark.parametrize("answer", [None, {}, FlowError("offline"), {"entry": ["A"]},
+    {"entry": ["C"], "threat": [], "reason": "chain"},
+    {"entry": [], "threat": [], "reason": "skip"},
+    {"entry": ["A", "A"], "threat": [], "reason": "core"},
+    {"entry": ["A"], "threat": ["Z9"], "reason": "chain"},
+    {"entry": ["A"], "threat": [], "reason": "skip"}])
+def test_no_input_on_bad_advice(game, answer):
+    game.ticket.answer = answer
+    with pytest.raises(DeploymentError):
+        game.run()
+    assert not game.placements and not game.selections and game.ticket.cancelled
+
+
+@pytest.mark.parametrize("fault", ["input", "stuck", "stop", "device_delay"])
+def test_no_replay_even_if_input_uncertain(game, fault):
+    game.fault = fault
+    with pytest.raises(StopRequested if fault == "stop" else DeploymentError):
+        game.run()
+    assert game.placements == ([] if fault == "device_delay" else [LINE[0]])
+    assert game.ticket.cancelled and game.task_deadline == 500.
+
+
+@pytest.mark.parametrize("fault", ["changed", "tight", "active", "duplicate", "lost_border", "no_line",
+                                    "late", "stop", "same_timer", "no_timer", "old", "wrong_army"])
+def test_stop_before_opening(game, monkeypatch, fault):
+    def interfere(label, f):
+        if fault == "changed":
+            f.observations["resources"]["gold"] += 1
+        if fault == "tight":
+            f.observations["battle"]["countdown_seconds"] = 4
+        if fault == "active":
+            f.observations["battle"]["phase"] = "active"
+        if fault == "duplicate":
+            f.observations["frame_id"] = "first"
+        if fault == "stop":
+            game.stopped = True
+    game.override = interfere
+    if fault == "late":
+        game.ticket.ready = 200
+    if fault == "lost_border":
+        monkeypatch.setattr(h, "selected_card_bbox", lambda *a: None)
+    if fault == "no_line":
+        monkeypatch.setattr(h, "line_options", lambda f: {"A": [LINE[0]] * 10})
+    if fault == "same_timer":
+        game.previous.observations["battle"]["countdown_seconds"] = 24
+    if fault == "no_timer":
+        del game.previous.observations["battle"]["countdown_evidence"]
+    if fault == "old":
+        game.task_deadline = 349
+    if fault == "wrong_army":
+        game.scout.observations["expected_army_manifest"]["complete"] = False
+    with pytest.raises(StopRequested if fault == "stop" else DeploymentError):
+        game.run()
+    assert not game.placements
+    if fault in {"same_timer", "no_timer", "old", "wrong_army"}:
+        assert not game.ticket.requests
+    else:
+        assert game.ticket.cancelled
+
+
+def test_changing_ground_on_timeout(game, monkeypatch):
+    monkeypatch.setattr(h, "flank_state", lambda *a: "unknown")
+    def veto(image, points):
+        if len(points) == 8:
+            raise FlowError("blocked")
+    monkeypatch.setattr(h, "validate_ground", veto)
+    with pytest.raises(DeploymentError, match="blocked"):
+        game.run()
+    assert len(game.placements) == 2
+
+
+def test_windows_and_deadline_boundary(game):
+    window = h.Window.start(game.previous, game.scout, 100., 500.)
+    assert window.deadline == 115.
+    h.time.now = 102.
+    window.tighten(frame("short", 101., 15))
+    assert window.deadline == 111.
+    h.time.now = 104.
+    window.tighten(frame("longer", 103., 14))
+    assert window.deadline == 111.
+    h.time.now = 111. - .001
+    assert h._advice(game.ticket, 111.) == game.ticket.answer
+    game.ticket.delay = .001
+    with pytest.raises(FlowError):
+        h._advice(game.ticket, 111.)
+    for now in (111., 111.001):
+        h.time.now = now
+        with pytest.raises(FlowError):
+            h._advice(game.ticket, 111.)
+
+
+def test_short_budget_and_new_scout(game):
+    h.time.now = 115.
+    with pytest.raises(DeploymentError):
+        game.run()
+    assert game.ticket.requests == 0
+    h.time.now = 100.
+    game.previous.observations["resources"]["elixir"] -= 1
+    with pytest.raises(DeploymentError):
+        game.run()
+    assert game.ticket.requests == 0
+
+
+def test_map_sweep_requires_connected_ground():
+    image = np.full((720, 1280, 3), (62, 160, 121), np.uint8)
+    assert not maps.line_options(image)
+    cv2.line(image, (380, 150), (220, 270), (40, 75, 190), 2)
+    line = maps.line_options(image)["A"]
+    assert h._valid_line("A", line)
+    maps.validate_ground(image, line)
+    image[182:242] = 0
+    assert not maps.line_options(image)
+    with pytest.raises(FlowError):
+        maps.validate_ground(image, line)
+
+
+def test_local_funnel_needs_target_loss_and_excludes_smoke():
+    green = np.full((48, 48, 3), (62, 160, 121), np.uint8)
+    target = np.random.default_rng(3).integers(0, 255, green.shape, dtype=np.uint8)
+    box = [0, 0, 48, 48]
+    assert maps.flank_state(target, green, box) == "cleared"
+    assert maps.flank_state(target, target, box) == "present"
+    assert maps.flank_state(target, np.full_like(target, 212), box) == "unknown"
+    assert maps.flank_state(green, green, box) == "unknown"
+
+
+def test_missing_active_timer_can_prove_count_but_not_input(game):
+    def missing(label, f):
+        if label in ("hybrid-consumption", "hybrid-second-flank"):
+            f.observations["battle"]["countdown_seconds"] = None
+    game.override = missing
+    with pytest.raises(DeploymentError, match="timer") as ex:
+        game.run()
+    assert ex.value.partial_receipt["actions"][0]["after_count"] == 9
+    assert game.placements == [LINE[0]]
+
+
+def test_active_timer_restored_before_next_batch(game):
+    def missing(label, f):
+        if label == "hybrid-consumption":
+            f.observations["battle"]["countdown_seconds"] = None
+    game.override = missing
+    assert h.verified_hybrid_battle(metrics(game))
+    assert game.labels.count("hybrid-support-check") == 3
+
+
+def test_no_late_next_or_scout_exit(game):
+    game.click = lambda *args: pytest.fail("expired preview click")
+    game.wait_for = lambda *a, **k: frame("active", 101., 180, True)
+    assert h.cleanup_view(game, game.scout, {"expires": 101.}, []).scene == "battle"
+    for button in ("next", "end_battle"):
+        with pytest.raises(FlowError):
+            h.preview_input(game, game.scout, button, 101.)
+
+
+def test_camera_requires_positive_correspondence(monkeypatch):
+    a, b = frame("a", 91, 29), frame("b", 95, 25)
+    fit = {"matched_points": 100, "inliers": 95, "stationary": False,
+           "affine": [[.95, 0., 32.], [0., .95, 18.]]}
+    monkeypatch.setattr(h, "measure_camera_motion", lambda *a, **k: fit)
+    assert not h._motion(a, b, zoom=True)
+    with pytest.raises(FlowError):
+        h._motion(a, b)
+    fit["affine"][0][2] = 90
+    with pytest.raises(FlowError):
+        h._motion(a, b, zoom=True)
+    fit.update(stationary=True, affine=[[1., 0., 0.], [0., 1., 0.]])
+    assert h._motion(a, b)
+    fit["inliers"] = 39
+    with pytest.raises(FlowError):
+        h._motion(a, b, zoom=True)
+
+
+@pytest.mark.parametrize("mode", ["success", "disabled", "uncertain"])
+def test_combat_dispatch_and_cleanup(game, monkeypatch, mode):
+    from autococ import deepseek_client, strategy_execution
+    from autococ.config import BattleConfig
+    from autococ.routine_config import ResourceFilter
+
+    monkeypatch.setattr(combat, "time", h.time)
+    monkeypatch.setattr(deepseek_client, "get_client", lambda s: s.ticket)
+    monkeypatch.setattr(strategy_execution, "execute_strategy", lambda *a, **k: pytest.fail("legacy fallback"))
+    game.config.battle = BattleConfig(strategy="edrag_hybrid", max_searches=1,
+        strategy_file=str(single_round.ROOT / "strategies/single_edge.toml"),
+        resource_filter=ResourceFilter(enabled=True, min_total=300000))
+    game.config.hybrid_ai = SimpleNamespace(battle_enabled=mode != "disabled")
+    game.config.runtime = SimpleNamespace(poll_interval_sec=.1)
+    game.single_round = True
+    game.hybrid_previous_scout = game.previous
+    game.expected_balance = {"gold": 100000, "elixir": 10000, "dark_elixir": 100, "gems": 5}
+    menu = SceneSnapshot("search", 1., Path("menu"), {"search_cost_gold": h.PRICE})
+    army = SceneSnapshot("training", 1., Path("army"))
+    home = SceneSnapshot("village", 1., Path("home"),
+                         {"resource_source": "village_inventory", "resources": game.expected_balance})
+    loot = dict(gold=h.PRICE, elixir=0, dark_elixir=0)
+    settlement = dict(percentage=40, stars=0, loot=loot, bonus=dict.fromkeys(loot, 0))
+    settled = [SceneSnapshot("settlement", 1., Path(f"s{i}"), {"settlement": settlement}) for i in range(2)]
+    supplied = iter([menu, army, settled[0], home])
+    clicks, reserved = [], []
+    game.click = lambda f, button: clicks.append(button)
+    game.wait_for = lambda *a, **k: next(supplied)
+    game.validate_price = lambda *a: None
+    game.reserve_search = lambda price, total: reserved.append(price)
+    original_observe = game.observe
+    game.observe = lambda label, **k: settled[1] if label == "battle-settlement-reread" else original_observe(label)
+    if mode == "uncertain":
+        game.fault = "stuck"
+
+    def inventory(session, f, evidence):
+        session.last_snapshot = f
+        return game.expected_balance
+
+    def candidate(session):
+        session.last_snapshot = game.scout
+        return game.scout
+
+    monkeypatch.setattr(combat, "return_to_village", lambda *a, **k: home)
+    monkeypatch.setattr(combat, "_next_candidate", candidate)
+    monkeypatch.setattr(combat, "_verified_stars", lambda value: 0)
+    monkeypatch.setattr(combat, "_settlement", lambda f: settlement)
+    monkeypatch.setattr(single_round, "read_inventory", inventory)
+    monkeypatch.setattr(single_round, "verify_army", lambda *a: (army, {
+        "recipe": {"manifest": game.scout.observations["expected_army_manifest"]}}))
+    result = combat.run_battle(game)
+    if mode == "disabled":
+        assert result.status == "failed" and not clicks and not game.ticket.requests
+        return
+    assert reserved == [h.PRICE] and clicks[-1] == "return_home"
+    assert result.metrics["inventory_reconciled"] and result.metrics["returned_home"]
+    if mode == "success":
+        assert result.status == "succeeded" and h.verified_hybrid_battle(result.metrics)
+    else:
+        assert result.status == "failed" and not h.verified_hybrid_battle(result.metrics)
+        assert game.placements == [LINE[0]]
+
+
+@pytest.mark.parametrize("remaining,allowed", [(35, 25), (30, 25), (20, 15), (5, 0)])
+def test_window_caps(remaining, allowed):
+    assert h.decision_deadline(100, 100+remaining, 500) == 100+allowed
+    assert h.decision_deadline(100, 130, 355) == 105
+
+
+def test_safe_skip_retry_requires_a_fresh_current_preview(game):
+    game.ticket.answer = {"entry": [], "threat": [], "reason": "skip"}
+    with pytest.raises(DeploymentError) as error:
+        game.run()
+    partial = error.value.partial_receipt
+    fresh = h.retry_preview(game, game.scout, partial, [])
+    assert fresh is game.last_snapshot and game.ticket.cancelled
+    with pytest.raises(FlowError):
+        h.retry_preview(game, game.scout, {**partial, "attempted_placements": 1}, [])
+    game.override = lambda label, f: f.observations["resources"].update(gold=20)
+    with pytest.raises(FlowError):
+        h.retry_preview(game, game.scout, partial, [])
+
+
+def test_lower_sweep_does_not_use_upper_points(game, monkeypatch):
+    lower = [[220+8*i, 370+6*i] for i in range(10)]
+    monkeypatch.setattr(h, "line_options", lambda _: {"A": LINE, "B": lower})
+    result = metrics(game)
+    assert h.verified_hybrid_battle(result)
+    assert result["deployment"]["direction"] == "B"
+    assert game.placements[:10] == [lower[0], lower[-1], *lower[1:9]]
+
+
+def test_real_scout_pair_without_legacy_strategy_lookup(game, monkeypatch):
+    from autococ import terrain
+    monkeypatch.setattr(combat, "time", h.time)
+    monkeypatch.setattr(terrain, "measure_camera_motion", lambda *a: {"stationary": True})
+    monkeypatch.setattr(terrain, "measure_cloud_cover", lambda *a: {"obscured": False})
+    game.config.runtime = SimpleNamespace(poll_interval_sec=.1)
+    game.config.battle = SimpleNamespace(strategy="edrag_hybrid", strategy_file="single_edge.toml",
+                                        resource_filter=SimpleNamespace(enabled=True))
+    game.single_round = True
+    frames = iter([game.previous, game.scout])
+    game.wait_for = lambda *a, **k: next(frames)
+    assert combat._next_candidate(game) is game.scout
+    assert game.hybrid_previous_scout is game.previous
+
+
+def test_missing_preflight_cannot_enter_legacy_lookup(game):
+    from autococ.config import BattleConfig
+    game.config.battle = BattleConfig(strategy="edrag_hybrid")
+    failed = combat.run_battle(game)
+    assert failed.status == "failed" and not game.ticket.requests and not game.placements

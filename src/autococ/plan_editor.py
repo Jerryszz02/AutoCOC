@@ -5,11 +5,11 @@ import tkinter as tk
 from pathlib import Path
 from uuid import uuid4
 
-from .desktop import TASK_LABELS
+from .desktop import TASK_LABELS, desktop_config
 from .errors import AutoCOCError
 from .plans import preview, read_plan, load_library, save_library
 from .routine_config import TaskSpec, RoutineConfig, GoalConfig
-from .single_round import template
+from .single_round import prepare_queue, template, uses_hybrid_queue
 
 
 class PlanEditor:
@@ -88,8 +88,12 @@ class PlanEditor:
     def show_plan(self):
         try:
             options = self._options()
-            messagebox.showinfo("队列预演", preview(options.routine) + f"\n设备  {options.serial}", parent=self.root)
-        except (AutoCOCError, ValueError) as exc:
+            config = desktop_config(self.config_path, replace(options, dry_run=True))
+            if uses_hybrid_queue(config.routine):
+                config = prepare_queue(config)
+            details = preview(config.routine, config.hybrid_ai, max_runs=config.stop.max_runs)
+            messagebox.showinfo("队列预演", details + f"\n设备  {options.serial}", parent=self.root)
+        except (AutoCOCError, OSError, ValueError) as exc:
             messagebox.showerror("无法预演", str(exc), parent=self.root)
 
     def load_plans(self, options):

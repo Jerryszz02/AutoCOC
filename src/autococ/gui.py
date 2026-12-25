@@ -19,6 +19,7 @@ from .desktop import (DesktopController, RunOptions, STRATEGY_LABELS, TASK_LABEL
                       load_options, report_history, report_text, save_options, settings_path)
 from .errors import AutoCOCError
 from .plan_editor import PlanEditor
+from .plans import ACCEPT_RISK, GAMES_MODES, HYBRID, ai_notice, games_receipt
 from .routine_config import (BATTLE_KINDS, TASK_KINDS, GoalConfig, ResourceFilter,
                              RoutineConfig, TaskSpec, default_routine)
 
@@ -234,6 +235,9 @@ class AutoCOCApp(PlanEditor):
         ttk.Entry(common, textvariable=self.values["serial"], width=24).grid(row=1, column=1, sticky="w")
         ttk.Label(common, text="回村维护间隔 / 分钟（0 关闭）").grid(row=1, column=2, sticky="w", padx=10)
         ttk.Entry(common, textvariable=self.values["maintenance"], width=8).grid(row=1, column=3, sticky="w")
+        self.hybrid_notice = tk.StringVar()
+        ttk.Label(common, textvariable=self.hybrid_notice, style="Muted.TLabel", wraplength=810,
+                  justify="left").grid(row=2, column=0, columnspan=4, sticky="w", pady=(2, 4))
         task_config = ttk.Frame(config_content, style="Card.TFrame", padding=12)
         task_config.grid(row=1, column=0, sticky="nsew")
         ttk.Label(task_config, text="任务配置", style="Title.TLabel").grid(row=0, column=0, sticky="w")
@@ -379,7 +383,11 @@ class AutoCOCApp(PlanEditor):
         defaults = {"battles": "", "match_any": "0", "stop_on_goal": "0", "continue_on_limit": "0", "strategy": "two_edge", "strategy_file": "", "max_battles": "10", "minutes": "30",
                     "searches": "30", "filter": "1", "gold": "", "elixir": "", "dark_elixir": "", "total": "300000",
                     "target_gold": "", "target_elixir": "", "target_dark_elixir": "", "full_resources": "",
-                    "adapter_path": "", "target": "", "building_type": "", "free_reward_target": ""}
+                    "adapter_path": "", "target": "", "building_type": "", "free_reward_target": "",
+                    "games_mode": "read_only" if kind == "clan_games" else "", "personal_target": "",
+                    "max_challenges": "1", "max_stalled_battles": "2"}
+        if kind == "clan_games":
+            defaults.update(searches="2")
         for key, default in defaults.items():
             values.setdefault(key, tk.StringVar(value=default))
         if kind == "event_reward":
@@ -411,9 +419,18 @@ class AutoCOCApp(PlanEditor):
                 for widget in (self.strategy_text, self.load_strategy_button, self.save_strategy_button, self.strategy_presets):
                     widget.grid_remove()
             return
+        mode = values["games_mode"].get()
+        hybrid = values["strategy"].get() == HYBRID
         if hasattr(self, "strategy_text"):
             for widget in (self.strategy_text, self.load_strategy_button, self.save_strategy_button, self.strategy_presets):
-                widget.grid()
+                if hybrid or mode == "read_only":
+                    widget.grid_remove()
+                else:
+                    widget.grid()
+        if kind == "clan_games":
+            self._games_controls(values, mode)
+            if mode == "read_only":
+                return
 
         def entry(row: int, col: int, key: str, label: str) -> None:
             ttk.Label(self.task_config, text=label).grid(row=row, column=col, sticky="w", padx=(0, 7), pady=3)
@@ -422,22 +439,44 @@ class AutoCOCApp(PlanEditor):
 
         ttk.Label(self.task_config, text="内置打法").grid(row=0, column=0, sticky="w")
         strategy_label = values.setdefault("strategy_label", tk.StringVar())
-        strategy_label.set(STRATEGY_LABELS.get(values["strategy"].get(), values["strategy"].get()))
+        labels = STRATEGY_LABELS.copy()
+        if mode:
+            labels = {"two_edge": "单边投放（原日常）", HYBRID: STRATEGY_LABELS[HYBRID]}
+        elif kind != "resources":
+            labels.pop(HYBRID)
+        strategy_label.set(labels.get(values["strategy"].get(), values["strategy"].get()))
         strategy_combo = ttk.Combobox(self.task_config, textvariable=strategy_label,
-                                      values=tuple(STRATEGY_LABELS.values()), state="readonly", width=22)
+                                      values=tuple(labels.values()), state="readonly", width=28)
         strategy_combo.grid(row=0, column=1, sticky="ew", padx=(0, 16), pady=3)
-        strategy_combo.bind("<<ComboboxSelected>>", lambda _event: values["strategy"].set(
-            next(key for key, label in STRATEGY_LABELS.items() if label == strategy_label.get())))
-        entry(0, 2, "strategy_file", "打法 TOML 文件")
+
+        def choose_strategy(_event):
+            selected = next(key for key, label in labels.items() if label == strategy_label.get())
+            if selected == HYBRID:
+                values["strategy_file"].set("")
+                values["filter"].set("1")
+                if not any(values[key].get().strip() for key in ("gold", "elixir", "dark_elixir", "total")):
+                    values["total"].set("300000")
+            values["strategy"].set(selected)
+            self._show_task_config()
+
+        strategy_combo.bind("<<ComboboxSelected>>", choose_strategy)
+        if hybrid:
+            ttk.Label(self.task_config, text="战前发送脱敏阵图，使用固定兵组预检。", style="Muted.TLabel").grid(
+                row=0, column=2, columnspan=2, sticky="w")
+        else:
+            entry(0, 2, "strategy_file", "打法 TOML 文件")
         entry(1, 0, "max_battles", "最多战斗")
         entry(1, 2, "minutes", "最长运行 / 分钟")
         entry(2, 0, "searches", "每场搜索上限")
-        ttk.Checkbutton(self.task_config, text="启用资源筛选", variable=values["filter"],
-                        onvalue="1", offvalue="0").grid(row=2, column=2, columnspan=2, sticky="w")
+        ttk.Checkbutton(self.task_config, text="启用资源筛选（清边必需）" if hybrid else "启用资源筛选",
+                        variable=values["filter"], onvalue="1", offvalue="0").grid(
+                            row=2, column=2, columnspan=2, sticky="w")
         entry(3, 0, "gold", "最低金币")
         entry(3, 2, "elixir", "最低圣水")
         entry(4, 0, "dark_elixir", "最低黑油")
         entry(4, 2, "total", "最低金币 + 圣水")
+        if mode:
+            return
         goal_frame = ttk.Frame(self.task_config, style="Card.TFrame")
         goal_frame.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(8, 0))
         ttk.Label(goal_frame, text="完成目标", style="Title.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 5))
@@ -472,7 +511,7 @@ class AutoCOCApp(PlanEditor):
                 self.event_check_button.grid(row=1, column=3, sticky="w")
                 ttk.Label(goal_frame, text="仅打开并读取活动进度后回村；不会开战、领奖或配兵。",
                           style="Muted.TLabel").grid(row=3, column=0, columnspan=4, sticky="w")
-            ttk.Label(goal_frame, text="进度目标").grid(row=2, column=0, sticky="w", pady=2)
+            ttk.Label(goal_frame, text="单条挑战目标" if kind == "clan_games" else "进度目标").grid(row=2, column=0, sticky="w", pady=2)
             ttk.Entry(goal_frame, textvariable=values["target"], width=22).grid(row=2, column=1, sticky="w", padx=8, pady=2)
             if kind == "clan_games":
                 ttk.Label(goal_frame, text="目标建筑").grid(row=3, column=0, sticky="w", pady=2)
@@ -484,6 +523,50 @@ class AutoCOCApp(PlanEditor):
                 building_combo.grid(row=3, column=1, sticky="w", padx=8, pady=2)
                 building_combo.bind("<<ComboboxSelected>>", lambda _event: values["building_type"].set(
                     next(key for key, label in building_labels.items() if label == label_var.get())))
+
+    def _games_controls(self, values, mode):
+        panel = ttk.Frame(self.task_config, style="Card.TFrame")
+        panel.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+        ttk.Label(panel, text="部落竞赛").grid(row=0, column=0, sticky="w")
+        choice = ttk.Combobox(panel, values=tuple(GAMES_MODES.values()), state="readonly", width=23)
+        choice.set(GAMES_MODES[mode])
+        choice.grid(row=0, column=1, sticky="w", padx=8)
+
+        def change_mode(_event):
+            selected = tuple(GAMES_MODES)[choice.current()]
+            if selected and not mode:
+                if values["adapter_path"].get().strip() or values["building_type"].get():
+                    choice.set(GAMES_MODES[mode])
+                    messagebox.showerror("无法切换", "新版竞赛不能沿用旧进度适配器或目标建筑。请新增一项部落竞赛。", parent=self.root)
+                    return
+                values["strategy"].set("two_edge")
+            if not selected and values["strategy"].get() == HYBRID:
+                values["strategy"].set("two_edge")
+            values["games_mode"].set(selected)
+            self._show_task_config()
+
+        choice.bind("<<ComboboxSelected>>", change_mode)
+        if not mode:
+            return
+        ttk.Label(panel, text="个人目标分（空为本期上限）").grid(row=0, column=2, sticky="w")
+        ttk.Entry(panel, textvariable=values["personal_target"], width=12).grid(row=0, column=3, padx=8)
+        ttk.Label(panel, text="单条挑战目标（可空）").grid(row=2, column=2, sticky="w")
+        ttk.Entry(panel, textvariable=values["target"], width=12).grid(row=2, column=3, padx=8)
+        if mode == "read_only":
+            ttk.Checkbutton(panel, text="读板成功后结束整轮", variable=values["stop_on_goal"],
+                            onvalue="1", offvalue="0").grid(row=2, column=0, columnspan=2, sticky="w")
+            note = "只读任务板，不接取、不开战。实机识别可能调用 DeepSeek。"
+        else:
+            for column, key, label in ((0, "max_challenges", "挑战上限"), (2, "max_stalled_battles", "连续无进展场数上限")):
+                if key == "max_challenges" and mode != "continuous":
+                    continue
+                ttk.Label(panel, text=label).grid(row=1, column=column, sticky="w", pady=5)
+                ttk.Entry(panel, textvariable=values[key], width=12).grid(row=1, column=column + 1, sticky="w", padx=8)
+            ttk.Checkbutton(panel, text="达标结束整轮", variable=values["stop_on_goal"],
+                            onvalue="1", offvalue="0").grid(row=2, column=0, columnspan=2, sticky="w")
+            note = "只续做本人已接挑战，不接新挑战。" if mode == "current" else ACCEPT_RISK
+        ttk.Label(panel, text=note, style="Muted.TLabel", wraplength=760).grid(
+            row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
     def _sync_full_resources(self, task_id: str) -> None:
         flags = self.full_flags[task_id]
@@ -582,7 +665,8 @@ class AutoCOCApp(PlanEditor):
                 del self.report_dir
 
     def _apply(self, options: RunOptions) -> None:
-        config = desktop_config(self.config_path, replace(options, routine=None))
+        config = desktop_config(self.config_path, options)
+        self.hybrid_notice.set(ai_notice(config.hybrid_ai))
         agent = config.vision_agent
         self.agent_enabled.set(agent.enabled)
         self.agent_jev.set(agent.jev_enabled)
@@ -609,7 +693,9 @@ class AutoCOCApp(PlanEditor):
             entries = {"battles": goal.battles, "match_any": int(goal.match_any),
                        "stop_on_goal": int(task.stop_on_goal), "continue_on_limit": int(task.continue_on_limit),
                        "strategy": task.strategy, "strategy_file": task.strategy_file,
-                       "max_battles": task.max_battles, "minutes": f"{task.max_duration_sec / 60:g}",
+                       "games_mode": task.games_mode, "personal_target": task.personal_target,
+                       "max_challenges": task.max_challenges, "max_stalled_battles": task.max_stalled_battles,
+                       "max_battles": task.max_battles, "minutes": f"{task.max_duration_sec / 60:.15g}",
                        "searches": task.max_searches, "filter": int(rf.enabled),
                        "gold": rf.min_gold, "elixir": rf.min_elixir, "dark_elixir": rf.min_dark_elixir,
                        "total": rf.min_total, "target_gold": goal.resource_targets.get("gold"),
@@ -622,9 +708,9 @@ class AutoCOCApp(PlanEditor):
                 fields[key].set("" if value is None else str(value))
         for task_id in self.task_order:
             self.selected_task.set(task_id)
-        for key, value in (("max_runs", options.max_runs), ("minutes", f"{options.max_duration_sec / 60:g}"),
+        for key, value in (("max_runs", options.max_runs), ("minutes", f"{options.max_duration_sec / 60:.15g}"),
                            ("resources", options.min_expected_resources), ("searches", options.max_searches),
-                           ("serial", options.serial), ("maintenance", f"{routine.maintenance_interval_sec / 60:g}")):
+                           ("serial", options.serial), ("maintenance", f"{routine.maintenance_interval_sec / 60:.15g}")):
             self.values[key].set(str(value))
         self.mode.set("离线预演")
         self.strategy.set(STRATEGY_LABELS[options.strategy])
@@ -653,14 +739,18 @@ class AutoCOCApp(PlanEditor):
                 self.task_table.insert("", "end", iid=task.id, values=(
                     TASK_LABELS[task.kind], "待运行", target_text(task)))
         self.run_label.set(routine.name + "   /   本轮计划")
-        self.progress_label.set(preview(routine).splitlines()[1])
+        summary = preview(routine).splitlines()[1]
+        if any(t.enabled and t.games_mode in ("accept_one", "continuous") for t in routine.tasks):
+            summary += "  ·  " + ACCEPT_RISK
+        self.progress_label.set(summary)
 
     def _options(self) -> RunOptions:
         def seconds(value: str, name: str, allow_zero: bool = False) -> int:
-            minutes = float(value)
-            if not math.isfinite(minutes) or minutes < 0 or (not allow_zero and minutes == 0) or minutes * 60 != int(minutes * 60):
+            total = float(value) * 60
+            if (not math.isfinite(total) or total < 0 or (not allow_zero and round(total) == 0)
+                    or not math.isclose(total, round(total), rel_tol=0, abs_tol=1e-8)):
                 raise ValueError(f"{name}必须为有效分钟数，精确到整秒")
-            return int(minutes * 60)
+            return round(total)
 
         def optional(value: str) -> int | None:
             return None if not value.strip() else int(value)
@@ -688,6 +778,10 @@ class AutoCOCApp(PlanEditor):
                 max_searches=int(values["searches"].get()), resource_filter=resource_filter, goal=goal,
                 stop_on_goal=values["stop_on_goal"].get() == "1",
                 continue_on_limit=values["continue_on_limit"].get() == "1",
+                games_mode=values["games_mode"].get(),
+                personal_target=optional(values["personal_target"].get()) if values["games_mode"].get() else None,
+                max_challenges=int(values["max_challenges"].get()) if values["games_mode"].get() else 1,
+                max_stalled_battles=int(values["max_stalled_battles"].get()) if values["games_mode"].get() else 2,
                 free_reward_target=values["free_reward_target"].get().strip()))
         routine = RoutineConfig(tuple(routine_tasks), name=self.plan_name.get(),
                                 max_searches=int(self.search_cap.get()), max_gold=int(self.gold_cap.get()),
@@ -918,6 +1012,9 @@ class AutoCOCApp(PlanEditor):
             if kind == "task_started":
                 self.run_label.set("执行中   ·   " + self._task_label(task))
             status_text = display_status(state, event.get("reason", ""))
+            if receipt := games_receipt(event.get("metrics")):
+                self.progress_label.set(receipt)
+                self._log(receipt)
             if self.task_table.exists(task):
                 self.task_table.item(task, values=(self._task_label(task), status_text, display_reason(event.get("reason", ""))))
             self._log(f"{self._task_label(task)} · {status_text}  {display_reason(event.get('reason', ''))}")

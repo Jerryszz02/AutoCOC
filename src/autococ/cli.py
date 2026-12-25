@@ -20,7 +20,40 @@ from .reporting import RunStats, setup_logging
 from .scene import SceneSnapshot
 from .strategies import STRATEGIES
 from .vision import ScreenshotRecognizer
-from .routine_config import routine_from_dict, BATTLE_KINDS
+from .plans import HYBRID, supports_hybrid_battle, games_receipt, preview, read_plan, resolve_files
+from .routine_config import routine_from_dict, routine_to_dict, BATTLE_KINDS, GAMES_MODES
+
+
+def _queue_overrides(routine, args):
+    games = {k: getattr(args, k) for k in ("games_mode", "personal_target", "max_challenges", "max_stalled_battles")
+             if getattr(args, k) is not None}
+    if games:
+        candidates = [t for t in routine.tasks if t.enabled and t.kind == "clan_games"] if routine else []
+        if len(candidates) != 1:
+            raise ValueError("竞赛参数需要恰好一项已启用的部落竞赛任务")
+        selected = candidates[0]
+        routine = replace(routine, tasks=tuple(replace(t, **games) if t is selected else t for t in routine.tasks))
+    if args.strategy == HYBRID and (not routine or not any(t.enabled and supports_hybrid_battle(t) for t in routine.tasks)):
+        raise ValueError("雷龙清边需要启用刷资源或可战斗的新版竞赛任务")
+    if not routine or not (args.strategy or args.strategy_file or args.once):
+        return routine
+
+    def update(task):
+        if task.kind not in BATTLE_KINDS:
+            return task
+        if args.once:
+            task = replace(task, max_battles=1)
+        if args.strategy == HYBRID and not (task.enabled and supports_hybrid_battle(task)):
+            return task
+        if args.strategy:
+            return replace(task, strategy=args.strategy, strategy_file="")
+        if args.strategy_file:
+            if task.strategy == HYBRID:
+                raise ValueError("雷龙清边使用固定兵组预检，不能覆盖打法文件")
+            return replace(task, strategy_file=str(args.strategy_file.resolve()))
+        return task
+
+    return replace(routine, tasks=tuple(update(t) for t in routine.tasks))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -31,9 +64,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--image", type=Path, help="Inspect an existing screenshot without connecting to ADB")
     parser.add_argument("--once", action="store_true", help="Run one complete profile cycle")
     parser.add_argument("--dry-run", action="store_true", help="Plan the run without connecting to or operating the game")
-    parser.add_argument("--strategy", choices=tuple(STRATEGIES), help="Override battle strategy for run")
+    parser.add_argument("--strategy", choices=(*STRATEGIES, HYBRID), help="Override strategy (edrag_hybrid requires a daily queue)")
     parser.add_argument("--strategy-file", type=Path, help="Local TOML deployment strategy for run")
     parser.add_argument("--routine", type=Path, help="Daily tasks in a TOML or JSON file (run only)")
+    parser.add_argument("--games-mode", choices=GAMES_MODES, help="Override the single enabled Clan Games task")
+    parser.add_argument("--personal-target", type=int, help="Personal score goal, independent of the challenge target")
+    parser.add_argument("--max-challenges", type=int, help="Clan Games challenge cap")
+    parser.add_argument("--max-stalled-battles", type=int, help="Stop after this many battles without progress")
+    parser.add_argument("--save-routine", type=Path, help="Save the validated dry-run queue to a new JSON file")
     parser.add_argument("--daily-once", action="store_true", help="Fixed MuMu daily, up to 3600 gold")
     parser.add_argument("--combo-acceptance", action="store_true",
                         help="Stage 1.5 guarded combination run (60+ min, at most 43,200 gold)")
@@ -41,6 +79,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--deepseek-recovery", action="store_true",
                         help="Allow masked exception crops only (2/run, 3/day, 8s)")
     args = parser.parse_args(argv)
+    if any(x is not None for x in (args.games_mode, args.personal_target, args.max_challenges,
+                                    args.max_stalled_battles, args.save_routine)):
+        if args.command != "run" or args.daily_once or args.combo_acceptance:
+            parser.error("Clan Games and --save-routine require a custom run queue")
+    if args.save_routine and (not args.dry_run or args.save_routine.suffix.lower() != ".json"):
+        parser.error("--save-routine requires --dry-run and a new .json file")
     if args.combo_acceptance and (args.command != "run" or args.daily_once or args.routine
                                   or args.once or args.strategy or args.strategy_file):
         parser.error("--combo-acceptance is a fixed run and does not accept task overrides")
@@ -86,20 +130,17 @@ def main(argv: list[str] | None = None) -> int:
                                 "donation": "live window calibration pending"}, ensure_ascii=False, indent=2))
             return 0
         if args.routine:
-            from .plans import read_plan
             config = replace(config, routine=read_plan(args.routine.resolve()))
-        if args.strategy is not None:
+        if args.command == "run":
+            config = replace(config, routine=_queue_overrides(config.routine, args))
+            if args.save_routine and not config.routine:
+                raise ValueError("--save-routine 需要日常方案")
+        if args.strategy is not None and args.strategy != HYBRID:
             config = replace(config, battle=replace(config.battle, strategy=args.strategy, strategy_file=""))
         if args.strategy_file:
             from .strategy_config import load_strategy
             load_strategy(args.strategy_file)
             config = replace(config, battle=replace(config.battle, strategy_file=str(args.strategy_file.resolve())))
-        if config.routine and (args.strategy or args.strategy_file or args.once):
-            config = replace(config, routine=replace(config.routine, tasks=tuple(
-                replace(task, strategy=args.strategy or task.strategy,
-                        strategy_file=str(args.strategy_file.resolve()) if args.strategy_file else "" if args.strategy else task.strategy_file,
-                        max_battles=1 if args.once else task.max_battles) if task.kind in BATTLE_KINDS else task
-                for task in config.routine.tasks)))
         if args.once:
             config = replace(config, stop=replace(config.stop, max_runs=1))
         if args.dry_run:
@@ -117,11 +158,19 @@ def main(argv: list[str] | None = None) -> int:
             from .single_round import preset, SingleRunner
             config = preset(config, searches=1 if args.single_search else 2)
         if config.routine and args.command == "run":
-            from .single_round import prepare_queue
-            if args.combo_acceptance or not config.runtime.dry_run:
-                config = prepare_queue(config)
+            from .single_round import prepare_queue, uses_hybrid_queue
             from .daily import validate_routine_files
+            original = config.routine
+            hybrid = uses_hybrid_queue(original)
+            if args.combo_acceptance or hybrid or not config.runtime.dry_run:
+                config = prepare_queue(config)
             validate_routine_files(config, config.routine)
+            if hybrid:
+                print(preview(config.routine, config.hybrid_ai, max_runs=config.stop.max_runs), flush=True)
+            if args.save_routine:
+                exported = resolve_files(original, config.source_path.resolve().parent)
+                with args.save_routine.open("x", encoding="utf8") as stream:
+                    json.dump(routine_to_dict(exported), stream, ensure_ascii=False, indent=2)
         elif args.command == "run" and config.battle.strategy_file:
             from .strategy_config import load_strategy
             configured = Path(config.battle.strategy_file)
@@ -248,9 +297,14 @@ def _print_run(stats: RunStats) -> int:
         if stats.mode == "live" and stats.stop_reason != SUCCESS:
             return 1
     elif stats.provenance.get("plan"):
-        from .plans import preview
-        print(preview(routine_from_dict(stats.provenance["plan"])))
+        from .single_round import uses_hybrid_queue
+        plan = routine_from_dict(stats.provenance["plan"])
+        if not uses_hybrid_queue(plan):
+            print(preview(plan))
     if stats.profile == "daily":
+        for result in stats.task_results:
+            if receipt := games_receipt(result.metrics):
+                print(f"部落竞赛 · {result.reason} · {receipt}")
         print(f"Battles completed: {stats.battles_completed}; won: {stats.battles_won}; goals completed: {stats.goals_completed}")
     if stats.failures or any(result.status in {"failed", "not_supported", "limited"} for result in stats.task_results):
         return 1

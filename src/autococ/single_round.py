@@ -1,9 +1,10 @@
-"""Fixed, model-free one-battle profile for the sampled Chinese MuMu client."""
+"""Guarded daily queues and a fixed model-free single battle for the Chinese MuMu client."""
 from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
 import json
+import os
 import re
 import time
 
@@ -106,15 +107,27 @@ class PendingAction:
         self.path = path
         self.run_id = run_id
         self.action = None
+        self.before_begin = None
 
     def check(self):
-        if self.path.exists():
+        if self.action is not None or self.path.exists():
             raise FlowError(f"Previous action unconfirmed. Review the corresponding report and {self.path}")
+
+    def _check_owner(self, action):
+        try:
+            owner = json.loads(self.path.read_text("utf8"))
+        except (OSError, ValueError) as exc:
+            raise FlowError("Pending action marker unreadable") from exc
+        if owner != {"run": self.run_id, "action": action}:
+            raise FlowError("Pending action owner changed")
 
     def begin(self, action):
         if self.action == action == "battle":
+            self._check_owner(action)
             return  # Includes bounded previews and deployment until reconciliation.
         self.check()
+        if self.before_begin is not None:
+            self.before_begin(action)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("x", encoding="utf8") as stream:
             json.dump({"run": self.run_id, "action": action}, stream)
@@ -123,8 +136,7 @@ class PendingAction:
     def confirm(self, action):
         if self.action != action:
             return
-        if json.loads(self.path.read_text("utf8")) != {"run": self.run_id, "action": action}:
-            raise FlowError("Pending action owner changed")
+        self._check_owner(action)
         self.path.unlink()
         self.action = None
 
@@ -137,6 +149,12 @@ class RoundSession(GameSession):
         from .mumu import verify_instance
         pending = PendingAction(Path.home() / ".autococ" / "single-pending.json", directory.name)
         pending.check()
+        if config.routine and uses_hybrid_queue(config.routine):
+            needs_ai = any(t.enabled and (
+                t.strategy == "edrag_hybrid" and t.games_mode != "read_only"
+                or t.games_mode and config.hybrid_ai.activity_enabled) for t in config.routine.tasks)
+            if needs_ai and not os.environ.get(config.hybrid_ai.api_key_env, "").strip():
+                raise FlowError("混合日常的模型密钥未配置，未启动游戏")
         verify_instance(config.mumu.install_dir, config.mumu.instance_index, serial, timeout_sec=5)
         if serial != config.adb.manual_serial.strip():
             raise FlowError("Unexpected MuMu serial")
@@ -178,7 +196,12 @@ class RoundSession(GameSession):
             raise FlowError("Ambiguous price or insufficient gold for regular search")
 
     def reserve_search(self, cost, total):
-        if type(cost) is not int or cost != PRICE or total + cost > PRICE * getattr(self, "battle_search_limit", 2):
+        battle = getattr(getattr(self, "config", None), "battle", None)
+        if getattr(battle, "strategy", None) == "edrag_hybrid":
+            from .hybrid_queue import check_advice_budget
+            check_advice_budget(self)
+        if (type(cost) is not int or cost != PRICE or type(total) is not int or total < 0 or total % PRICE
+                or total + cost > PRICE * getattr(self, "battle_search_limit", 2)):
             raise FlowError("Unexpected price or daily search budget exceeded")
         if min(self.deadline, self.task_deadline) - time.monotonic() < 290:
             raise FlowError("Insufficient time for one battle and settlement")
@@ -218,32 +241,53 @@ def template(searches=2):
     ), max_searches=searches, max_gold=searches * PRICE, name="打一场")
 
 
+def uses_hybrid_queue(routine):
+    return any(t.enabled and (t.games_mode or t.strategy == "edrag_hybrid") for t in routine.tasks)
+
+
 def prepare_queue(config):
     routine = config.routine
     if not routine:
         return config
     routine.validate()
     active = [t for t in routine.tasks if t.enabled]
-    if any(t.kind in {"event", "clan_games", "ore_inventory", "event_reward"} for t in active):
-        if any(t.kind in {"resources", "donate", "request"} for t in active):
+    hybrid = uses_hybrid_queue(routine)
+    if any(t.kind in {"event", "clan_games", "ore_inventory", "event_reward"} and not t.games_mode
+           for t in active):
+        if hybrid or any(t.kind in {"resources", "donate", "request"} for t in active):
             raise ConfigError("请将旧版活动与新版日常分开运行")
         return config
+    if hybrid:
+        config.hybrid_ai.validate()
+        if not config.runtime.dry_run:
+            if not config.hybrid_ai.battle_enabled and any(
+                    t.strategy == "edrag_hybrid" and t.games_mode != "read_only" for t in active):
+                raise ConfigError("混合雷龙需要在主配置显式启用 hybrid_ai.battle_enabled")
+            if not config.hybrid_ai.activity_enabled and any(
+                    t.games_mode in {"accept_one", "continuous"} for t in active):
+                raise ConfigError("自动接取需要在主配置显式启用 hybrid_ai.activity_enabled")
     safe = preset(config)
     tasks = []
     for t in routine.tasks:
-        if t.enabled and t.kind == "resources":
-            if not (t.goal.resource_targets or t.goal.full_resources or t.goal.battles):
+        if t.enabled and (t.kind == "resources" or t.games_mode):
+            if t.strategy == "edrag_hybrid" and t.games_mode != "read_only" and not t.resource_filter.enabled:
+                raise ConfigError("混合雷龙需要启用资源筛选")
+            if t.games_mode and (t.goal.adapter_path or t.goal.building_type or t.goal.battles
+                                 or t.goal.resource_targets or t.goal.full_resources):
+                raise ConfigError("新版竞赛不能混用旧适配器、定点建筑或资源目标")
+            if t.kind == "resources" and not (t.goal.resource_targets or t.goal.full_resources or t.goal.battles):
                 t = replace(t, goal=replace(t.goal, battles=t.max_battles))
             if t.strategy_file:
                 path = (config.source_path.resolve().parent / t.strategy_file).resolve()
                 if path.read_bytes() != Path(safe.battle.strategy_file).read_bytes():
                     raise ConfigError("当前实机只支持 single_edge.toml")
-            elif t.strategy != "two_edge":
+            if t.strategy not in ("two_edge", "edrag_hybrid") and (not t.strategy_file or t.games_mode):
                 raise ConfigError("此打法尚未通过实机核验")
             t = replace(t, strategy_file=safe.battle.strategy_file)
         tasks.append(t)
     return replace(safe, routine=replace(routine, tasks=tuple(tasks)),
-                   stop=replace(safe.stop, max_duration_sec=routine.max_duration_sec))
+                   stop=replace(safe.stop, max_duration_sec=routine.max_duration_sec,
+                                max_runs=config.stop.max_runs if hybrid else safe.stop.max_runs))
 
 
 def queue_runner(config, *args, **kwargs):
@@ -299,6 +343,13 @@ class SingleRunner(FlowRunner):
                 session.expected_balance = self.balance
                 session.boundary = None
                 session.event("single_checkpoint", task=task, state="started", completed=self.completed)
+                if task == "battle":
+                    session.pending.check()
+                    before_searches = session.searches_left
+                    verifier = verified_battle
+                    if session.config.battle.strategy == "edrag_hybrid":
+                        from .hybrid_battle import verified_hybrid_battle
+                        verifier = verified_hybrid_battle
                 result = handler(session)
                 if task == "donate":
                     self.summary["donation"] = result.reason
@@ -313,7 +364,17 @@ class SingleRunner(FlowRunner):
                             return replace(result, reason=f"{result.reason} / {exc}")
                         self.summary.update(final=current, net={k: v - self.initial[k] for k, v in current.items()})
                     return result
-                if task == "battle" and (result.status != "succeeded" or not verified_battle(result.metrics, session.config.battle.max_searches)):
+                if task == "battle" and (result.status == "succeeded" or
+                                         result.reason == "search_limit_reached_without_target"):
+                    reserved = before_searches - session.searches_left
+                    count = result.metrics.get("search_count", reserved)
+                    if (session.pending.action != "battle" or not 1 <= reserved <= session.config.battle.max_searches
+                            or type(count) is not int or count != reserved
+                            or result.metrics.get("search_cost_gold") != reserved * PRICE):
+                        self.summary.update(final=None, net=None)
+                        return replace(result, status="failed", reason="Unreconciled search reservations")
+                if task == "battle" and (result.status != "succeeded" or
+                                         not verifier(result.metrics, session.config.battle.max_searches)):
                     self.summary.update(final=None, net=None)
                     if result.reason == "search_limit_reached_without_target" and result.metrics.get("returned_home"):
                         balance = inventory(session.last_snapshot)

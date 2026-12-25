@@ -17,6 +17,7 @@ from uuid import uuid4
 from .config import AppConfig, ProfileConfig, VisionAgentConfig, load_config, load_vision_agent
 from .device import DeviceManager
 from .strategies import STRATEGIES
+from .plans import HYBRID, HYBRID_LABEL, games_receipt, preview
 from .errors import ConfigError, StopRequested
 from .home_evidence import home_navigation_verified
 from .flow import FlowRunner
@@ -32,7 +33,7 @@ TASK_LABELS = {"launch": "连接与启动", "collect": "收集资源", "request"
 STATUS_LABELS = {"succeeded": "成功", "failed": "失败", "skipped": "跳过", "simulated": "预演",
                  "running": "进行中", "pending": "等待", "not_supported": "未支持",
                  "cancelled": "已停止", "limited": "达到限额"}
-STRATEGY_LABELS = {name: entry.label for name, entry in STRATEGIES.items()}
+STRATEGY_LABELS = {name: entry.label for name, entry in STRATEGIES.items()} | {HYBRID: HYBRID_LABEL}
 
 
 def display_status(status: str, reason: str = "") -> str:
@@ -63,6 +64,18 @@ def display_reason(reason: str) -> str:
             "event_reward_close_unverified": "领奖页面未能安全关闭并确认回村",
             "ore_inventory_stable_read_returned_home": "矿石库存已稳定读取并确认回村（非领奖到账证明）",
             "ore_inventory_read_unverified": "矿石库存读取或回村结果未核验",
+            "calibration_required": "本期任务板尚未校准，已跳过",
+            "board_read": "已读取部落竞赛任务板",
+            "personal_target_reached": "已达到个人积分目标",
+            "target_exceeds_personal_cap": "个人目标超过本期上限",
+            "no_active_challenge": "没有已接挑战",
+            "activity_or_actions_disabled": "未授权竞赛识别或尚未开放实机操作",
+            "no_feasible_challenge": "没有可在预算内确认并完成的挑战",
+            "battle_budget_insufficient": "剩余预算不足以开始竞赛战斗",
+            "challenge_stalled": "挑战连续无进展，已停止",
+            "challenge_completed": "已完成挑战",
+            "challenge_target_mismatch": "已接挑战与单条目标不符",
+            "challenge_limit": "已达到挑战上限",
             "no_accepted_clan_challenge": "尚未接受支持的部落竞赛任务",
             "No calibrated progress adapter selected for this task": "请先配置当前活动或竞赛的进度识别",
             "strategy_actions_settlement_and_return_verified": "打法动作、结算及回村已确认",
@@ -102,7 +115,7 @@ class RunOptions:
                 raise ConfigError(f"{name}必须为不小于 {minimum} 的整数")
         if type(self.dry_run) is not bool or not isinstance(self.serial, str):
             raise ConfigError("运行模式或设备地址无效")
-        if self.strategy not in STRATEGY_LABELS:
+        if self.strategy not in STRATEGY_LABELS or (self.strategy == HYBRID and self.routine is None):
             raise ConfigError("对战策略无效")
         if self.routine is not None:
             self.routine.validate()
@@ -125,7 +138,8 @@ def desktop_config(path: Path, options: RunOptions) -> AppConfig:
                    vision=replace(config.vision, template_dir=absolute(config.vision.template_dir)),
                    stop=replace(config.stop, max_runs=options.max_runs, max_duration_sec=options.max_duration_sec),
                    battle=replace(config.battle, min_expected_resources=options.min_expected_resources,
-                                  max_searches=options.max_searches, strategy=options.strategy),
+                                  max_searches=options.max_searches,
+                                  strategy=config.battle.strategy if options.strategy == HYBRID else options.strategy),
                    reporting=replace(config.reporting, write_markdown=True),
                    profiles={"desktop": ProfileConfig(tuple(task for task in options.tasks if task in
                                                              {"launch", "collect", "request", "donate", "train", "battle", "recover"}))},
@@ -204,6 +218,8 @@ def report_text(payload: dict) -> str:
             lines.extend([f"{TASK_LABELS.get(result.get('task'), result.get('task'))} · "
                           f"{display_status(result.get('status'), result.get('reason', ''))}",
                           display_reason(str(result.get("reason", "未知"))), ""])
+            if receipt := games_receipt(result.get("metrics")):
+                lines.append(receipt)
             agent = (result.get("metrics") or {}).get("vision_agent")
             if isinstance(agent, dict):
                 def phase(key):
@@ -267,8 +283,8 @@ class DesktopController:
             raise RuntimeError("已有任务正在运行")
         config = desktop_config(path, options)
         if config.routine is not None:
-            from .single_round import prepare_queue
-            if not config.runtime.dry_run:
+            from .single_round import prepare_queue, uses_hybrid_queue
+            if not config.runtime.dry_run or uses_hybrid_queue(config.routine):
                 config = prepare_queue(config)
             from .daily import validate_routine_files
             validate_routine_files(config, config.routine)
@@ -500,6 +516,8 @@ class DesktopController:
             logger.addHandler(handler)
             if self.stop_event.is_set():
                 raise StopRequested()
+            if config.routine is not None:
+                logger.info("%s", preview(config.routine, config.hybrid_ai, max_runs=config.stop.max_runs))
             if config.runtime.dry_run:
                 adb, serial = None, "dry-run"
             else:

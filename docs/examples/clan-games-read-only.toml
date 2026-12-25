@@ -1,0 +1,15 @@
+# 只核对竞赛任务板和已接挑战，不收集、不搜敌、不接取。
+[routine]
+name = "部落竞赛只读检查"
+version = 1
+max_duration_sec = 600
+max_searches = 1
+max_gold = 1
+
+[[routine.tasks]]
+id = "games"
+kind = "clan_games"
+games_mode = "read_only"
+max_battles = 1
+max_searches = 1
+max_duration_sec = 600

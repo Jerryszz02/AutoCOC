@@ -66,8 +66,9 @@ def run_battle(session: GameSession) -> TaskResult:
     status, reason = "failed", "battle_verification_incomplete"
     settlement_error: str | None = None
     vision_mode = bool(getattr(session.config, "vision_agent", None) and session.config.vision_agent.enabled)
+    hybrid = session.config.battle.strategy == "edrag_hybrid"
     custom_mode = bool(session.config.battle.strategy_file)
-    line_mode = vision_mode or custom_mode or is_line_strategy(session.config.battle.strategy)
+    line_mode = hybrid or vision_mode or custom_mode or is_line_strategy(session.config.battle.strategy)
     # Freeze the opt-in skill choice before any search or deployment input.
     hero_skill_id = getattr(session.config.battle, "post_deployment_hero_skill", "")
     hero_skill_delay = getattr(session.config.battle, "hero_skill_delay_sec", 20)
@@ -108,6 +109,13 @@ def run_battle(session: GameSession) -> TaskResult:
             callback(phase)
     metrics["strategy"] = session.config.battle.strategy
     try:
+        if hybrid:
+            from .hybrid_battle import cleanup_view, deploy_hybrid, preview_input, retry_preview
+            if (getattr(session, "single_round", False) is not True or not custom_mode or vision_mode
+                    or required_buildings or getattr(getattr(session.config, "hybrid_ai", None),
+                                                     "battle_enabled", False) is not True
+                    or not getattr(session.config.battle.resource_filter, "enabled", False)):
+                raise FlowError("Hybrid battle requires the explicitly enabled fixed daily profile")
         if hero_skill_id and (vision_mode or custom_mode
                               or session.config.battle.strategy != "edrag_line"
                               or session.config.battle.line_execution_mode != "continuous"):
@@ -161,7 +169,10 @@ def run_battle(session: GameSession) -> TaskResult:
                         or definition.army_mode != "captured" or definition.steps != (
                             StrategyStep(action="deploy_troop", unit_id="*", count="all"),)):
                     raise FlowError("Single round requires the original captured single-edge strategy")
-            metrics["strategy"] = definition.id
+            if hybrid and definition.id != "single_edge":
+                raise FlowError("Hybrid battle requires the original single-edge preflight")
+            if not hybrid:
+                metrics["strategy"] = definition.id
         check_building_coverage(required_buildings)
         needs_terrain = definition is None or any(step.action in {"deploy_troop", "deploy_hero", "deploy_siege"}
                           or step.action == "cast_spell" and step.target.startswith("relative:") for step in definition.steps)
@@ -331,10 +342,11 @@ def run_battle(session: GameSession) -> TaskResult:
                       "search_cost_gold": pending_cost, "decision": asdict(decision)}
             searches.append(search)
             metrics["search_count"] = len(searches)
+            screened_at = time.monotonic()
             session.event("battle_candidate", **search)
             if decision.should_attack:
                 metrics["selected_target"] = asdict(target)
-                if probed_rescout:
+                if hybrid or probed_rescout:
                     # The paid search loop owns the bounded next-target action.
                     # Invoke deployment once per candidate and retain its result
                     # or error, so the shared cleanup path never repeats it.
@@ -342,16 +354,25 @@ def run_battle(session: GameSession) -> TaskResult:
                     scout.observations["expected_hero_manifest"] = army["recipe"].get("hero_evidence")
                     goal_progress = getattr(session, "goal_progress", None)
                     scout.observations["target_progress"] = goal_progress if isinstance(goal_progress, dict) else {}
-                    progress("执行打法")
+                    progress("侦察选边与核对落点" if hybrid else "执行打法")
                     from .deployment import deploy_army
                     try:
-                        cached_deployment = deploy_army(session, scout)
+                        if hybrid:
+                            cached_deployment = deploy_hybrid(
+                                session, scout, getattr(session, "hybrid_previous_scout", None),
+                                screened_at=screened_at)
+                        else:
+                            cached_deployment = deploy_army(session, scout)
                     except DeploymentError as exc:
                         cached_deployment_error = exc
-                        if not _retryable_boundary_preflight(session, exc):
+                        if hybrid:
+                            if (exc.partial_receipt.get("retryable") is not True
+                                    or exc.partial_receipt.get("attempted_placements") != 0):
+                                break
+                        elif not _retryable_boundary_preflight(session, exc):
                             break
                         rejection = {"candidate": len(searches), "frame": str(scout.screenshot_path),
-                                     "reason": str(exc), "phase": exc.partial_receipt["phase"],
+                                     "reason": str(exc), "phase": exc.partial_receipt.get("phase", "hybrid_scout"),
                                      "search_cost_gold": pending_cost,
                                      "evidence": list(exc.partial_receipt.get("evidence", []))}
                         search["preflight_rejection"] = rejection
@@ -360,10 +381,14 @@ def run_battle(session: GameSession) -> TaskResult:
                         if len(searches) >= session.config.battle.max_searches:
                             break  # Keep the last deployment failure and its cleanup.
                         try:
-                            fresh = _fresh_boundary_retry_preview(session, evidence)
+                            fresh = (retry_preview(session, scout, exc.partial_receipt, evidence) if hybrid
+                                     else _fresh_boundary_retry_preview(session, evidence))
                             if fresh is None:
                                 break
                             pending_cost = _search_price(fresh)
+                            if hybrid:
+                                session.validate_price(fresh, total_search_cost, verified_before["gold"])
+                                session.reserve_search(pending_cost, total_search_cost)
                         except AutoCOCError as retry_error:
                             metrics["preflight_retry_error"] = str(retry_error)
                             if "account_in_use" in str(retry_error):
@@ -371,7 +396,10 @@ def run_battle(session: GameSession) -> TaskResult:
                             break
                         metrics["search_cost_gold"] = None
                         metrics["next_search_cost_unconfirmed"] = True
-                        session.click(fresh, "next")
+                        if hybrid:
+                            preview_input(session, fresh, "next", exc.partial_receipt["expires"])
+                        else:
+                            session.click(fresh, "next")
                         scout = _next_candidate(session, previous=fresh)
                         cached_deployment_error = None
                         metrics["next_search_cost_unconfirmed"] = False
@@ -390,7 +418,10 @@ def run_battle(session: GameSession) -> TaskResult:
                 session.validate_price(scout, total_search_cost, verified_before["gold"])
                 session.reserve_search(pending_cost, total_search_cost)
             metrics["search_cost_gold"] = None
-            session.click(scout, "next")
+            if hybrid:
+                preview_input(session, scout, "next")
+            else:
+                session.click(scout, "next")
             scout = _next_candidate(session, previous=scout)
 
         from .deployment import deploy_army
@@ -401,7 +432,13 @@ def run_battle(session: GameSession) -> TaskResult:
         scout.observations["target_progress"] = goal_progress if isinstance(goal_progress, dict) else {}
         progress("执行打法")
         try:
-            if vision_mode:
+            if hybrid:
+                if cached_deployment_error is not None:
+                    raise cached_deployment_error
+                if cached_deployment is None:
+                    raise FlowError("Missing hybrid deployment receipt")
+                deployed = cached_deployment
+            elif vision_mode:
                 from .prepared_battle import run_prepared_battle
                 try:
                     deployed = run_prepared_battle(session, scout, model=vision_model,
@@ -521,14 +558,16 @@ def run_battle(session: GameSession) -> TaskResult:
                 try:
                     current = session.observe("continuous-line-failure-check")
                     evidence.append(current.screenshot_path)
+                    if hybrid and current.scene == "enemy_village":
+                        current = cleanup_view(session, current, exc.partial_receipt, evidence)
                     if current.scene == "enemy_village":
                         _require_scene(current, {"enemy_village"})
                         _leave_scout(session, current)
                         home = return_to_village(session)
                         evidence.append(home.screenshot_path)
                         metrics["returned_home"] = True
-                    elif current.scene == "battle":
-                        _require_scene(current, {"battle"})
+                    elif current.scene == "battle" or hybrid and current.scene == "settlement":
+                        _require_scene(current, {"battle", "settlement"})
                         last = current
                     else:
                         raise FlowError("Continuous line failure scene is not verified for cleanup")
@@ -536,11 +575,18 @@ def run_battle(session: GameSession) -> TaskResult:
                     metrics["deployment_recovery_error"] = str(recovery_error)
                     raise exc
                 if metrics.get("returned_home") is True:
+                    if (hybrid and exc.partial_receipt.get("retryable") is True
+                            and len(searches) >= session.config.battle.max_searches):
+                        # No field input. The daily wrapper independently checks
+                        # the exact paid search delta before clearing its marker.
+                        return TaskResult("battle", "limited", "search_limit_reached_without_target",
+                                          started_at, time.monotonic() - started, evidence, metrics)
                     raise
             # Preparation can consume the preview timer before any placement.
             # A positively observed battle still needs settlement/home cleanup;
             # it never makes this failed deployment a successful receipt.
-            expired_preview = (line_mode and last is not None and last.scene == "battle"
+            expired_preview = (line_mode and last is not None
+                               and (last.scene == "battle" or hybrid and last.scene == "settlement")
                                and math.isfinite(last.confidence) and last.confidence >= .8)
             if (last is None or not (verified_partial or attempted_line or expired_preview)
                     or last.scene not in {"enemy_village", "battle", "settlement"}):
@@ -910,7 +956,11 @@ def _fresh_boundary_retry_preview(session: GameSession, evidence: list[Path]) ->
 def _leave_scout(session, scout):
     """Exit an unstarted match only through recognized navigation and an anchored prompt."""
     _require_scene(scout, {"enemy_village"})
-    session.click(scout, "end_battle")
+    if getattr(getattr(session.config, "battle", None), "strategy", None) == "edrag_hybrid":
+        from .hybrid_battle import preview_input
+        preview_input(session, scout, "end_battle")
+    else:
+        session.click(scout, "end_battle")
     current = session.wait_for({"village", "search", "popup"}, timeout_sec=45, label="search-limit-exit")
     if current.scene == "popup":
         prompts = [item for item in current.observations.get("ocr", [])
@@ -1160,9 +1210,9 @@ def _next_candidate(session: GameSession, previous: SceneSnapshot | None = None)
     # Observed cloud transitions plus capture/OCR can take over 35 seconds.
     # wait_for still enforces the shorter session/task deadline.
     deadline = time.monotonic() + 60
-    independent_filter = (is_line_strategy(session.config.battle.strategy)
-                          or session.config.battle.resource_filter is not None
-                          or bool(session.config.battle.strategy_file))
+    independent_filter = (session.config.battle.resource_filter is not None
+                          or bool(session.config.battle.strategy_file)
+                          or is_line_strategy(session.config.battle.strategy))
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -1222,6 +1272,8 @@ def _wait_for_clear_scout(session: GameSession, snapshot: SceneSnapshot, deadlin
                 session.event("missing_stack_reread", attempt=toolbar_rereads,
                               frame=str(snapshot.screenshot_path))
         if ready:
+            if getattr(getattr(session.config, "battle", None), "strategy", None) == "edrag_hybrid":
+                session.hybrid_previous_scout = previous_clear
             return snapshot
         previous_clear = None if cloud["obscured"] else snapshot
         time.sleep(min(session.config.runtime.poll_interval_sec, 1, max(0, deadline-time.monotonic())))
