@@ -1,4 +1,5 @@
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -9,6 +10,7 @@ from autococ.ocr import OCRText
 from autococ.scene import SceneSnapshot
 from autococ.session import GameSession
 from autococ.social import donate_troops, request_reinforcements
+from autococ.vision import ScreenshotRecognizer
 
 
 BODY = "救命啊！我需要增援！"
@@ -161,6 +163,93 @@ class SocialTests(unittest.TestCase):
         result = donate_troops(session)
         self.assertEqual(result.status, "failed")
         self.assertEqual(session.template_clicks[0], ("hud_chat_18_647_2", (35, 330, 115, 410)))
+
+    def test_disabled_request_verifies_overlapping_toast_without_sending(self):
+        cake = "部落城堡蛋糕块已免费为您的部落城堡补满增援"
+        merged = "200-3" + cake
+        roi = (414, 190, 866, 222)
+        clean = OCRText(cake + "！", .99976, roi)
+        for label, lines, expected in (
+            ("部落城堡已满！", [], "frame_ocr"),
+            (cake, [], "frame_ocr"),
+            (merged, [clean], "toast_line_ocr"),
+            (merged, [], None),
+            (merged, [clean, clean], None),
+            (merged, [OCRText(cake, .94, roi)], None),
+            (merged, [OCRText(merged, .99, roi)], None),
+            (merged, [OCRText("部落城堡未满", .99, roi)], None),
+            ("支付200-3" + cake, [clean], None),
+            ("200-3部落城堡已满", [clean], None),
+            ("200-3" + cake + "需宝石", [clean], None),
+        ):
+            with self.subTest(label=label, lines=lines):
+                notice = frame(1, "clan_chat", extra=[text(label, [355, 181, 858, 228])])
+                session = FakeSession([frame(0, "clan_chat"), notice],
+                                      client_version="19.32.21", line_results=lines)
+                session.config.vision = SimpleNamespace(template_dir=Path("templates"))
+                with patch("autococ.social.find_template", return_value=SimpleNamespace(confidence=.977)):
+                    result = request_reinforcements(session)
+                self.assertEqual(result.status, "skipped" if expected else "failed")
+                self.assertEqual(result.metrics.get("full_notice_source"), expected)
+                self.assertEqual(session.recognizer.calls, [(notice.screenshot_path, roi, True)]
+                                 if label == merged else [])
+                self.assertEqual([name for name, _ in session.template_clicks], ["chat_disabled_19_32_21"])
+                self.assertEqual(session.taps, [])
+                self.assertEqual(result.metrics["send_actions"], 0)
+                self.assertEqual(result.metrics["request_submitted"], 0)
+                self.assertEqual(result.metrics["request_cost_gems"], 0)
+                if expected:
+                    self.assertEqual(result.reason, "clan_castle_full")
+                    self.assertTrue(result.metrics["full_notice"])
+                    self.assertIn(notice.screenshot_path, result.evidence)
+
+    def test_current_request_navigation_requires_both_shape_and_green(self):
+        import cv2
+        import numpy as np
+
+        reader = ScreenshotRecognizer(provider=SimpleNamespace())
+        reader.client_version = "19.32.21"
+        root = Path(__file__).resolve().parents[1]
+        icon = cv2.imread(str(root / "assets/templates/chat_disabled_19_32_21.png"))
+        screen = np.zeros((1440, 2560, 3), dtype=np.uint8)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "chat.png"
+            for state, pixels in (
+                ("gray", icon),
+                ("green", icon * [.35, 1, .72]),
+                ("red", icon * [.35, .72, 1]),
+                ("plain green", np.full_like(icon, (70, 200, 140))),
+            ):
+                with self.subTest(state=state):
+                    screen[1312:1408, 800:950] = cv2.resize(pixels.astype(np.uint8), (150, 96))
+                    self.assertTrue(cv2.imwrite(str(path), screen))
+                    button = reader._chat_navigation("request_open", path, (2560, 1440))
+                    if state == "green":
+                        self.assertEqual(button["point"], [437, 680])
+                        self.assertGreaterEqual(button["green_fraction"], .30)
+                        self.assertGreaterEqual(button["confidence"], .95)
+                        self.assertEqual(button["semantic"], "navigation_only")
+                    else:
+                        self.assertIsNone(button)
+
+    def test_current_green_icon_only_opens_dialog_and_rejects_ambiguous_controls(self):
+        for case in ("open", "price", "cooldown", "absent", "duplicate"):
+            with self.subTest(case=case):
+                chat = frame(0, "clan_chat", cooldown="59秒" if case == "cooldown" else None)
+                icon = dict(name="request_open", point=[437, 680], text="请求增援（图标）",
+                            confidence=.977, green_fraction=.394, semantic="navigation_only")
+                chat.observations["buttons"] = [icon] * {"absent": 0, "duplicate": 2}.get(case, 1)
+                if case == "price":
+                    chat.observations["ocr"].append(text("6", [430, 655, 446, 674]))
+                session = FakeSession([chat], client_version="19.32.21")
+                session.config.vision = SimpleNamespace(template_dir=Path("templates"))
+                with patch("autococ.social.find_template", side_effect=LocatorError("not disabled")):
+                    result = request_reinforcements(session)
+                self.assertEqual(session.template_clicks, [])
+                self.assertEqual(session.taps, [(chat.screenshot_path, [437, 680])] if case == "open" else [])
+                self.assertEqual(result.status, "skipped" if case == "cooldown" else "failed")
+                self.assertEqual(result.metrics["send_actions"], 0)
+                self.assertEqual(result.metrics["request_submitted"], 0)
 
     def test_unknown_client_does_not_borrow_legacy_chat_hud(self) -> None:
         session = FakeSession([frame(0, "village")], client_version="unknown")

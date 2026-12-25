@@ -434,7 +434,7 @@ class GameSession:
         """Record the one HOME input that may authorize a narrow unknown-scene close."""
         from .resource_capacity import _LAYOUT
 
-        if (self.client_version != "18.647.2" or self.client_version_code != 180647003
+        if ((self.client_version, self.client_version_code) not in {("18.647.2", 180647003), ("19.32.21", 190032022)}
                 or resource not in _LAYOUT or point != _LAYOUT[resource][0]
                 or snapshot.scene != "village"):
             raise FlowError("Resource tooltip open is not verified")
@@ -451,8 +451,8 @@ class GameSession:
         self.check_deadline()
         active = self._active_resource_capacity
         age = time.monotonic() - float(snapshot.observations.get("observed_at_monotonic", 0))
-        if (self.client_version != "18.647.2" or self.client_version_code != 180647003
-                or resource not in _LAYOUT or point != _LAYOUT[resource][0]
+        if ((self.client_version, self.client_version_code) not in {("18.647.2", 180647003), ("19.32.21", 190032022)}
+                or resource not in _LAYOUT or point != ((980, 12) if self.client_version == "19.32.21" else _LAYOUT[resource][0])
                 or snapshot is not self.last_snapshot or snapshot.scene != "unknown"
                 or not math.isfinite(age) or not 0 <= age <= 30
                 or not isinstance(active, dict) or active.get("resource") != resource
@@ -460,7 +460,7 @@ class GameSession:
                 or tuple(self.config.game.baseline_resolution) != (1280, 720)
                 or self.capture.input_display_id is None or self.context.capture is not self.capture
                 or tuple(self.context.screen_resolution) != tuple(snapshot.observations.get("source_resolution", ()))
-                or not verified_unknown_tooltip(snapshot, resource, proof, self.recognizer.provider)):
+                or not verified_unknown_tooltip(snapshot, resource, proof, self.recognizer.provider, self.client_version)):
             raise FlowError("Resource tooltip close proof is incomplete or stale")
         self.check_deadline()
         if foreground_package(self.capture.adb, self.capture.serial,

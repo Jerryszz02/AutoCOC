@@ -12,7 +12,7 @@ import time
 from .config import OCRConfig
 from .images import read_frame, read_template
 from .errors import LocatorError, OCRError, SceneError
-from .locator import find_template, scale_box
+from .locator import find_color_feature, find_template, scale_box
 from .ocr import OCRProvider, OCRText, create_ocr_provider, filter_ocr_results
 from .scene import SCENE_ACCOUNT_IN_USE, SCENE_BATTLE, SCENE_BATTLE_REWARD, SCENE_CLAN_CHAT, SCENE_DISCONNECTED, SCENE_ENEMY_VILLAGE, SCENE_MAINTENANCE, SCENE_POPUP, SCENE_REQUEST, SCENE_SEARCH, SCENE_SETTLEMENT, SCENE_STARTING, SCENE_TRAINING, SCENE_UNKNOWN, SCENE_VILLAGE, SceneSnapshot, account_in_use_dialog_evidence, classify_scene_text, surrender_dialog_evidence
 from .model_vision import ModelUnavailable, SceneModel, BuildingModel
@@ -429,6 +429,13 @@ class ScreenshotRecognizer:
                     baseline_resolution=self.baseline_resolution)
                 if battle_reward is not None:
                     scene, confidence, reasons = SCENE_BATTLE_REWARD, .95, ["current_battle_chest_page"]
+        if (self.client_version == "19.32.21" and scene in {SCENE_UNKNOWN, SCENE_POPUP}
+                and not account_claim_visible and account_in_use is None):
+            from .star_bonus import observe_star_bonus
+            battle_reward = observe_star_bonus(path, [asdict(item) for item in texts],
+                                               self.client_version, self.baseline_resolution)
+            if battle_reward:
+                scene, confidence, reasons = SCENE_BATTLE_REWARD, .96, ["star_bonus"]
         village_type_evidence = None
         home_hud_proof = None
         current_home_resources = None
@@ -452,12 +459,20 @@ class ScreenshotRecognizer:
                         frame_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
                     anchors = _current_home_full_ocr_resources(
                         texts, path, resolution, getattr(self.provider, "recognize_line", None))
+                    hud_recheck = None
+                    if (anchors is None and self.client_version == "19.32.21"
+                            and resolution == (2560, 1440)):
+                        hud_recheck = self._recheck_home_hud(path, texts, resolution)
+                        if hud_recheck:
+                            anchors, extra, regions = hud_recheck
                     if anchors is not None:
                         resources, evidence = self._village_resources(
                             path, texts, resolution, new_home_hud=True)
                         if (all(resources.get(name) == anchors[name]["value"] and name in evidence
                                 for name in RESOURCE_NAMES) and
                                 hashlib.sha256(path.read_bytes()).hexdigest() == frame_sha256):
+                            if hud_recheck:
+                                texts = [*texts, *extra]
                             template = Path(str(village_type_evidence["template"]))
                             with template.open("rb") as source:
                                 template_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
@@ -472,6 +487,8 @@ class ScreenshotRecognizer:
                                 "ocr_sha256": ocr_sha256([asdict(item) for item in texts]),
                                 "builder": asdict(builder[0]), "resources": anchors,
                             }
+                            if hud_recheck:
+                                home_hud_proof["hud_roi_recheck"] = regions
                             current_home_resources = (resources, evidence)
                             scene, confidence, reasons = SCENE_VILLAGE, .9, [
                                 "home_battle_icon", "builder_hud", "four_full_resource_rows"]
@@ -1046,15 +1063,69 @@ class ScreenshotRecognizer:
                                            to_resolution=resolution)
                     gray = read_frame(path, cv2.IMREAD_GRAYSCALE)[b:d, a:c]
                     refined = narrow_reader(cv2.threshold(gray, 95, 255, cv2.THRESH_BINARY)[1])
+                    zero_conflict = any(row.confidence >= .9 and row.text.strip().lower() != "x0" for row in refined)
                     if (len(refined) == 1 and refined[0].text.strip().lower() == "x0"
                             and math.isfinite(refined[0].confidence)
                             and max(.9, self.ocr_config.confidence_threshold) <= refined[0].confidence <= 1):
                         reads.append({"text": refined[0].text, "confidence": refined[0].confidence,
                                       "bbox": list(narrow_roi), "source": "gray_card_current_glyph_threshold_line",
                                       "threshold": 95})
+                    elif (self.client_version == "19.32.21" and len(refined) == 1
+                          and refined[0].text.strip().lower() == "x0"
+                          and .75 <= refined[0].confidence < .9):
+                        # The dimmed portrait and a weak x0 locate the header.
+                        # Two stronger current-frame reads must agree on zero.
+                        retry = []
+                        for threshold in (100, 110):
+                            rows = narrow_reader(cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY)[1])
+                            zero_conflict |= any(row.confidence >= .9 and row.text.strip().lower() != "x0" for row in rows)
+                            if (len(rows) != 1 or rows[0].text.strip().lower() != "x0"
+                                    or not max(.9, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1):
+                                break
+                            retry.append({"text": rows[0].text, "confidence": rows[0].confidence,
+                                          "bbox": list(narrow_roi), "source": "gray_card_zero_recheck",
+                                          "threshold": threshold})
+                        if len(retry) == 2:
+                            reads.extend(retry)
+                    if (self.client_version == "19.32.21" and resolution == (2560, 1440)
+                            and self.baseline_resolution == (1280, 720) and 588 <= top <= 596
+                            and right - left >= 80 and not zero_conflict
+                            and not any(row["confidence"] >= .9 for row in reads)):
+                        # Ignore the moving map above a spent card. Locate the two
+                        # dim glyphs at native scale, then double-read those pixels.
+                        x = right * 2 - 90
+                        raw = read_frame(path, cv2.IMREAD_GRAYSCALE)
+                        header = raw[1188:1236, x:x+84]
+                        components = cv2.connectedComponentsWithStats((header > 100).astype(np.uint8))[2][1:]
+                        glyphs = sorted((int(u), int(w), int(h)) for u, _, w, h, _ in components
+                                        if 22 <= h <= 36 and 22 <= w <= 34)
+                        if (len(glyphs) == 2 and 26 <= glyphs[1][0] - glyphs[0][0] <= 34
+                                and glyphs[0][2] < glyphs[1][2] and 9 <= glyphs[0][0] <= 21):
+                            start = x + glyphs[0][0]
+                            end = x + glyphs[1][0] + glyphs[1][1]
+                            # Use blank padding, not the live map or the adjacent card.
+                            patch = np.pad(raw[1197:1229, start:end], ((18, 18), (12, 12)))
+                            results = [narrow_reader(cv2.threshold(patch, t, 255, cv2.THRESH_BINARY)[1])
+                                       for t in (100, 110)]
+                            if all(len(rows) == 1 and rows[0].text.strip().lower() == "x0"
+                                   and max(.9, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1
+                                   for rows in results):
+                                reads.append({"text": "x0", "confidence": min(rows[0].confidence for rows in results),
+                                              "bbox": [start//2, 598, (end+1)//2, 615],
+                                              "source": "gray_card_localized_zero", "thresholds": [100, 110]})
 
         confident = [item for item in reads if math.isfinite(item["confidence"])
                      and max(.9, self.ocr_config.confidence_threshold) <= item["confidence"] <= 1]
+        # On a spent card, the padded selection ROI can include map text
+        # entirely above the glyphs. Preserve every numeric or overlapping
+        # conflict, and require both current gray-card threshold reads.
+        if (self.client_version == "19.32.21" and self.baseline_resolution == (1280, 720)
+                and resolution == (2560, 1440) and top == 595
+                and {item["threshold"] for item in confident
+                     if item["source"] == "gray_card_zero_recheck"} == {100, 110}):
+            confident = [item for item in confident if not (
+                item["source"] == "header_region_ocr" and item["bbox"][3] <= top + 1
+                and re.fullmatch(r"[\u4e00-\u9fff]", item["text"].strip()))]
         matches = [re.fullmatch(r"[xX×]\s*([0-9]+)", item["text"].strip()) for item in confident]
         counts = {int(match[1]) for match in matches if match is not None}
         # A thresholded selected-card border can read as a standalone line.
@@ -1340,7 +1411,21 @@ class ScreenshotRecognizer:
             template = read_template(template_path)
             if template is None:
                 continue
-            scores = cv2.matchTemplate(image[85:220, 20:72], template, cv2.TM_CCOEFF_NORMED)
+            strip = image[85:220, 20:72]
+            scores = cv2.matchTemplate(strip, template, cv2.TM_CCOEFF_NORMED)
+            # The ground is visible through the corners of the drop's bounding box.
+            # Require the opaque core to agree on position with the full silhouette.
+            if self.client_version == "19.32.21" and name in {"elixir", "dark_elixir"}:
+                _, whole, _, anchor = cv2.minMaxLoc(scores)
+                if .78 <= whole < .9:
+                    h, w = template.shape[:2]
+                    mask = np.zeros((h, w), np.uint8)
+                    cv2.ellipse(mask, (w // 2, h * 3 // 5), (w * 3 // 8, h // 3), 0, 0, 360, 255, -1)
+                    core = cv2.matchTemplate(strip, template, cv2.TM_CCOEFF_NORMED, mask=mask)
+                    core[~np.isfinite(core)] = -1
+                    _, score, _, match = cv2.minMaxLoc(core)
+                    if score >= .97 and math.dist(anchor, match) <= 2:
+                        scores = core
             _, score, _, location = cv2.minMaxLoc(scores)
             if not math.isfinite(score) or score < .9:
                 continue
@@ -1388,6 +1473,46 @@ class ScreenshotRecognizer:
                                   "line_roi_at_1280x720": roi}
         return values, evidence
 
+    def _native_amount(self, path, center, right, *, hud=False):
+        """Count bright glyphs next to a verified HUD/loot icon before line OCR."""
+        import cv2
+        import numpy as np
+        read = getattr(self.provider, "recognize_line", None)
+        if not callable(read) or not path.is_file():
+            return None
+        image = read_frame(path, cv2.IMREAD_COLOR)
+        if image is None or image.shape[:2] != (1440, 2560):
+            return None
+        height = 24 if hud else 32
+        left = right - (440 if hud else 375)
+        crop = image[center-height:center+height, left:right]
+        mask = (crop.min(axis=2) > 215).astype(np.uint8)
+        boxes = sorted((int(x), int(w)) for x, _, w, h, area in cv2.connectedComponentsWithStats(mask)[2][1:]
+                       if height < h < height * 2 and 7 <= w <= height * 1.5 and area > 160)
+        if not 1 <= len(boxes) <= 9:
+            return None
+        start, end = left + boxes[0][0], left + sum(boxes[-1])
+        if not 2 <= right - end <= 28 or any(not 0 <= x - a - w <= 25
+                                              for (a, w), (x, _) in zip(boxes, boxes[1:])):
+            return None
+        readings = []
+        for pad in (4, 10, 7):
+            region = (start-pad, center-height+2, end+pad, center+height-2)
+            rows = read(path, region)
+            if len(rows) != 1 or not max(.9, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1:
+                continue
+            digits = re.sub(r"\s", "", rows[0].text)
+            if len(digits) != len(boxes) or not re.fullmatch("0|[1-9][0-9]*", digits):
+                continue
+            if readings and readings[0].text != digits:
+                return None
+            readings.append(OCRText(digits, rows[0].confidence, region))
+            if len(readings) == 2:
+                item = min(readings, key=lambda row: row.confidence)
+                return self._baseline_result(item, (2560, 1440)), {
+                    "digit_count": len(boxes), "native_reads": [asdict(row) for row in readings]}
+        return None
+
     def _settlement_observation(
         self, path: Path, texts: list[OCRText], resolution: tuple[int, int],
     ) -> dict[str, object]:
@@ -1417,6 +1542,18 @@ class ScreenshotRecognizer:
             scores = cv2.matchTemplate(image[290:455, 655:735], template, cv2.TM_CCOEFF_NORMED, mask=mask)
             scores[~np.isfinite(scores)] = -1
             _, score, _, location = cv2.minMaxLoc(scores)
+            comparison = "opaque_drop_body" if mask is not None else "full_template"
+            if (self.client_version == "19.32.21" and name in {"gold", "elixir"}
+                    and .84 <= score < .9 and template.shape[:2] == (45, 41)):
+                # Transparent corners pick up buildings. The opaque centre
+                # must independently nominate the same row and position.
+                body = np.zeros(template.shape[:2], dtype=np.uint8)
+                cv2.ellipse(body, (20, 22), (17, 18), 0, 0, 360, 255, -1)
+                refined = cv2.matchTemplate(image[290:455, 655:735], template, cv2.TM_CCOEFF_NORMED, mask=body)
+                refined[~np.isfinite(refined)] = -1
+                _, peak, _, point = cv2.minMaxLoc(refined)
+                if peak >= .94 and point == location:
+                    score, scores, comparison = peak, np.maximum(scores, refined), "opaque_loot_body"
             icon_scores[name] = float(score)
             if score < .9:
                 continue
@@ -1429,7 +1566,7 @@ class ScreenshotRecognizer:
                 continue
             box = (x + 655, y + 290, x + 655 + template.shape[1], y + 290 + template.shape[0])
             icons[name] = {"bbox_at_1280x720": box, "confidence": float(score), "template": str(template_path),
-                           "comparison": "opaque_drop_body" if mask is not None else "full_template"}
+                           "comparison": comparison}
         for name, icon in icons.items():
             left, top, right, bottom = icon["bbox_at_1280x720"]
             roi = (left - 195, top - 4, left - 2, bottom + 2)
@@ -1447,6 +1584,14 @@ class ScreenshotRecognizer:
                     return None
                 return parse_resource_number(item.text)
 
+            if self.client_version == "19.32.21" and resolution == (2560, 1440):
+                native = self._native_amount(path, top + bottom, 2 * left - 8)
+                if native and amount(native[0]) is not None:
+                    item, proof = native
+                    loot[name] = amount(item)
+                    evidence["loot"][name] = {**asdict(item), **proof, "source": "native_digits",
+                                              "resource_icon": icon}
+                    continue
             candidates = [item for item in texts if amount(item) is not None]
             source = "full_ocr"
             if not candidates:
@@ -1515,6 +1660,23 @@ class ScreenshotRecognizer:
                     matches.append(item)
             if matches:
                 anchors[name] = asdict(max(matches, key=lambda item: item.confidence))
+        if (self.client_version == "19.32.21" and anchors.keys() == {"defeat", "received", "return"}
+                and callable(getattr(self.provider, "recognize_line", None))):
+            # A clan name or a background stroke can join the foreground
+            # label. Neither authorizes the layout without an exact reread.
+            merged = [item for item in texts if self._in_observed_roi(item, (550, 450, 735, 495))
+                      and ((.95 <= item.confidence <= 1
+                            and re.fullmatch(r"[a-z]+损耗的部队", normalize_label(item.text)))
+                           or (.9 <= item.confidence <= 1 and normalize_label(item.text) == "损耗的部队一"))]
+            if len(merged) == 1:
+                roi = (589, 463, 692, 486)
+                native = scale_box(roi, from_resolution=(1280, 720), to_resolution=resolution)
+                reads = self.provider.recognize_line(path, native)
+                if (len(reads) == 1 and reads[0].bbox == native and .95 <= reads[0].confidence <= 1
+                        and normalize_label(reads[0].text) == "损耗的部队"):
+                    anchors["losses"] = {**asdict(self._baseline_result(reads[0], resolution)),
+                                         "source": "current_title_line_roi", "frame": str(path),
+                                         "line_roi_at_1280x720": roi}
         if ("received" not in anchors and {"defeat", "losses", "return"} <= anchors.keys()
                 and "victory" not in anchors):
             # In the current two-row defeat layout, a clan name behind the title
@@ -1524,12 +1686,15 @@ class ScreenshotRecognizer:
                              and math.isfinite(item.confidence)
                              and max(.9, self.ocr_config.confidence_threshold) <= item.confidence <= 1
                              and self._in_observed_roi(item, (555, 275, 730, 330))
-                             and re.fullmatch(r"您得到了?[a-z]+", normalize_label(item.text))]
+                             and re.fullmatch(r"(?:您得到了?[a-z]+|[a-z]+您得到了?)", normalize_label(item.text))]
             read_line = getattr(self.provider, "recognize_line", None)
             if len(merged_titles) == 1 and callable(read_line):
                 box = scale_box(merged_titles[0].bbox, from_resolution=self.baseline_resolution,
                                 to_resolution=(1280, 720))
-                if 595 <= box[0] <= 604 and 300 <= box[1] <= 307 and 667 < box[2] <= 730 and 323 <= box[3] <= 330:
+                prefix = re.fullmatch(r"[a-z]+您得到了?", normalize_label(merged_titles[0].text))
+                aligned = (555 <= box[0] < 595 and 665 <= box[2] <= 675 if prefix else
+                           595 <= box[0] <= 604 and 667 < box[2] <= 730)
+                if aligned and 300 <= box[1] <= 307 and 323 <= box[3] <= 330:
                     roi = (597, 302, 667, 328)
                     native_roi = scale_box(roi, from_resolution=(1280, 720), to_resolution=resolution)
                     line = [self._baseline_result(item, resolution) for item in read_line(path, native_roi)]
@@ -1552,7 +1717,8 @@ class ScreenshotRecognizer:
         if "victory" in anchors and "defeat" not in anchors:
             from .settlement import recognize_earned_stars
 
-            star_result = recognize_earned_stars(image)
+            star_result = recognize_earned_stars(image, client_version=self.client_version,
+                                                 percentage=percentage)
             stars = star_result["count"]
             evidence["stars"] = {"source": "explicit_victory_star_shapes", "result": anchors["victory"],
                                  **star_result["evidence"]}
@@ -1665,6 +1831,14 @@ class ScreenshotRecognizer:
                 text = item.text.strip()
                 return parse_resource_number(text[1:].strip()) if text.startswith(("+", "＋")) else None
 
+            if self.client_version == "19.32.21" and resolution == (2560, 1440):
+                native = self._native_amount(path, top + bottom, 2 * left - 8)
+                if native and amount(native[0]) is not None:
+                    item, proof = native
+                    loot[name] = amount(item)
+                    evidence["loot"][name] = {**asdict(item), **proof, "source": "native_digits",
+                                              "resource_icon": icon}
+                    continue
             candidates = [item for item in texts if amount(item) is not None]
             source = "full_ocr"
             if not candidates:
@@ -1680,13 +1854,68 @@ class ScreenshotRecognizer:
                 evidence["resources"][name] = {**asdict(item), "source": source, "resource_icon": icon}
         return values, evidence
 
+    def _selected_electro_count(self, path, image, resolution, box, count, identity):
+        """Recheck a clipped x1 only when the selected card has ink beyond the OCR box."""
+        import cv2
+        import numpy as np
+        from .battle_vision import selected_card_bbox
+
+        if (self.client_version != "19.32.21" or identity.get("unit_id") != "electro_dragon"
+                or not re.fullmatch(r"[xX×]\s*1", count.text.strip())):
+            return count, None
+        left, top, right, bottom = scale_box(
+            count.bbox, from_resolution=self.baseline_resolution, to_resolution=(1280, 720))
+        if not (12 <= box[2] - right <= 25 and 24 <= right - left <= 42
+                and 585 <= top <= 597 and 611 <= bottom <= 621):
+            return count, None
+        selected = selected_card_bbox(path, box)
+        if selected is None:
+            return count, None
+        # Exclude the white selection rim. A genuine single digit has no
+        # digit-sized white component to the right of its full-frame box.
+        _, y, end, _ = selected
+        x1 = end - 5
+        if x1 <= right:
+            return count, None
+        tail = cv2.cvtColor(image[y + 4:y + 22, right:x1], cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(tail, np.array([0, 0, 190]), np.array([180, 95, 255]))
+        stats = cv2.connectedComponentsWithStats(mask)[2][1:]
+        if not any(w >= 7 and h >= 10 and area >= 60 for _, _, w, h, area in stats):
+            return count, None
+        reader = getattr(self.provider, "recognize_line", None)
+        if (not callable(reader) or identity.get("version_verified") is not True
+                or identity.get("template_client_version") != self.client_version
+                or not .97 <= identity["confidence"] <= 1):
+            return None, None
+        rois = [(end - 60, y, end - 2, y + 28), (end - 56, y + 1, end - 3, y + 27)]
+        if any(x0 < box[0] or x0 > left or x1 > box[2] for x0, _, x1, _ in rois):
+            return None, None
+        native = [scale_box(roi, from_resolution=(1280, 720), to_resolution=resolution) for roi in rois]
+        readings = []
+        for roi in native:
+            try:
+                line = reader(path, roi)
+            except OCRError:
+                return None, None
+            if (not isinstance(line, list) or len(line) != 1 or not isinstance(line[0], OCRText)
+                    or line[0].bbox != roi or not max(.97, self.ocr_config.confidence_threshold) <= line[0].confidence <= 1
+                    or not re.fullmatch(r"[xX×]10", line[0].text.strip())):
+                return None, None
+            readings.append(line[0])
+        return self._baseline_result(readings[0], resolution), {
+            "source": "selected_electro_header", "frame": str(path), "clipped": asdict(count),
+            "selected_at_1280x720": list(selected), "native_rois": native,
+            "readings": [asdict(item) for item in readings]}
+
     def _battle_observation(self, path: Path, texts: list[OCRText], scene: str) -> dict[str, object]:
         import cv2
         import numpy as np
 
         timers = [item for item in texts if self._in_observed_roi(item, (530, 30, 750, 95)) and parse_countdown(item.text) is not None]
         timer = max(timers, key=lambda item: item.confidence) if timers else None
-        image = cv2.resize(read_frame(path, cv2.IMREAD_COLOR), (1280, 720), interpolation=cv2.INTER_AREA)
+        original = read_frame(path, cv2.IMREAD_COLOR)
+        resolution = (original.shape[1], original.shape[0])
+        image = cv2.resize(original, (1280, 720), interpolation=cv2.INTER_AREA)
         count_texts = list(texts)
         local_count_proofs: dict[OCRText, dict[str, object]] = {}
         local_count_conflicts: set[OCRText] = set()
@@ -1897,7 +2126,10 @@ class ScreenshotRecognizer:
                     corrected.append(box)
                 # A named contour beginning at its neighbour's negative
                 # right edge is not a card when no own left edge survives.
-            boxes = corrected
+            # Header and body contours can converge on the exact same
+            # four edges. Keep one box so it cannot collide with itself.
+            # Different bounds and conflicting counts still fail closed.
+            boxes = list(dict.fromkeys(corrected))
 
         # Adjacent spell art can extend a coloured contour a few pixels into
         # its neighbour. Rebuild only collided groups from independent current
@@ -1939,7 +2171,10 @@ class ScreenshotRecognizer:
             center = (text_box[0] + text_box[2]) / 2
             if any(box[0] <= center <= box[2] for box in boxes):
                 continue
-            right = max(range(max(4, text_box[2] - 4), min(1277, text_box[2] + 7)),
+            # A short x2 can end seven pixels before the right border.
+            # Still require both sides, bottom and an independent portrait.
+            margin = 10 if self.client_version == "19.32.21" else 7
+            right = max(range(max(4, text_box[2] - 4), min(1277, text_box[2] + margin)),
                         key=lambda x: -edge_direction[x - 1])
             # The strongest left gradient may be the right border of an
             # already located neighbour. Try the remaining observed edges in
@@ -2142,6 +2377,127 @@ class ScreenshotRecognizer:
                     if not any(min(right, box[2]) > max(left, box[0]) for box in boxes):
                         boxes.append(candidate["box"])
 
+        spent_neighbors = {}
+        if self.client_version == "19.32.21":
+            # A cyan map may join the last troop to the siege header while full
+            # OCR misses its count. Require independent edges, a current portrait
+            # and matching native-resolution reads before restoring a missing card.
+            from .unit_catalog import recognize_card_identity
+            if scene in {SCENE_ENEMY_VILLAGE, SCENE_BATTLE} and callable(getattr(self.provider, "recognize_line", None)):
+                for x in np.flatnonzero(edge_direction >= 450):
+                    left, right = int(x), int(x) + 88
+                    box = (left, 595, right, 711)
+                    # A contour can include one extra pixel on the right. Keep
+                    # that box, but bind the portrait and both reads to the
+                    # independent vertical edges of the card.
+                    overlaps = [b for b in boxes if min(b[2], right) > max(b[0], left)]
+                    if (right > 1277 or edge_direction[right - 1] > -450
+                            or len(overlaps) > 1
+                            or any(b not in (box, (left, 595, right + 1, 711)) for b in overlaps)
+                            or not supported_sides(left, right) or colored_bottom(left, right) != 711
+                            or any(self._in_observed_roi(t, (left, 588, right, 627)) for t in count_texts)):
+                        continue
+                    portrait = recognize_card_identity(image, box, "troop", surface="battle",
+                                                       client_version=self.client_version)
+                    if (not portrait.get("version_verified") or portrait["unit_id"] != "archer"
+                            or portrait["confidence"] < .97):
+                        continue
+                    rois = [(right - width, 595, right, 619) for width in (44, 36)]
+                    native = [scale_box(roi, from_resolution=(1280, 720), to_resolution=resolution)
+                              for roi in rois]
+                    lines = [self.provider.recognize_line(path, roi) for roi in native]
+                    if not all(len(line) == 1 and line[0].bbox == roi and .97 <= line[0].confidence <= 1
+                               and re.fullmatch(r"[xX×]2", line[0].text.strip())
+                               for line, roi in zip(lines, native)):
+                        continue
+                    count = self._baseline_result(lines[0][0], resolution)
+                    count_texts.append(count)
+                    local_count_proofs[count] = {"source": "bordered_archer_header", "frame": str(path),
+                                                 "native_rois": native, "readings": [asdict(v[0]) for v in lines]}
+                    if not overlaps:
+                        boxes.append(box)
+
+            def spent_left_neighbor(strip_left):
+                # The last placement dims the preceding card and removes
+                # it from the colour mask. Require all four gray edges and
+                # two explicit current x0 reads before using it as a border.
+                end = strip_left - 1
+                start = end - 88
+                if (scene != SCENE_BATTLE or start < 3 or not callable(line_reader)
+                        or edge_direction[start] < 200 or edge_direction[end - 1] > -200
+                        or np.mean(hsv[625:695, start + 2:end - 2, 1] < 24) < .95):
+                    return None
+                gray = cv2.cvtColor(image[594:712, start + 10:end - 10], cv2.COLOR_BGR2GRAY)
+                gradient = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+                if np.median(gradient[1]) < 200 or np.median(gradient[-2]) > -130:
+                    return None
+                roi = (end - 48, 586, end, 625)
+                if any(self._in_observed_roi(item, roi) and item.confidence >= threshold
+                       and not re.fullmatch(r"[xX×]\s*0", item.text.strip()) for item in count_texts):
+                    return None
+                native = scale_box(roi, from_resolution=(1280, 720), to_resolution=resolution)
+                x0, y0, x1, y1 = native
+                header = cv2.cvtColor(original[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+                readings = []
+                for level in (100, 110):
+                    try:
+                        line = line_reader(cv2.threshold(header, level, 255, cv2.THRESH_BINARY)[1])
+                    except OCRError:
+                        return None
+                    if (not isinstance(line, list) or len(line) != 1 or not isinstance(line[0], OCRText)
+                            or not threshold <= line[0].confidence <= 1
+                            or not re.fullmatch(r"[xX×]0", line[0].text.strip())):
+                        return None
+                    readings.append({**asdict(line[0]), "threshold": level})
+                return {"frame": str(path), "native_roi": native, "readings": readings}
+
+            # A map-coloured strip can extend a header to its neighbour's
+            # edge. Collapse only a nested pair for the same current card.
+            for inner in tuple(boxes):
+                left, top, right, bottom = inner
+                if not 86 <= right - left <= 90 or not supported_sides(left, right):
+                    continue
+                overlaps = [b for b in boxes if b != inner and min(b[2], right) > max(b[0], left)]
+                if len(overlaps) != 1:
+                    continue
+                outer = overlaps[0]
+                # When the outer contour joins the next card, its right
+                # edge can be weak. Require the next card's independent
+                # rising edge and both strong sides of the inner portrait.
+                joined = (edge_direction[left] >= 450 and edge_direction[right - 1] <= -450
+                          and any(0 <= b[0] - outer[2] <= 2 and b[1::2] == inner[1::2]
+                                  and edge_direction[b[0]] >= 450 and supported_sides(b[0], b[2])
+                                  for b in boxes))
+                extends_right = (0 <= left - outer[0] <= 2 and 5 <= outer[2] - right <= 10
+                                 and (joined or edge_direction[right-1] < edge_direction[outer[2]-1] <= -150))
+                # A strip against the preceding card can also produce a stronger
+                # rising edge than the true left side. Require the same right
+                # edge, both inner sides, and the preceding card's closed border.
+                extends_left = (5 <= left - outer[0] <= 10 and outer[2] == right
+                                and edge_direction[left] >= 300 and edge_direction[right-1] <= -300)
+                if not ((extends_right or extends_left) and outer[1::2] == inner[1::2]
+                        and colored_bottom(left, right) == bottom):
+                    continue
+                headers = [item for item in count_texts if self._in_observed_roi(item, (outer[0], 588, outer[2], 627))
+                           and re.fullmatch(r"[xX×]\s*[0-9]+", item.text.strip()) and .9 <= item.confidence <= 1]
+                if len(headers) != 1 or not self._in_observed_roi(headers[0], (left, 588, right, 627)):
+                    continue
+                portraits = [recognize_card_identity(image, box, "troop", surface="battle",
+                                                      client_version=self.client_version) for box in (inner, outer)]
+                if (all(p.get("version_verified") and p["unit_id"] and p["confidence"] >= .97 for p in portraits)
+                        and portraits[0]["unit_id"] == portraits[1]["unit_id"]):
+                    if extends_left and not any(
+                            0 <= outer[0] - b[2] <= 2 and b[1::2] == inner[1::2]
+                            and edge_direction[b[2]-1] <= -450 and supported_sides(b[0], b[2])
+                            and colored_bottom(b[0], b[2]) == bottom for b in boxes):
+                        if (top, bottom) != (595, 711):
+                            continue
+                        spent = spent_left_neighbor(outer[0])
+                        if spent is None:
+                            continue
+                        spent_neighbors[inner] = spent
+                    boxes.remove(outer)
+
         # An unresolved overlap is not two independently located cards.
         boxes = [box for index, box in enumerate(boxes) if not any(
             min(box[2], other[2]) > max(box[0], other[0])
@@ -2233,6 +2589,11 @@ class ScreenshotRecognizer:
                 or not (supported_sides(box[0], box[2]) or edge_backed_card(box[0], box[2]))
             ):
                 count = None
+            count_proof = local_count_proofs.get(count, {})
+            if count is not None and kind == "troop" and not is_event and clan_evidence is None:
+                count, reread = self._selected_electro_count(path, image, resolution, box, count, identity)
+                if reread is not None:
+                    count_proof = reread
             slots.append({
                 "index": index, "kind": kind, "bbox": list(baseline_box),
                 "unit_id": identity["unit_id"], "confidence": identity["confidence"],
@@ -2244,10 +2605,12 @@ class ScreenshotRecognizer:
                              "hero_pet_icon": hero_evidence,
                              "clan_badge": clan_evidence,
                              "event_portrait": event_portrait if is_event else None,
-                             "count": ({**asdict(count), **local_count_proofs.get(count, {})}
+                             "count": ({**asdict(count), **count_proof}
                                        if count is not None else None)},
             })
             slots[-1]["evidence"]["identity"] = identity
+            if box in spent_neighbors:
+                slots[-1]["evidence"]["spent_left_neighbor"] = spent_neighbors[box]
         return {"phase": "scout" if scene == SCENE_ENEMY_VILLAGE else "active",
                 "countdown_seconds": parse_countdown(timer.text) if timer is not None else None,
                 "countdown_evidence": asdict(timer) if timer is not None else None,
@@ -2303,28 +2666,92 @@ class ScreenshotRecognizer:
         return 0.3 <= cx <= 0.49 if name == "cancel" else 0.52 <= cx <= 0.71
 
     def _chat_navigation(self, name: str, path: Path, resolution: tuple[int, int]) -> dict[str, object] | None:
+        current_request = name == "request_open" and self.client_version == "19.32.21"
         filename, region = {
             "request_open": ("chat_request.png", (374, 640, 484, 715)),
             "chat_latest": ("chat_latest.png", (0, 530, 100, 650)),
         }[name]
+        if current_request:
+            # The two states share the castle-plus glyph at this client's new size.
+            # Match its shape, then require green inside that exact button.
+            filename = "chat_disabled_19_32_21.png"
         template = Path(__file__).resolve().parents[2] / "assets/templates" / filename
         if not template.is_file():
             return None
         roi = scale_box(region, from_resolution=(1280, 720), to_resolution=self.baseline_resolution)
         try:
-            match = find_template(path, template, threshold=0.9, roi=roi,
+            match = find_template(path, template, threshold=.95 if current_request else .9,
+                                  grayscale=current_request, roi=roi,
                                   roi_base_resolution=self.baseline_resolution, template_base_resolution=(1280, 720))
+            if match.bounds is None:
+                return None
+            if current_request:
+                green = find_color_feature(path, name="request_green", lower=(33, 105, 125),
+                                           upper=(56, 255, 255), threshold=.30, roi=match.bounds)
         except LocatorError:
-            return None
-        if match.bounds is None:
             return None
         bounds = match.bounds
         box = scale_box((bounds.left, bounds.top, bounds.right, bounds.bottom),
                         from_resolution=resolution, to_resolution=self.baseline_resolution)
         return {"name": name, "text": {"request_open": "请求增援（图标）", "chat_latest": "回到最新消息（图标）"}[name],
                 "method": "template", "semantic": "navigation_only",
+                **({"green_fraction": green.confidence} if current_request else {}),
                 "bbox": list(box), "point": [(box[0] + box[2]) // 2, (box[1] + box[3]) // 2],
                 "confidence": match.confidence, "template": str(template)}
+
+    def _recheck_home_hud(self, path, texts, resolution):
+        """Recover a single missing row from four independently located HUD labels."""
+        regions = []
+        candidates = {}
+        for name, roi in RESOURCE_ROIS.items():
+            original = [item for item in texts if item.bbox and self._in_observed_roi(item, roi)
+                        and item.confidence >= .9]
+            if len(original) > 1 or (original and parse_resource_number(original[0].text) is None):
+                return None
+            if original:
+                candidates[name] = original[0]
+        if len(candidates) < 3:
+            return None
+        for region in ((1950, 0, 2560, 550), (1970, 0, 2560, 510)):
+            regions.append(list(region))
+            rows = [self._baseline_result(row, resolution) for row in self.provider.recognize(path, region)]
+            for name, roi in RESOURCE_ROIS.items():
+                located = [row for row in rows if row.bbox and self._in_observed_roi(row, roi)
+                           and .9 <= row.confidence <= 1]
+                if not located:
+                    # A weak crop cannot replace a strong whole-frame row.
+                    # Require all four strong rows before returning below.
+                    continue
+                if len(located) != 1 or parse_resource_number(located[0].text) is None:
+                    return None
+                item = located[0]
+                if name in candidates:
+                    previous = candidates[name]
+                    if parse_resource_number(previous.text) != parse_resource_number(item.text):
+                        return None
+                    if previous.confidence >= item.confidence:
+                        continue
+                candidates[name] = item
+            for name, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272)):
+                item = candidates.get(name)
+                if item is None or item.confidence >= .95:
+                    continue
+                native = self._native_amount(path, center, 2440, hud=True)
+                if native and native[0].confidence >= .95:
+                    if parse_resource_number(item.text) != parse_resource_number(native[0].text):
+                        return None
+                    candidates[name] = native[0]
+            anchors = _current_home_full_ocr_resources(list(candidates.values()), path, resolution, None)
+            if anchors:
+                break
+        else:
+            return None
+        extra = []
+        for name in RESOURCE_ROIS:
+            item = OCRText(**anchors[name]["ocr"])
+            if item not in texts:
+                extra.append(item)
+        return anchors, extra, regions
 
     def _village_resources(
         self, path: Path, results: list[OCRText], source_resolution: tuple[int, int],
@@ -2374,9 +2801,12 @@ class ScreenshotRecognizer:
                     candidates.append((item.confidence, value, item))
             # An adjacent malformed fragment cannot make the remaining numeric
             # fragment a complete balance by itself.
-            if new_home_hud and len(row_items) > len(candidates) and row_items:
-                continue
-            if not candidates or (new_home_hud and (name == "gold" or len(candidates) > 1)):
+            malformed = new_home_hud and len(row_items) > len(candidates)
+            if malformed:
+                # Only a complete native glyph count and two agreeing crops
+                # can recover this row. Never accept its remaining fragments.
+                candidates = []
+            elif not candidates or (new_home_hud and (name == "gold" or len(candidates) > 1)):
                 read_line = getattr(self.provider, "recognize_line", None)
                 if read_line is not None:
                     source_roi = scale_box(line_rois[name], from_resolution=(1280, 720), to_resolution=source_resolution)
@@ -2425,6 +2855,17 @@ class ScreenshotRecognizer:
                             tight_evidence = {"frame": str(path), "roi": list(tight_box),
                                               "full_fragments": segment_items,
                                               "fixed_line_readings": [asdict(item) for item in fixed_reads]}
+            if (new_home_hud and self.client_version == "19.32.21"
+                    and source_resolution == (2560, 1440) and name != "gems"):
+                center = {"gold": 75, "elixir": 173, "dark_elixir": 272}[name]
+                native = self._native_amount(path, center, 2440, hud=True)
+                if native:
+                    item, proof = native
+                    candidates = [(item.confidence, int(item.text), item)]
+                    source = "native_digits"
+                    tight_evidence = proof
+                elif len(candidates) == 1 and re.match(r"^0\d", candidates[0][2].text):
+                    candidates = []
             if new_home_hud and source != "line_roi" and len(candidates) != 1:
                 # The new wide balance can be split into overlapping OCR fragments.
                 candidates = []

@@ -22,6 +22,14 @@ _LAYOUT = {
 }
 
 
+_MODERN = {
+    key: ((1150, 37 + dy), 60 + dy, (867, 1215),
+          (906, 60 + dy, 1002, 89 + dy), (1072 if key == 'gold' else 1064, 62 + dy, 1204, 88 + dy))
+    for key, dy in zip(("gold", "elixir"), (0, 49))
+}
+_MODERN["dark_elixir"] = ((1150, 137), 158, (913, 1260), (952, 158, 1048, 187), (1144, 160, 1250, 186))
+
+
 def _valid_confidence(value: object, minimum: float) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and minimum <= value <= 1
 
@@ -75,7 +83,7 @@ def _native_label_pair(provider, source, box: tuple[int, int, int, int]):
     return _single_line(provider, crop), _single_line(provider, white)
 
 
-def read_tooltip_capacity(path: Path, resource: str, provider) -> dict[str, object] | None:
+def read_tooltip_capacity(path: Path, resource: str, provider, version="18.647.2") -> dict[str, object] | None:
     """Return independently read capacity only when tooltip geometry and OCR agree."""
     import cv2
     import numpy as np
@@ -91,7 +99,7 @@ def read_tooltip_capacity(path: Path, resource: str, provider) -> dict[str, obje
     if source is None or source.shape[1] / source.shape[0] != 16 / 9:
         return None
     image = cv2.resize(source, (1280, 720), interpolation=cv2.INTER_AREA)
-    _, border_y, (left, right), label_box, number_box = _LAYOUT[resource]
+    _, border_y, (left, right), label_box, number_box = (_MODERN if version == "19.32.21" else _LAYOUT)[resource]
     # The long pale horizontal border is absent from the closed HUD. The two
     # segments straddle the pointer apex and must both be present.
     first = image[border_y, left + 7:1115]
@@ -142,7 +150,7 @@ def read_tooltip_capacity(path: Path, resource: str, provider) -> dict[str, obje
             "geometry": {"border_y": border_y, "label_roi": label_box, "number_roi": number_box}}
 
 
-def _tooltip_border_absent(path: Path, resource: str) -> bool:
+def _tooltip_border_absent(path: Path, resource: str, version="18.647.2") -> bool:
     """Independently verify that both segments of this tooltip's border are gone."""
     import cv2
     import numpy as np
@@ -151,7 +159,7 @@ def _tooltip_border_absent(path: Path, resource: str) -> bool:
     if source is None or source.ndim != 3 or source.shape[1] / source.shape[0] != 16 / 9:
         return False
     image = cv2.resize(source, (1280, 720), interpolation=cv2.INTER_AREA)
-    _, y, (left, right), _, _ = _LAYOUT[resource]
+    _, y, (left, right), _, _ = (_MODERN if version == "19.32.21" else _LAYOUT)[resource]
     first = image[y, left + 7:1115]
     second = image[y, 1150:right - 7]
     return (len(first) >= 40 and len(second) >= 40
@@ -160,7 +168,7 @@ def _tooltip_border_absent(path: Path, resource: str) -> bool:
 
 
 def verified_unknown_tooltip(snapshot: SceneSnapshot, resource: str, proof: dict,
-                             provider) -> bool:
+                             provider, version="18.647.2") -> bool:
     """An actively opened tooltip over HOME, not a general HOME scene proof."""
     if snapshot.scene != "unknown" or resource not in _LAYOUT or not isinstance(proof, dict):
         return False
@@ -192,7 +200,7 @@ def verified_unknown_tooltip(snapshot: SceneSnapshot, resource: str, proof: dict
                 return False
     except OSError:
         return False
-    icon = recognize_village_type(path, client_version="18.647.2")
+    icon = recognize_village_type(path, client_version=version)
     scores = icon.get("scores") if isinstance(icon, dict) else None
     if (not isinstance(icon, dict) or icon.get("type") != "home" or icon.get("frame") != str(path)
             or not isinstance(scores, dict)
@@ -203,12 +211,12 @@ def verified_unknown_tooltip(snapshot: SceneSnapshot, resource: str, proof: dict
         return False
     # Re-read the same immutable pixels: a caller cannot authorize an unknown
     # scene by supplying a copied capacity or by changing its OCR observations.
-    return read_tooltip_capacity(path, resource, provider) == proof
+    return read_tooltip_capacity(path, resource, provider, version) == proof
 
 
 def read_resource_capacity(session, home: SceneSnapshot, resource: str) -> tuple[dict[str, object], SceneSnapshot, list[Path]]:
-    """Open one bounded HUD detail, verify it, close at the same safe point."""
-    if getattr(session, "client_version", None) != "18.647.2" or resource not in _LAYOUT:
+    """Open one bounded HUD detail, verify it and dismiss at the version-specific point."""
+    if getattr(session, "client_version", None) not in {"18.647.2", "19.32.21"} or resource not in _LAYOUT:
         raise FlowError("Storage tooltip layout is unsupported for this client")
     if not _home_evidence(home, resource):
         raise FlowError("Home HUD and inventory evidence are insufficient for storage detail")
@@ -225,23 +233,23 @@ def read_resource_capacity(session, home: SceneSnapshot, resource: str) -> tuple
     for attempt in range(2):
         detail = session.observe(f"{resource}-storage-detail" if attempt == 0 else f"{resource}-storage-detail-settled")
         paths.append(detail.screenshot_path)
-        candidate = read_tooltip_capacity(detail.screenshot_path, resource, provider)
+        candidate = read_tooltip_capacity(detail.screenshot_path, resource, provider, session.client_version)
         if candidate is None or candidate["capacity"] < home.observations["resources"][resource]:
             continue
         # Require independent navigation and scene evidence before a second tap.
         home_icon = recognize_village_type(detail.screenshot_path, client_version=session.client_version)
         if ((detail.scene == "village" and _valid_confidence(detail.confidence, .8)
              and home_icon.get("type") == "home")
-                or (detail.scene == "unknown" and verified_unknown_tooltip(detail, resource, candidate, provider)
+                or (detail.scene == "unknown" and verified_unknown_tooltip(detail, resource, candidate, provider, session.client_version)
                     and callable(getattr(session, "close_verified_resource_tooltip", None)))):
             proof = candidate
             break
     if proof is None:
         raise FlowError(f"{resource} storage tooltip/Home navigation could not be verified; detail left untouched")
     if detail.scene == "unknown":
-        session.close_verified_resource_tooltip(detail, resource, point, proof)
+        session.close_verified_resource_tooltip(detail, resource, (980, 12) if session.client_version == "19.32.21" else point, proof)
     else:
-        session.tap(detail, point, reason=f"Close verified {resource} balance detail")
+        session.tap(detail, (980, 12) if session.client_version == "19.32.21" else point, reason=f"Close verified {resource} balance detail")
     before = home.observations["resources"]
     consecutive: list[SceneSnapshot] = []
     for attempt in range(4):
@@ -260,8 +268,8 @@ def read_resource_capacity(session, home: SceneSnapshot, resource: str) -> tuple
                     "重新载入游戏", "重新连接", "服务器维护", "维护中"))):
             raise FlowError(f"{resource} storage close encountered another scene or modal")
         if (_home_evidence(closed, resource)
-                and read_tooltip_capacity(closed.screenshot_path, resource, provider) is None
-                and _tooltip_border_absent(closed.screenshot_path, resource)
+                and read_tooltip_capacity(closed.screenshot_path, resource, provider, session.client_version) is None
+                and _tooltip_border_absent(closed.screenshot_path, resource, session.client_version)
                 and all(closed.observations["resources"][name] == before[name]
                         for name in ("gold", "elixir", "dark_elixir", "gems"))):
             consecutive.append(closed)

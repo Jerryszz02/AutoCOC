@@ -34,7 +34,7 @@ def measure_cloud_cover(screenshot_path: str | Path) -> dict:
             "joint_map_threshold": .1, "control_threshold": .5}
 
 
-def find_line_deployment_edges(screenshot_path: str | Path, *, baseline_resolution=(1280, 720)) -> list[dict]:
+def find_line_deployment_edges(screenshot_path: str | Path, *, baseline_resolution=(1280, 720), first_only=False) -> list[dict]:
     """Two western flanks offset outside current red boundaries, without panning."""
     import cv2
     import numpy as np
@@ -92,6 +92,16 @@ def find_line_deployment_edges(screenshot_path: str | Path, *, baseline_resoluti
             frontier = (250 if edge == 0 else 430) - intercept
             candidates[edge].append((frontier / slope, slope, intercept,
                                      [(round(xs[0] - 32), int(ys[0])), (round(xs[-1] - 32), int(ys[-1]))]))
+    # A first-edge-only strategy never taps the lower flank. Require a long
+    # supported sweep on the upper flank, with the same frontier vetoes.
+    if first_only and candidates[0]:
+        upper = min(candidates[0], key=lambda item: item[0])
+        if upper[3][1][1] - upper[3][0][1] >= 40:
+            return [{"edge": 0, "point": list(scale_point(point, from_resolution=(1280, 720),
+                                                            to_resolution=baseline_resolution)),
+                     "evidence": {"method": "current_red_boundary_offset", "frame": str(screenshot_path),
+                                  "slope": upper[1], "intercept": upper[2], "horizontal_clearance": 32,
+                                  "flank": "first_only"}} for point in upper[3]]
     if not all(candidates.values()):
         return []
     upper, lower = (min(candidates[edge], key=lambda item: item[0]) for edge in (0, 1))
@@ -106,7 +116,23 @@ def find_line_deployment_edges(screenshot_path: str | Path, *, baseline_resoluti
             for edge, line in enumerate((upper, lower)) for point in line[3]]
 
 
-def measure_camera_motion(before_path: str | Path, after_path: str | Path) -> dict:
+def _stationary_landmarks(points, targets, distances):
+    """Require exact, high-similarity correspondences throughout the map."""
+    import numpy as np
+
+    strong = np.asarray(distances) < 12
+    fixed = strong & np.all(points == targets, axis=1)
+    count = int(fixed.sum())
+    if count < 200 or count < .9 * strong.sum():
+        return None
+    grid = np.histogram2d(*points[fixed].T, bins=[[240, 645, 1050], [150, 320, 490]])[0]
+    if grid.min() < 25:
+        return None
+    return {"matched_points": int(strong.sum()), "inliers": count, "quadrants": grid.astype(int).tolist()}
+
+
+def measure_camera_motion(before_path: str | Path, after_path: str | Path, *,
+                          verify_landmarks: bool = False) -> dict:
     """Compare map features only; unknown correspondence never authorizes a retry."""
     import cv2
     import numpy as np
@@ -138,6 +164,14 @@ def measure_camera_motion(before_path: str | Path, after_path: str | Path) -> di
         return result
     count = int(inliers.sum())
     result.update(inliers=count, affine=affine.tolist())
+    # Repetitive buildings produce mismatched descriptors. Only re-evaluate a
+    # near-identity fit, never a measured movement or an unlocated camera.
+    if (verify_landmarks and .75 <= count / len(matches) < .8
+            and np.max(np.abs(affine - np.eye(2, 3))) < .001):
+        fixed = _stationary_landmarks(before, after, [match.distance for match in matches])
+        if fixed:
+            result.update(stationary=True, exact_landmarks=fixed)
+            return result
     # A zoom/rotation or inconsistent matches are not evidence of a stationary map.
     if (count < 40 or count / len(matches) < .8 or abs(affine[0, 0] - 1) > .02
             or abs(affine[0, 1]) > .02):
@@ -271,6 +305,211 @@ def find_west_deployment_points(
             if len(candidates) >= max_points:
                 return candidates
     return candidates or _find_polyline_grass_points(hsv, gray, red, western_frontier, baseline_resolution, max_points)
+
+
+def outer_grass_probe(path, baseline_resolution):
+    """Find a small textured patch between decorations on a zoomed-out flank."""
+    import cv2
+    import numpy as np
+
+    image = read_frame(path)
+    if image.shape[:2] != (1440, 2560):
+        return None
+    tile = cv2.resize(image[320:800, 160:820], (330, 240), interpolation=cv2.INTER_AREA)
+    hue, saturation, value = cv2.split(cv2.cvtColor(tile, cv2.COLOR_BGR2HSV))
+    grass = ((hue >= 27) & (hue <= 85) & (saturation >= 80)
+             & (saturation <= 235) & (value >= 80)).astype(np.uint8)
+    y, x = np.indices(grass.shape)
+    # Only nominate points on the western strip, outside HUD and toolbar.
+    x, y = x + 80, y + 160
+    intercept = y + x * .75
+    coverage = cv2.boxFilter(grass.astype(np.float32), -1, (15, 15))
+    upper = (x >= 230) & (x <= 390) & (y >= 170) & (y < 275)
+    corner = (x >= 105) & (x <= 230) & (y >= 275) & (y <= 380) & (hue >= 30)
+    valid = (intercept >= 412) & (intercept <= 450) & (coverage >= .95)
+    clearance = cv2.distanceTransform(grass, cv2.DIST_L2, 5)
+    # An open but featureless or highly textured patch must not veto other
+    # candidates in the same strip. Rank only fully qualified patches.
+    values = value.astype(np.float64)
+    texture_map = np.sqrt(np.maximum(0, cv2.blur(values * values, (15, 15))
+                                    - cv2.blur(values, (15, 15)) ** 2))
+    valid &= (clearance >= 7) & (texture_map >= 2) & (texture_map <= 26)
+    # Prefer the original upper flank. The corner sits below the resource
+    # panel and needs more space between trees, statues and the outer rim.
+    if (valid & upper).any():
+        valid &= upper
+    else:
+        valid &= corner & (clearance >= 10)
+    if not valid.any():
+        return None
+    row, col = np.unravel_index(np.where(valid, clearance, -1).argmax(), grass.shape)
+    texture = float(texture_map[row, col])
+    point = scale_point((int(col) + 80, int(row) + 160), from_resolution=(1280, 720),
+                        to_resolution=baseline_resolution)
+    return {"point": list(point), "evidence": {"method": "outer_grass", "texture": texture,
+            "grass_fraction": float(coverage[row, col])}}
+
+
+def blue_floor_probe(path, baseline_resolution):
+    """Nominate one point outside a thin red ridge on a verified isometric floor."""
+    import cv2
+    import numpy as np
+
+    image = read_frame(path)
+    if image.shape[:2] != (1440, 2560):
+        return None
+    # The translucent border mixes with blue tiles. Compare local red excess
+    # on both sides at native scale, before downsampling erases the ridge.
+    tile = image[220:660, 420:940].astype(np.float32)
+    red = tile[:, :, 2] - (tile[:, :, 0] + tile[:, :, 1]) * .5
+    peak = red[6:-6] - np.maximum(red[:-12], red[12:])
+    y, x = np.where((peak > 45) & (red[:-12] < -48) & (red[12:] < -48)
+                    & (tile[6:-6, :, 2] >= 60))
+    # Each column votes once per intercept of y = -.75*x + b, +/-2 pixels.
+    votes = np.zeros((1400, 520), np.uint8)
+    votes[np.rint(y + 226 + (x + 420) * .75).astype(int), x] = 1
+    hits = cv2.dilate(votes, np.ones((5, 1), np.uint8))
+    support = cv2.boxFilter(hits, cv2.CV_32F, (121, 1), normalize=False,
+                            borderType=cv2.BORDER_CONSTANT)
+    intercept, col = map(int, np.unravel_index(support.argmax(), support.shape))
+    x = col + 420
+    y = round(intercept - .75 * x)
+    if not (support[intercept, col] >= 108 and 780 <= intercept <= 1020
+            and 480 <= x <= 879 and 280 <= y <= 600):
+        return (_coloured_tile_probe(tile, red, peak, baseline_resolution)
+                or _fragmented_ridge_probe(image, baseline_resolution))
+    point = scale_point((x - 54, y), from_resolution=(2560, 1440), to_resolution=baseline_resolution)
+    return {"point": list(point), "evidence": {"method": "blue_floor_ridge",
+            "columns": int(support[intercept, col]), "intercept": intercept}}
+
+
+def _fragmented_ridge_probe(image, baseline_resolution):
+    """Join separated red segments, but never nominate a point across a gap."""
+    import cv2
+    import numpy as np
+
+    tile = image[185:745, 260:1100].astype(np.float32)
+    red = tile[:, :, 2] - (tile[:, :, 0] + tile[:, :, 1]) * .5
+    peak = red[5:-5] - np.maximum(red[:-10], red[10:])
+    y, x = np.where((peak > 52) & (red[5:-5] > 55))
+    if x.size < 200:
+        return None
+    votes = np.zeros((1600, tile.shape[1]), np.uint8)
+    votes[np.rint(y + 190 + (x + 260) * .75).astype(int), x] = 1
+    hits = cv2.dilate(votes, np.ones((5, 1), np.uint8))
+    totals = hits.sum(axis=1)
+    local = cv2.boxFilter(hits, cv2.CV_32F, (81, 1), normalize=False, borderType=cv2.BORDER_CONSTANT)
+    lines, cols = np.where((local >= 63) & (hits > 0) & (totals[:, None] >= 200))
+    rows = np.rint(lines - .75 * (cols + 260)).astype(int) - 185
+    upper = ((rows >= 65) & (rows <= 423) & (cols >= 172) & (cols <= 712)
+             & (totals[lines] >= 300))
+    # At the western corner the visible sweep is shorter. Require a longer
+    # uninterrupted local segment and a clear, dark exterior below the HUD.
+    corner = ((rows > 423) & (rows <= 535) & (cols >= 100) & (cols <= 220)
+              & (local[lines, cols] >= 70))
+    valid = (lines >= 815) & (lines <= 1020) & (upper | corner)
+    lines, cols, rows = lines[valid], cols[valid], rows[valid]
+    if not lines.size:
+        return None
+
+    # Match the clear patch to the exterior colour immediately above the line.
+    mean = cv2.blur(tile, (19, 19))
+    variance = cv2.blur(tile * tile, (19, 19)) - mean * mean
+    outer, inner = red[rows - 7, cols], red[rows + 7, cols]
+    for offset in (38, 28):
+        target = cols - offset
+        noise = np.sqrt(np.maximum(0, variance[rows, target])).max(axis=1)
+        color = mean[rows, target]
+        match = np.abs(color - tile[rows - 7, cols]).max(axis=1)
+        valid = (inner - outer >= 16) & (inner < 90) & (match < 20)
+        valid &= (rows <= 423) | ((outer < -14) & (noise < 10) & (color.max(axis=1) < 155))
+        if offset == 38:
+            valid &= (noise < 18) & (color.min(axis=1) >= 34)
+        else:
+            # A narrower strip needs a more uniform, clearly lit patch.
+            valid &= (noise < 13) & (color.min(axis=1) >= 20) & (color.max(axis=1) >= 65)
+        if valid.any():
+            break
+    else:
+        return None
+    i = np.where(valid, local[lines, cols] - noise, -np.inf).argmax()
+    point = scale_point((int(target[i]) + 260, int(rows[i]) + 185),
+                        from_resolution=(2560, 1440), to_resolution=baseline_resolution)
+    return {"point": list(point), "evidence": {"method": "fragmented_ridge",
+            "offset": offset, "columns": int(totals[lines[i]]), "local_columns": int(local[lines[i], cols[i]]),
+            "intercept": int(lines[i])}}
+
+
+def _coloured_tile_probe(tile, red, peak, baseline_resolution):
+    """Check both tile colours and a clear patch outside a thin red boundary."""
+    import cv2
+    import numpy as np
+
+    blue, green, r = cv2.split(tile)
+    outer = ((green >= 160) & (green - blue >= 5) & (green - blue <= 45)
+             & (blue - r >= 8) & (blue - r <= 45))
+    inner = (green > 140) & (green - blue > 10) & (np.abs(blue - r) < 14)
+    pale = (peak > 85) & (red[6:-6] > 40) & outer[:-12] & inner[12:]
+    probe = _tile_ridge(pale, outer, baseline_resolution, "pale_tile_ridge", 95, 950)
+    if probe:
+        return probe
+
+    # The warm stone floor is red on both sides. Require the inner strip to
+    # have a stronger tint than the exterior as well as a separate red ridge.
+    stone = ((r >= 150) & (green >= 117) & (green - blue >= 7) & (green - blue <= 52)
+             & (r - green >= 5) & (r - green <= 50))
+    warm = ((peak > 60) & (red[6:-6] > 108) & stone[:-12]
+            & (red[12:] - red[:-12] > 10) & (red[12:] < 90))
+    probe = _tile_ridge(warm, stone, baseline_resolution, "warm_tile_ridge", 90, 980)
+    if probe:
+        return probe
+
+    # Some dark floors have only a narrow clear strip between decorations
+    # and the red line. Prove the strip is continuous up to the boundary.
+    brightness = tile.max(axis=2)
+    dark = (red < -14) & (brightness > 45) & (brightness < 155)
+    ridge = ((peak > 55) & (red[6:-6] > 60) & dark[:-12]
+             & (red[12:] - red[:-12] > 15) & (red[12:] < 90))
+    return _tile_ridge(ridge, dark, baseline_resolution, "dark_tile_ridge", 95, 1020,
+                       narrow_strip=tile)
+
+
+def _tile_ridge(mask, outer, baseline_resolution, method, min_columns, max_intercept, *,
+                narrow_strip=None):
+    import cv2
+    import numpy as np
+
+    y, x = np.where(mask)
+    if len(x) < min_columns:
+        return None
+    votes = np.zeros((1400, 520), np.uint8)
+    votes[np.rint(y + 226 + (x + 420) * .75).astype(int), x] = 1
+    hits = cv2.dilate(votes, np.ones((5, 1), np.uint8))
+    support = cv2.boxFilter(hits, cv2.CV_32F, (101, 1), normalize=False,
+                            borderType=cv2.BORDER_CONSTANT)
+    intercepts, cols = np.where(support >= min_columns)
+    rows = np.rint(intercepts - 220 - .75 * (cols + 420)).astype(int)
+    right = 459 if narrow_strip is None else 475
+    valid = ((intercepts >= 815) & (intercepts <= max_intercept) & (cols >= 70) & (cols <= right)
+             & (rows >= 60) & (rows <= 380))
+    offset, size = (54, 23) if narrow_strip is None else (30, 19)
+    coverage = cv2.blur(outer.astype(np.float32), (size, size))
+    for i in np.argsort(-support[intercepts, cols]):
+        row, col = int(rows[i]), int(cols[i])
+        if not valid[i] or coverage[row, col - offset] < .95:
+            continue
+        if narrow_strip is not None:
+            if not hits[intercepts[i], col]:
+                continue
+            patch = narrow_strip[row-9:row+10, col-offset-9:col-offset+10]
+            if (patch.std(axis=(0, 1)).max() >= 10
+                    or np.abs(patch.mean(axis=(0, 1)) - narrow_strip[row-6, col]).max() >= 20):
+                continue
+        x, y = col + 420 - offset, row + 220
+        point = scale_point((x, y), from_resolution=(2560, 1440), to_resolution=baseline_resolution)
+        return {"point": list(point), "evidence": {"method": method,
+                "columns": int(support[intercepts[i], cols[i]]), "intercept": int(intercepts[i])}}
+    return None
 
 
 def find_clear_ground_probes(

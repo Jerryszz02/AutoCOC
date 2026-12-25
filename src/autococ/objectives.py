@@ -292,7 +292,7 @@ def resource_progress(snapshot, task: TaskSpec) -> GoalProgress:
     observed = {name: resources.get(name) for name in targets}
     if any(type(value) is not int or value < 0 for value in observed.values()):
         raise FlowError("Required village resource amount unreadable")
-    completed = all(observed[name] >= target for name, target in targets.items())
+    completed = (any if task.goal.match_any else all)(observed[name] >= target for name, target in targets.items())
     return GoalProgress(completed, observed, targets, "goal_reached" if completed else "in_progress",
                         (snapshot.screenshot_path,), resources)
 
@@ -317,11 +317,36 @@ def _resource_signature(snapshot, task: TaskSpec):
 def _stable_resource_progress(session, task: TaskSpec, first):
     """Wait through the counter animation, then require three matching fresh readings."""
     from .flow import return_to_village
-    signatures = [_resource_signature(first, task)]
+    capacities = {}
+    detail_frames = []
+    if getattr(session, "single_round", False) is True:
+        from .resource_capacity import read_resource_capacity
+        for name in task.goal.full_resources:
+            proof, first, paths = read_resource_capacity(session, first, name)
+            capacities[name] = proof["capacity"]
+            detail_frames.extend(paths)
+
+    def signature(frame):
+        if capacities:
+            frame.observations["resource_capacities"] = capacities
+        if getattr(session, "single_round", False) is True:
+            from .single_round import inventory
+            if not home_navigation_verified(frame) or frame.observations.get("village_type") != "home":
+                raise FlowError("Main village navigation changed while reading inventory")
+            sig = _resource_signature(frame, task)
+            try:
+                values = inventory(frame)
+            except FlowError:
+                return None
+            return (sig, values) if sig is not None else None
+        return _resource_signature(frame, task)
+
+    signatures = [signature(first)]
     latest = first
     seen_frames = {first.screenshot_path}
     evidence = [first.screenshot_path]
-    for _ in range(4):
+    guarded = getattr(session, "single_round", False) is True
+    for _ in range(7 if guarded else 4):
         # A capture loop alone can sample the same early zero repeatedly.
         for _ in range(5):
             session.check_deadline()
@@ -331,9 +356,11 @@ def _stable_resource_progress(session, task: TaskSpec, first):
             raise FlowError("Inventory verification requires a fresh screenshot")
         seen_frames.add(latest.screenshot_path)
         evidence.append(latest.screenshot_path)
-        signatures.append(_resource_signature(latest, task))
+        signatures.append(signature(latest))
+        if guarded and len(signatures) >= 3 and signatures[-1] is not None and signatures[-1] == signatures[-2] == signatures[-3]:
+            break
     if signatures[-1] is not None and signatures[-1] == signatures[-2] == signatures[-3]:
-        return replace(resource_progress(latest, task), evidence=tuple(evidence))
+        return replace(resource_progress(latest, task), evidence=tuple(detail_frames + evidence))
     if signatures[-1] is None:
         # Preserve the established distinction between unreadable stock and unknown capacity.
         resource_progress(latest, task)
@@ -378,7 +405,7 @@ def read_progress(session, task: TaskSpec) -> GoalProgress:
     from .flow import return_to_village
     home = return_to_village(session)
     if task.kind == "resources":
-        if not task.goal.resource_targets and not task.goal.full_resources:
+        if not task.goal.resource_targets and not task.goal.full_resources and getattr(session, "single_round", False) is not True:
             return resource_progress(home, task)
         return _stable_resource_progress(session, task, home)
     if not task.goal.adapter_path:

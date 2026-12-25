@@ -12,7 +12,7 @@ from .device import foreground_package
 from .errors import ConfigError, FlowError
 from .flow import FlowRunner, return_to_village
 from .home_evidence import home_navigation_verified
-from .routine_config import ResourceFilter
+from .routine_config import ResourceFilter, GoalConfig, TaskSpec, RoutineConfig
 from .session import GameSession
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -82,7 +82,7 @@ def verify_toolbar(frame):
         raise FlowError("Live troop portraits or quantities disagree with the verified army")
 
 
-def verified_battle(metrics):
+def verified_battle(metrics, max_searches=2):
     deploy = metrics.get("deployment") or {}
     actions = deploy.get("actions")
     if not isinstance(actions, list) or not all(isinstance(row, dict) for row in actions):
@@ -90,7 +90,8 @@ def verified_battle(metrics):
     return (type(metrics.get("rounds_completed")) is int and metrics["rounds_completed"] == 1 and metrics.get("returned_home") is True
             and metrics.get("inventory_reconciled") is True and type(metrics.get("victory")) is bool
             and type(metrics.get("stars")) is int and 0 <= metrics["stars"] <= 3
-            and metrics.get("search_cost_gold") in (PRICE, GOLD_LIMIT)
+            and type(metrics.get("search_cost_gold")) is int
+            and metrics["search_cost_gold"] in range(PRICE, PRICE * max_searches + 1, PRICE)
             and deploy.get("verified") is True and deploy.get("completed") is True
             and deploy.get("deployed_units") == deploy.get("issued_placements") == 17
             and tuple((a.get("unit_id"), a.get("before_count")) for a in actions) == ROSTER
@@ -177,11 +178,14 @@ class RoundSession(GameSession):
             raise FlowError("Ambiguous price or insufficient gold for regular search")
 
     def reserve_search(self, cost, total):
-        if type(cost) is not int or cost != PRICE or total + cost > GOLD_LIMIT:
+        if type(cost) is not int or cost != PRICE or total + cost > PRICE * getattr(self, "battle_search_limit", 2):
             raise FlowError("Unexpected price or daily search budget exceeded")
         if min(self.deadline, self.task_deadline) - time.monotonic() < 290:
             raise FlowError("Insufficient time for one battle and settlement")
-        self.event("search_reserved", cost=cost, total=total + cost)
+        if getattr(self, "searches_left", 1) <= 0:
+            raise FlowError("Round search budget exhausted")
+        self.searches_left = getattr(self, "searches_left", 1) - 1
+        self.event("search_reserved", cost=cost, total=total + cost, remaining=self.searches_left)
         self.pending.begin("battle")
 
 
@@ -205,7 +209,63 @@ def read_inventory(session, frame, evidence):
             evidence.append(frame.screenshot_path)
 
 
+def template(searches=2):
+    return RoutineConfig((
+        TaskSpec("collect", "collect"), TaskSpec("request", "request"), TaskSpec("train", "train"),
+        TaskSpec("battle", "resources", max_battles=1, max_searches=searches,
+                 strategy_file=str(ROOT / "strategies/single_edge.toml"), goal=GoalConfig(battles=1)),
+        TaskSpec("donate", "donate", enabled=False),
+    ), max_searches=searches, max_gold=searches * PRICE, name="打一场")
+
+
+def prepare_queue(config):
+    routine = config.routine
+    if not routine:
+        return config
+    routine.validate()
+    active = [t for t in routine.tasks if t.enabled]
+    if any(t.kind in {"event", "clan_games", "ore_inventory", "event_reward"} for t in active):
+        if any(t.kind in {"resources", "donate", "request"} for t in active):
+            raise ConfigError("请将旧版活动与新版日常分开运行")
+        return config
+    safe = preset(config)
+    tasks = []
+    for t in routine.tasks:
+        if t.enabled and t.kind == "resources":
+            if not (t.goal.resource_targets or t.goal.full_resources or t.goal.battles):
+                t = replace(t, goal=replace(t.goal, battles=t.max_battles))
+            if t.strategy_file:
+                path = (config.source_path.resolve().parent / t.strategy_file).resolve()
+                if path.read_bytes() != Path(safe.battle.strategy_file).read_bytes():
+                    raise ConfigError("当前实机只支持 single_edge.toml")
+            elif t.strategy != "two_edge":
+                raise ConfigError("此打法尚未通过实机核验")
+            t = replace(t, strategy_file=safe.battle.strategy_file)
+        tasks.append(t)
+    return replace(safe, routine=replace(routine, tasks=tuple(tasks)),
+                   stop=replace(safe.stop, max_duration_sec=routine.max_duration_sec))
+
+
+def queue_runner(config, *args, **kwargs):
+    cls = SingleRunner if config.routine and "single" in config.profiles else FlowRunner
+    return cls(config, *args, **kwargs)
+
+
 class SingleRunner(FlowRunner):
+    guarded = True
+
+    def run_profile(self, profile_name):
+        if profile_name != "single":
+            raise ConfigError("Unknown single round profile")
+        return self.run_routine(template(self.config.battle.max_searches))
+
+    def run_routine(self, routine):
+        from contextlib import nullcontext
+        from copy import deepcopy
+        from .queue_lock import run_lock
+        with nullcontext() if self.config.runtime.dry_run else run_lock():
+            return super().run_routine(deepcopy(routine))
+
     def __init__(self, config, adb, serial, *, recovery=False, **kwargs):
         super().__init__(config, adb, serial, session_factory=RoundSession.connect, **kwargs)
         from .overlay import Recovery
@@ -229,13 +289,14 @@ class SingleRunner(FlowRunner):
                 if result.status != "succeeded":
                     return result
                 home = session.last_snapshot
-                self.initial = self.balance = inventory(home)
-                if inventory(session.observe("initial-balance")) != self.initial:
+                self.initial = self.balance = read_inventory(session, home, result.evidence)
+                if read_inventory(session, session.observe("initial-balance"), result.evidence) != self.initial:
                     raise FlowError("Initial balances not stable")
             else:
                 home = return_to_village(session)
-                if inventory(home) != self.balance:
+                if read_inventory(session, home, []) != self.balance:
                     raise FlowError("Inventory changed between verified tasks")
+                session.expected_balance = self.balance
                 session.boundary = None
                 session.event("single_checkpoint", task=task, state="started", completed=self.completed)
                 result = handler(session)
@@ -246,16 +307,21 @@ class SingleRunner(FlowRunner):
                 if result.status == "failed":
                     self.summary.update(final=None, net=None)
                     if task == "battle" and result.metrics.get("returned_home") is True:
-                        current = inventory(session.last_snapshot)
+                        try:
+                            current = read_inventory(session, session.last_snapshot, result.evidence)
+                        except FlowError as exc:
+                            return replace(result, reason=f"{result.reason} / {exc}")
                         self.summary.update(final=current, net={k: v - self.initial[k] for k, v in current.items()})
                     return result
-                if task == "battle" and (result.status != "succeeded" or not verified_battle(result.metrics)):
+                if task == "battle" and (result.status != "succeeded" or not verified_battle(result.metrics, session.config.battle.max_searches)):
                     self.summary.update(final=None, net=None)
                     if result.reason == "search_limit_reached_without_target" and result.metrics.get("returned_home"):
                         balance = inventory(session.last_snapshot)
                         if balance == {**self.balance, "gold": self.balance["gold"] - result.metrics["search_cost_gold"]}:
                             session.pending.confirm(task)
+                            self.balance = balance
                             self.summary.update(final=balance, net={k: v - self.initial[k] for k, v in balance.items()})
+                            return replace(result, status="limited")
                     return replace(result, status="failed", reason="Battle incomplete: " + result.reason)
                 if result.status not in {"succeeded", "skipped"} and task != "donate":
                     return replace(result, status="failed")
@@ -300,7 +366,7 @@ class SingleRunner(FlowRunner):
             known_tokens=sum(sum(row["usage"]) for row in requests if row["usage"]),
             missing_usage=sum(row["usage"] is None for row in requests))
         stats.provenance["single_round"] = self.summary
-        if self.summary["core_complete"]:
+        if stats.profile == "single" and self.summary["core_complete"]:
             stats.stop_reason = ("单轮主流程已完成，捐兵 " + self.summary["donation"]
                                  + "，主流程净变化 " + str(self.summary["core_net"])
                                  + (" / " + stats.stop_reason if stats.failures else ""))

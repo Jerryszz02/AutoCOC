@@ -8,7 +8,6 @@ from datetime import datetime
 import json
 from pathlib import Path
 import sys
-import tomllib
 from uuid import uuid4
 
 from .capture import CaptureClient
@@ -36,10 +35,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--strategy-file", type=Path, help="Local TOML deployment strategy for run")
     parser.add_argument("--routine", type=Path, help="Daily tasks in a TOML or JSON file (run only)")
     parser.add_argument("--daily-once", action="store_true", help="Fixed MuMu daily, up to 3600 gold")
+    parser.add_argument("--combo-acceptance", action="store_true",
+                        help="Stage 1.5 guarded combination run (60+ min, at most 43,200 gold)")
     parser.add_argument("--single-search", action="store_true", help="Limit --daily-once to one preview")
     parser.add_argument("--deepseek-recovery", action="store_true",
                         help="Allow masked exception crops only (2/run, 3/day, 8s)")
     args = parser.parse_args(argv)
+    if args.combo_acceptance and (args.command != "run" or args.daily_once or args.routine
+                                  or args.once or args.strategy or args.strategy_file):
+        parser.error("--combo-acceptance is a fixed run and does not accept task overrides")
     if args.daily_once and (args.command != "run" or args.routine or args.strategy or args.strategy_file):
         parser.error("--daily-once is a fixed run without other strategy or routine options")
     if (args.deepseek_recovery or args.single_search) and not args.daily_once:
@@ -82,17 +86,8 @@ def main(argv: list[str] | None = None) -> int:
                                 "donation": "live window calibration pending"}, ensure_ascii=False, indent=2))
             return 0
         if args.routine:
-            path = args.routine.resolve()
-            payload = json.loads(path.read_text(encoding="utf-8")) if path.suffix.lower() == ".json" else tomllib.loads(path.read_text(encoding="utf-8"))
-            routine = routine_from_dict(payload.get("routine", payload) if isinstance(payload, dict) else payload)
-            # All routine file references are made absolute at import, retaining their own file base.
-            tasks = []
-            for task in routine.tasks:
-                def absolute(value):
-                    return str((path.parent / value).resolve()) if value and not Path(value).is_absolute() else value
-                tasks.append(replace(task, strategy_file=absolute(task.strategy_file),
-                                     goal=replace(task.goal, adapter_path=absolute(task.goal.adapter_path))))
-            config = replace(config, routine=replace(routine, tasks=tuple(tasks)))
+            from .plans import read_plan
+            config = replace(config, routine=read_plan(args.routine.resolve()))
         if args.strategy is not None:
             config = replace(config, battle=replace(config.battle, strategy=args.strategy, strategy_file=""))
         if args.strategy_file:
@@ -109,10 +104,22 @@ def main(argv: list[str] | None = None) -> int:
             config = replace(config, stop=replace(config.stop, max_runs=1))
         if args.dry_run:
             config = replace(config, runtime=replace(config.runtime, dry_run=True))
+        if args.combo_acceptance:
+            from .combo import ComboRunner, check_window, combo_plan
+            if config.routine:
+                raise ValueError("组合验收不能覆盖配置中已有的任务队列")
+            config = replace(config, routine=combo_plan())
+            if not config.runtime.dry_run:
+                check_window(datetime.now())
         if args.daily_once:
+            if config.routine:
+                raise ValueError("配置已指定队列，不能与固定单轮模板同时使用")
             from .single_round import preset, SingleRunner
             config = preset(config, searches=1 if args.single_search else 2)
         if config.routine and args.command == "run":
+            from .single_round import prepare_queue
+            if args.combo_acceptance or not config.runtime.dry_run:
+                config = prepare_queue(config)
             from .daily import validate_routine_files
             validate_routine_files(config, config.routine)
         elif args.command == "run" and config.battle.strategy_file:
@@ -131,6 +138,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "run" and config.runtime.dry_run:
+            if args.combo_acceptance:
+                runner = ComboRunner(config, _DryRunADB(), "dry-run", logger=logger)
+                return _print_run(runner.run_routine(config.routine))
             if args.daily_once:
                 return _print_run(SingleRunner(config, _DryRunADB(), "dry-run", logger=logger).run_profile("single"))
             runner = FlowRunner(config, _DryRunADB(), "dry-run", logger=logger)  # type: ignore[arg-type]
@@ -153,9 +163,19 @@ def main(argv: list[str] | None = None) -> int:
             if args.daily_once:
                 runner = SingleRunner(config, manager.adb, device.serial, logger=logger, recovery=args.deepseek_recovery)
                 return _print_run(runner.run_profile("single"))
-            runner = FlowRunner(config, manager.adb, device.serial, logger=logger)
+            from .single_round import queue_runner
+            factory = queue_runner if config.routine else FlowRunner
+            if args.combo_acceptance:
+                factory = ComboRunner
+            runner = factory(config, manager.adb, device.serial, logger=logger)
             stats = runner.run_routine(config.routine) if config.routine else runner.run_profile(args.profile)
-            return _print_run(stats)
+            result = _print_run(stats)
+            if args.combo_acceptance and result == 0:
+                from .combo_evidence import audit_combo_report
+                audit = audit_combo_report(config.runtime.report_dir / f"run-{stats.run_id}.json")
+                print(json.dumps(audit, ensure_ascii=False))
+                return 0 if audit["status"] == "PASS" else 1
+            return result
 
         target = resolve_game_display(manager.adb, device.serial, config.game.package_name,
                                       display_id=config.game.display_id, timeout_sec=config.runtime.step_timeout_sec)
@@ -221,9 +241,18 @@ def _print_run(stats: RunStats) -> int:
                   f"金币 {net['gold']:+,}  圣水 {net['elixir']:+,}  黑油 {net['dark_elixir']:+,}  宝石 {net['gems']:+,}")
         if stats.mode == "live" and not summary["core_complete"]:
             return 1
+    if "combo" in stats.provenance:
+        from .combo import DESCRIPTION, SUCCESS, progress_text
+        print(DESCRIPTION)
+        print(progress_text(stats.provenance["combo"]))
+        if stats.mode == "live" and stats.stop_reason != SUCCESS:
+            return 1
+    elif stats.provenance.get("plan"):
+        from .plans import preview
+        print(preview(routine_from_dict(stats.provenance["plan"])))
     if stats.profile == "daily":
         print(f"Battles completed: {stats.battles_completed}; won: {stats.battles_won}; goals completed: {stats.goals_completed}")
-    if stats.failures or any(result.status in {"failed", "not_supported"} for result in stats.task_results):
+    if stats.failures or any(result.status in {"failed", "not_supported", "limited"} for result in stats.task_results):
         return 1
     if stats.mode == "dry-run":
         return 0

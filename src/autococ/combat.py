@@ -202,6 +202,11 @@ def run_battle(session: GameSession) -> TaskResult:
             if required_buildings and session.native is None:
                 raise FlowError("Targeted strategy minimum zoom requires the MuMu native transport")
         evidence.append(home.screenshot_path)
+        if getattr(session, "single_round", False) is True:
+            from .single_round import read_inventory
+            if read_inventory(session, home, evidence) != session.expected_balance:
+                raise FlowError("Pre-search inventory changed")
+            home = session.last_snapshot
         metrics["resources_before"] = home.observations.get("resources")
         verified_before = None
         if line_mode:
@@ -681,6 +686,11 @@ def run_battle(session: GameSession) -> TaskResult:
         session.check_deadline()
         _require_scene(settlement_frame, {"settlement"})
         progress("结算回村")
+        check_star_bonus = (getattr(session, "single_round", False) is True
+                            and getattr(session, "client_version", None) == "19.32.21"
+                            and settlement_error is None and settlement is not None
+                            and stable_line_result and (_verified_stars(settlement) or 0) > 0)
+        targets = {"village", "battle_reward"} if check_star_bonus else {"village"}
         if isinstance(settlement_frame.observations.get("battle_reward_claim"), dict):
             # A chest-bearing result has a distinct claim control.  Its free
             # chain must finish on new evidence before the old battle ledger
@@ -692,20 +702,32 @@ def run_battle(session: GameSession) -> TaskResult:
                 session, settlement_frame, evidence)
         else:
             session.click(settlement_frame, "return_home")
-            home_after = session.wait_for({"village", "popup"}, timeout_sec=45, label="battle-return-home")
+            home_after = session.wait_for(targets | {"popup"}, timeout_sec=45, label="battle-return-home")
         if home_after.scene == "popup":
             _require_scene(home_after, {"popup"})
             reward = [item for item in home_after.observations.get("ocr", [])
                       if item["text"].replace(" ", "").rstrip("!！") == "已收到胜利之星奖励"
                       and math.isfinite(item.get("confidence", 0)) and .95 <= item["confidence"] <= 1]
-            if len(reward) != 1:
+            if (len(reward) != 1 or (getattr(session, "client_version", None) == "19.32.21"
+                                     and getattr(session, "single_round", False) is True)):
                 raise FlowError("Unrecognized popup after battle return")
             evidence.append(home_after.screenshot_path)
             metrics["star_bonus_popup_frame"] = str(home_after.screenshot_path)
             # This receipt acknowledges rewards already received; never confirm
             # an arbitrary popup, or repeat the click while it animates away.
             session.click(home_after, "confirm")
-            home_after = session.wait_for({"village"}, timeout_sec=20, label="battle-reward-return-home")
+            home_after = session.wait_for(targets, timeout_sec=20, label="battle-reward-return-home")
+        if check_star_bonus:
+            if home_after.scene == "village":
+                # Star Bonus may cover the first HOME frame after the battle.
+                evidence.append(home_after.screenshot_path)
+                time.sleep(1)
+                home_after = session.wait_for(targets, timeout_sec=18,
+                                              label="star-bonus-check")
+            if home_after.scene == "battle_reward":
+                from .star_bonus import finish_star_bonus
+                progress("领取胜利之星奖励")
+                home_after = finish_star_bonus(session, home_after, evidence, metrics.setdefault("star_bonus", {}))
         evidence.append(home_after.screenshot_path)
         home_after = return_to_village(session, initial_snapshot=home_after)
         if home_after.screenshot_path not in evidence:
@@ -724,6 +746,9 @@ def run_battle(session: GameSession) -> TaskResult:
         metrics.update(returned_home=True, rounds_completed=1, victory=None)
         if vision_mode:
             progress("战斗完成")
+        if getattr(session, "single_round", False) is True:
+            read_inventory(session, home_after, evidence)
+            home_after = session.last_snapshot
         metrics["resources_after"] = home_after.observations.get("resources")
         if line_mode:
             observed = metrics["settlement_observed"] or {}
@@ -761,8 +786,9 @@ def run_battle(session: GameSession) -> TaskResult:
                         session, home_after, verified_before, verified_after, settlement,
                         total_search_cost, evidence,
                         allow_capacity=(not provisional_outcome or
-                                        _verified_regular_defeat_allows_capacity(settlement)),
-                        chest_reward=metrics.get("battle_reward"))
+                                        _verified_regular_defeat_allows_capacity(
+                                            settlement, getattr(session, "client_version", None))),
+                        chest_reward=metrics.get("battle_reward") or metrics.get("star_bonus"))
                     metrics.update(ledger)
             if not metrics["inventory_reconciled"]:
                 raise FlowError("Provisional settlement rewards need exact inventory reconciliation" if provisional_outcome
@@ -1003,8 +1029,8 @@ def _reconcile_return_inventory(
     mismatched = [name for name in RESOURCES if after[name] != expected[name]]
     capacities: dict[str, int] = {}
     capacity_proofs: dict[str, object] = {}
-    if mismatched and allow_capacity and not any(chest.values()) and getattr(session, "client_version", None) == "18.647.2" and all(
-        gross[name] > 0 and base[name] <= after[name] < expected[name] for name in mismatched
+    if mismatched and allow_capacity and getattr(session, "client_version", None) in {"18.647.2", "19.32.21"} and all(
+        not chest[name] and gross[name] > 0 and base[name] <= after[name] < expected[name] for name in mismatched
     ):
         for name in mismatched:
             proof, home, frames = read_resource_capacity(session, home, name)
@@ -1167,6 +1193,7 @@ def _wait_for_clear_scout(session: GameSession, snapshot: SceneSnapshot, deadlin
     from .terrain import measure_camera_motion, measure_cloud_cover
 
     previous_clear = None
+    toolbar_rereads = 0
     while True:
         session.check_deadline()
         if time.monotonic() >= deadline:
@@ -1183,6 +1210,17 @@ def _wait_for_clear_scout(session: GameSession, snapshot: SceneSnapshot, deadlin
         session.check_deadline()
         if time.monotonic() >= deadline:
             raise FlowError("Scout camera deadline exceeded before a clear stable map")
+        if ready and getattr(session, "single_round", False) is True and toolbar_rereads < 2:
+            from .single_round import ROSTER
+            cards = [slot for slot in (snapshot.observations.get("battle") or {}).get("slots", ())
+                     if slot.get("kind") == "troop"]
+            if (tuple(c.get("unit_id") for c in cards) == tuple(unit for unit, _ in ROSTER)
+                    and any(c.get("count") is None for c in cards)
+                    and all(c.get("count") in (None, total) for c, (_, total) in zip(cards, ROSTER))):
+                ready = False
+                toolbar_rereads += 1
+                session.event("missing_stack_reread", attempt=toolbar_rereads,
+                              frame=str(snapshot.screenshot_path))
         if ready:
             return snapshot
         previous_clear = None if cloud["obscured"] else snapshot
@@ -1234,18 +1272,20 @@ def _settlement_requires_inventory_reconciliation(result: dict | None) -> bool:
         for group in (loot, bonus))
 
 
-def _verified_regular_defeat_allows_capacity(result: dict | None) -> bool:
-    """Permit capped inventory only for a fully read, regular three-row defeat.
+def _verified_regular_defeat_allows_capacity(result: dict | None, version=None) -> bool:
+    """Permit caps only for individually verified rows of a regular defeat.
 
-    Missing-row zeros, claim layouts, and weak/unknown settlement evidence stay
-    exact-match-only. The existing capacity reader still owns the client-version,
+    An omitted dark row stays exact-match-only (zero gross cannot be capped).
+    The existing capacity reader still owns the client-version,
     positive-shortfall, current-HOME, and exact-capacity checks.
     """
     if (not isinstance(result, dict) or _verified_stars(result) != 0 or
             result.get("event_reward") is not None):
         return False
     evidence = result.get("evidence")
-    if not isinstance(evidence, dict) or evidence.get("layout") != "regular_defeat_three_rows_v1":
+    layout = evidence.get("layout") if isinstance(evidence, dict) else None
+    two_rows = version == "19.32.21" and layout == "regular_defeat_gold_elixir_only_v1"
+    if not two_rows and layout != "regular_defeat_three_rows_v1":
         return False
     loot = result.get("loot")
     bonus = result.get("bonus")
@@ -1258,7 +1298,7 @@ def _verified_regular_defeat_allows_capacity(result: dict | None) -> bool:
     bonus_proof = evidence.get("bonus")
     if (not isinstance(bonus_proof, dict) or
             bonus_proof.get("source") != "verified_no_bonus_layout" or
-            bonus_proof.get("layout") != "regular_defeat_three_rows_v1" or
+            bonus_proof.get("layout") != layout or
             bonus_proof.get("requires_inventory_reconciliation") is not True):
         return False
     loot_proofs = evidence.get("loot")
@@ -1273,11 +1313,34 @@ def _verified_regular_defeat_allows_capacity(result: dict | None) -> bool:
                 all(type(edge) is int and edge >= 0 for edge in value) and
                 value[2] > value[0] and value[3] > value[1])
 
+    visible = list(RESOURCES)
+    if two_rows:
+        absent = loot_proofs.get("dark_elixir")
+        if (loot["dark_elixir"] != 0 or "dark_elixir" in resource_icons or not isinstance(absent, dict)
+                or absent.get("source") != "verified_absent_resource_row_layout"
+                or absent.get("layout") != layout or absent.get("requires_inventory_reconciliation") is not True
+                or not isinstance(absent.get("anchors"), dict)
+                or set(absent["anchors"]) != {"received", "return", "losses", "defeat"}
+                or not isinstance(absent.get("separator_rows"), list) or len(absent["separator_rows"]) != 2
+                or absent.get("anchors") != bonus_proof.get("anchors")
+                or absent.get("separator_rows") != bonus_proof.get("separator_rows")):
+            return False
+        visible.remove("dark_elixir")
     icon_y: dict[str, int] = {}
-    for resource in RESOURCES:
+    for resource in visible:
         proof = loot_proofs.get(resource)
-        if (not isinstance(proof, dict) or proof.get("requires_inventory_reconciliation") is True or
-                proof.get("source") not in {"full_ocr", "glyph_line_roi"}):
+        if not isinstance(proof, dict) or proof.get("requires_inventory_reconciliation") is True:
+            return False
+        if proof.get("source") == "native_digits" and version == "19.32.21":
+            reads = proof.get("native_reads")
+            if (not isinstance(reads, list) or len(reads) != 2
+                    or proof.get("digit_count") != len(str(loot[resource]))
+                    or not all(isinstance(row, dict) and row.get("text") == str(loot[resource])
+                               and valid_box(row.get("bbox")) and type(row.get("confidence")) in (float, int)
+                               and .9 <= row["confidence"] <= 1 for row in reads)
+                    or tuple(reads[0]["bbox"]) == tuple(reads[1]["bbox"])):
+                return False
+        elif proof.get("source") not in {"full_ocr", "glyph_line_roi"}:
             return False
         text = proof.get("text")
         if not isinstance(text, str) or not text.strip() or any(
@@ -1297,10 +1360,12 @@ def _verified_regular_defeat_allows_capacity(result: dict | None) -> bool:
                 not math.isfinite(icon["confidence"]) or not .9 <= icon["confidence"] <= 1 or
                 not valid_box(icon_box) or proof.get("resource_icon") != icon or
                 template_name != f"settlement_{resource}.png" or
-                icon.get("comparison") != expected_comparison):
+                not (icon.get("comparison") == expected_comparison
+                     or version == "19.32.21" and resource in {"gold", "elixir"}
+                     and icon.get("comparison") == "opaque_loot_body" and icon["confidence"] >= .94)):
             return False
         icon_y[resource] = icon_box[1]
-    if len(set(icon_y.values())) != len(RESOURCES) or sorted(icon_y, key=icon_y.get) != list(RESOURCES):
+    if len(set(icon_y.values())) != len(visible) or sorted(icon_y, key=icon_y.get) != visible:
         return False
     return True
 

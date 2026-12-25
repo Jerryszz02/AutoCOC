@@ -47,6 +47,7 @@ def display_reason(reason: str) -> str:
             "interrupted by user": "已按用户要求停止",
             "interrupted by user before verification completed": "用户停止，当前任务结果尚未核验",
             "request_record_and_cooldown_verified": "请求记录与冷却已核验",
+            "clan_castle_full": "城堡已满，未发送请求",
             "request_cooldown": "增援请求仍在冷却",
             "no_donation_requests_in_scanned_chat": "已扫描范围内没有可捐请求",
             "donation_interaction_not_supported": "捐兵窗口尚未完成实机适配",
@@ -261,17 +262,20 @@ class DesktopController:
                              name="AutoCOC-single", daemon=False)
         self.thread.start()
 
-    def start(self, path: Path, options: RunOptions) -> None:
+    def start(self, path: Path, options: RunOptions, *, recovery=False) -> None:
         if self.running:
             raise RuntimeError("已有任务正在运行")
         config = desktop_config(path, options)
         if config.routine is not None:
+            from .single_round import prepare_queue
+            if not config.runtime.dry_run:
+                config = prepare_queue(config)
             from .daily import validate_routine_files
             validate_routine_files(config, config.routine)
             if not any(task.enabled for task in config.routine.tasks):
                 raise ConfigError("请至少勾选一项本次任务")
         self.stop_event.clear()
-        self.thread = Thread(target=self._run, args=(config,), name="AutoCOC-runner", daemon=False)
+        self.thread = Thread(target=self._run, args=(config,), kwargs={"recovery": recovery}, name="AutoCOC-runner", daemon=False)
         self.thread.start()
 
     def start_picker(self, config_path: Path, output: Path, *, max_troop_pages: int = 3,
@@ -509,8 +513,13 @@ class DesktopController:
                                       progress=self.events.put, recovery=recovery)
                 stats = runner.run_profile("single")
             else:
-                runner = FlowRunner(config, adb, serial, logger=logger, stop_event=self.stop_event,
+                from .single_round import queue_runner
+                factory = FlowRunner if config.runtime.dry_run or not config.routine else queue_runner
+                runner = factory(config, adb, serial, logger=logger, stop_event=self.stop_event,
                                     progress=self.events.put)
+                if recovery and getattr(runner, "guarded", False) is True and not config.runtime.dry_run:
+                    from .overlay import Recovery
+                    runner.recovery = Recovery(enabled=True)
                 stats = runner.run_routine(config.routine) if config.routine is not None else runner.run_profile("desktop")
             report = config.runtime.report_dir / f"run-{stats.run_id}.json"
         except (Exception, KeyboardInterrupt) as exc:

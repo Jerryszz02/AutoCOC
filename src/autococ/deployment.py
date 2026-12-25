@@ -553,6 +553,16 @@ def _minimum_zoom_motion(motion: dict) -> bool:
     )
 
 
+def _first_edge_in_field(terrain, resolution):
+    """Reject both inner walls and the parallel road beyond the map."""
+    from .locator import scale_point
+
+    points = [scale_point(item["point"], from_resolution=resolution, to_resolution=(1280, 720))
+              for item in terrain if item["edge"] == 0]
+    return (len(points) >= 2 and min(x for x, _ in points) <= 330
+            and all(y + .75 * x >= 360 for x, y in points))
+
+
 def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt: dict, *,
                            capture_context: dict | None = None) -> tuple[SceneSnapshot, list[dict]]:
     from .battle_vision import selected_card_bbox
@@ -689,7 +699,8 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
         time.sleep(1)
         current = session.observe("line-zoom-verified")
         _battle_frame(current)
-        motion = measure_camera_motion(before.screenshot_path, current.screenshot_path)
+        motion = measure_camera_motion(before.screenshot_path, current.screenshot_path,
+                                       verify_landmarks=getattr(session, "single_round", False) is True)
         receipt["evidence"].extend([str(before.screenshot_path), str(current.screenshot_path)])
     receipt["minimum_zoom"] = {"verified": motion["stationary"] is True, "motion": motion,
                                "frame": str(current.screenshot_path)}
@@ -737,7 +748,7 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
                 or before_id is not None and before_id == after_id):
             raise FlowError("Boundary scan did not capture a fresh frame")
 
-    for _ in range(3):
+    for scan in range(3):
         if fast_scan and time.monotonic() >= hard_end:
             raise FlowError("Original preview deadline expired during boundary scan")
         previous = current
@@ -780,8 +791,30 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
             continue
         terrain = find_line_deployment_edges(current.screenshot_path,
                                              baseline_resolution=session.config.game.baseline_resolution)
-        if not terrain:
-            failure_reason = "Two current deployment boundaries could not be verified"
+        if not terrain and getattr(session, "first_edge_only", False) is True and not fast_scan:
+            terrain = find_line_deployment_edges(current.screenshot_path, first_only=True,
+                                                  baseline_resolution=session.config.game.baseline_resolution)
+        if getattr(session, "first_edge_only", False) is True and not fast_scan:
+            if terrain and not _first_edge_in_field(terrain, session.config.game.baseline_resolution):
+                terrain = []
+            if not terrain and scan >= 1:
+                from .terrain import blue_floor_probe, find_clear_ground_probes, outer_grass_probe
+                probes = find_clear_ground_probes(current.screenshot_path,
+                                                  baseline_resolution=session.config.game.baseline_resolution)
+                outer = [p for p in probes if p["point"][0] <= 275 and p["point"][1] <= 260]
+                if outer:
+                    receipt["ground_probe"] = {**min(outer, key=lambda p: p["point"][0]),
+                                               "frame": str(current.screenshot_path)}
+                else:
+                    resolution = session.config.game.baseline_resolution
+                    probe = (blue_floor_probe(current.screenshot_path, resolution)
+                             or outer_grass_probe(current.screenshot_path, resolution))
+                    if probe:
+                        receipt["ground_probe"] = {**probe, "frame": str(current.screenshot_path)}
+        if not terrain and not receipt.get("ground_probe"):
+            failure_reason = ("First deployment boundary could not be verified"
+                              if getattr(session, "first_edge_only", False) is True else
+                              "Two current deployment boundaries could not be verified")
             if fast_scan:
                 receipt.setdefault("line_boundary_scan", []).append({
                     "frame": str(current.screenshot_path), "status": "no_boundary",

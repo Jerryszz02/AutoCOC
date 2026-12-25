@@ -1597,6 +1597,17 @@ class CombatTests(unittest.TestCase):
         self.assertEqual(ledger["resources"]["dark_elixir"]["battle_credited"], 0)
         self.assertEqual(ledger["resources"]["dark_elixir"]["battle_overflow"], 10)
 
+    def test_current_defeat_capacity_requires_matching_native_reads(self):
+        from autococ.combat import _verified_regular_defeat_allows_capacity as allows
+        result = regular_defeat_settlement()
+        row = result["evidence"]["loot"]["gold"]
+        row.update(source="native_digits", digit_count=3, native_reads=[
+            {"text": "120", "confidence": .99, "bbox": [x, 640, 1000, 680]} for x in (800, 804)])
+        self.assertTrue(allows(result, "19.32.21"))
+        self.assertFalse(allows(result, "18.647.2"))
+        row["native_reads"][1]["text"] = "121"
+        self.assertFalse(allows(result, "19.32.21"))
+
     def test_provisional_capacity_stays_disabled_for_missing_rows_or_untrusted_layout(self):
         changes = (
             lambda evidence: evidence["loot"].pop("dark_elixir"),
@@ -2273,6 +2284,40 @@ class BattleRewardIntegrationTests(unittest.TestCase):
                         side_effect=lambda session, snapshot, deadline: snapshot)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_daily_win_handles_direct_delayed_or_absent_star_bonus(self):
+        for arrival in ("direct", "delayed", "absent"):
+            with self.subTest(arrival=arrival):
+                frames = complete_frames()
+                frames[0].observations["village_type"] = frames[-1].observations["village_type"] = "home"
+                frames.insert(6, frame(50, "settlement", settlement=deepcopy(SETTLEMENT)))
+                if arrival != "absent":
+                    frames.insert(7, frame(51, "battle_reward"))
+                if arrival != "direct":
+                    frames.insert(7, frame(52, "village", resources=deepcopy(AFTER)))
+                session = FakeSession(frames)
+                session.single_round = True
+                session.client_version = "19.32.21"
+                session.config.battle = replace(session.config.battle, strategy="two_edge")
+                session.expected_balance = BEFORE
+                session.validate_price = Mock()
+                session.reserve_search = Mock()
+
+                def finish(active, chest, evidence, receipt):
+                    self.assertEqual(chest.scene, "battle_reward")
+                    receipt.update(returned_home=True)
+                    return active.observe("star-bonus-home-confirm")
+
+                with (
+                    patch("autococ.single_round.verify_army", return_value=(frames[2], _read_army(frames[2]))),
+                    patch("autococ.star_bonus.finish_star_bonus", side_effect=finish) as handler,
+                    patch("autococ.combat.time.sleep"),
+                ):
+                    result = battle(session)
+                self.assertEqual(result.status, "succeeded", result.reason)
+                self.assertEqual(handler.call_count, int(arrival != "absent"))
+                self.assertEqual("star_bonus" in result.metrics, arrival != "absent")
+                self.assertTrue(result.metrics["inventory_reconciled"])
 
     def test_claim_branch_keeps_battle_ledger_and_separate_potion_receipt(self):
         for completed in (True, False):
