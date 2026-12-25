@@ -1,10 +1,12 @@
 # AutoCOC 日常助手规划索引
 
-**[战前判断和战中时序](battle-timing.md)** · [雷龙打法和工作量](electro-dragon.md) · [部落竞赛与限时活动](clan-games.md) · [自定义日常与定时运行](custom-daily.md)
+**[开发分工、模拟器排期和工作量](development-roadmap.md)** · [战斗时序](battle-timing.md) · [雷龙打法和工作量](electro-dragon.md) · [部落竞赛与限时活动](clan-games.md) · [自定义日常与定时运行](custom-daily.md)
 
 2026-12-25 · 战斗与活动规划 · 项目根目录 `AutoCOC/`。Windows 和 MuMu，一个账号、一台模拟器。下面是下一阶段的设计，尚未接入产品。
 
 ## 当前安排
+
+**先验证雷龙战斗。** 战斗、共用 DeepSeek 接口、竞赛识别三项同步做离线开发。模拟器先留活动样本，再分批试战斗和竞赛。共用队列只接一次。预计雷龙可小批试打需 5–9 人日，加上竞赛首版合计 10–18 人日，实机等待时间另计。
 
 | 优先级 | 范围 | 核对结果与下一步 |
 | --- | --- | --- |
@@ -16,9 +18,8 @@
 
 ## 本次核对
 
-- [战斗时序](battle-timing.md)记录 Skydive 和 DeepSeek 的官方资料、演示转写及 13 场时间线模拟。逐场比对侦察、最小缩放及下兵边界画面，另复核 52 次投兵消耗观察。战斗回放与时序模拟均在本地进行，6 秒是建议试验上限，模型延迟仍待测。
+- [战斗时序](battle-timing.md)记录 Skydive 和 DeepSeek 的官方资料、演示转写及 13 场时间线模拟。逐场比对侦察、最小缩放及下兵边界画面，另复核 52 次投兵消耗观察。战前判断最多用 25 秒，准备期至少留 5 秒。按每个对手的两张侦察图取更早的到期时间，资源达标后初始可用窗口中位数为 14.99 秒。模型延迟仍待测。
 - 主分支 `f7f19b0` 用 `python -B -m pytest -q -rs -p no:cacheprovider tests/test_jev.py tests/test_prepared_battle.py tests/test_preparation_countdown.py tests/test_vision_timing.py tests/test_battle_vision.py tests/test_line_boundary_wait_real.py tests/test_post_deployment_skill.py` 检查现有截止时间、战前计划及画面识别，112 项和 43 个子测试通过。与下方测试有重叠。
-
 - 对照主分支 `f7f19b0`、[日常入口](../../src/autococ/single_round.py)、[策略执行](../../src/autococ/strategy_execution.py)和[战前选择](../../src/autococ/prepared_battle.py)。核对 [Termynater 的两场示范](https://www.youtube.com/watch?v=d-WrmFzglIQ&t=156s)和 [The Barracks 的图腾教学](https://www.youtube.com/watch?v=QyifP9741tA&t=139s)，将教学步骤、当前配兵的改编、开发估算和单账号试验写入[雷龙计划](electro-dragon.md)。
 - 在主分支用 `python -B scripts/daily_evidence.py --combo <本机单批报告>` 重审 12 月 25 日 `005032-555294-09134dde`，`custom_daily_1.5 / PASS`，连续 63 分 41 秒，13 场 3 胜，实际免费求援 3 次。实测版本 `e9c2a6e` 与主分支文件树相同。[进度页](../PROGRESS.md)的待验说明早于这批本地证据。`formal_acceptance=false`，不代表整体验收或新打法通过。
 - 核对 13 场的 130 个雷龙落点和时间，离线回放 39 帧的边界检测，另做分批回执模拟和军队页图标对照。主分支运行 `python -B -m pytest -q -p no:cacheprovider tests/test_strategies.py tests/test_strategy_runtime.py tests/test_prepared_battle.py tests/test_single_round.py tests/test_custom_plans.py tests/test_combo.py tests/test_objectives.py tests/test_overlay.py`，197 项与 11 个子测试通过。1 项旧版 `smoke4` 回放因本机缺可选帧跳过。只覆盖既有行为。
