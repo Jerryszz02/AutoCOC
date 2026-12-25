@@ -1,20 +1,27 @@
 # AutoCOC 日常助手规划索引
 
-**[基础战斗、部落竞赛与限时活动](clan-games.md)** · [自定义日常与定时运行](custom-daily.md)
+**[雷龙打法和工作量](electro-dragon.md)** · [部落竞赛与限时活动](clan-games.md) · [自定义日常与定时运行](custom-daily.md)
 
-2026-12-24 · 战斗与活动规划 · 项目根目录 `AutoCOC/`。AutoCOC 是 Windows 和 MuMu 上的部落冲突日常助手。基础战斗优先，活动识别同步开发。一个账号和一台模拟器轮流验证各项功能。
+2026-12-25 · 战斗与活动规划 · 项目根目录 `AutoCOC/`。Windows 和 MuMu，一个账号、一台模拟器。下面是下一阶段的设计，尚未接入产品。
 
 ## 当前安排
 
 | 优先级 | 范围 | 核对结果与下一步 |
 | --- | --- | --- |
-| 先做 | 基础战斗 | 70 场历史资源战有 5 场拿星。先回放侦察与投放画面，比较进攻方向和投兵分布，再实测拿星率和每小时资源净收益 |
-| 并行开发 | 1.4 部落竞赛 | 主分支 `f6f89ba` 已有旧版已接任务入口。新版先采样和离线读板，基础打法验证后再测已接挑战、自动接取和连续得分。AI 仅为可选评估项 |
-| 独立验收 | 1.1–1.3、1.5 和 2 | [PR #14](https://github.com/Jerryszz02/AutoCOC/pull/14) 的 `68e76ef` 有自定义队列、库存目标和桌面多方案，核对时未合并。[独立十场已通过，60 分钟组合及免费发送待验](https://github.com/Jerryszz02/AutoCOC/blob/68e76ef5ffdc7c03f703a80dfd975ca0499730f1/docs/PROGRESS.md)。组合验收单独占用实例 |
-| 有活动时 | 1.4 代币与特殊兵种 | 待确认本期任务条件、积分门槛及活动兵栏。先核对进度或兵卡，按类型独立验收。保留旧版隔离 |
+| 先做 | 一套雷龙打法 | 同一侧两端清边，从中间铺主力。先预演，再把 DeepSeek 阵型判断和本地分批投兵接回日常。旧单边作对照，分别统计拿星率和每小时净入库 |
+| 并行开发 | 1.4 部落竞赛 | DeepSeek 判断活动页面、解读条件与选卡。本地复读关键数值、检查执行条件和达标停止。先离线测，再用同一台模拟器依次验证已接挑战、自动接取和连续得分 |
+| 有活动时 | 1.4 代币与特殊兵种 | 优先留存当前页面，普通代币活动随战斗核对。临时兵先看能否和雷龙配合，独立验证兵栏与消耗 |
+| 已有基础 | 1.1–1.3、1.5 和 2 | [PR #14](https://github.com/Jerryszz02/AutoCOC/pull/14) 已合并，自定义队列、库存目标和桌面多方案已接入。12 月 25 日单批 1.5 组合审计通过，包含 3 次免费求援发送 |
 | 后续 | 3 定时与托盘、4 打包 | 沿用原计划。真实捐兵仍暂停 |
 
 ## 本次核对
+
+- 对照主分支 `f7f19b0`、[日常入口](../../src/autococ/single_round.py)、[策略执行](../../src/autococ/strategy_execution.py)和[战前选择](../../src/autococ/prepared_battle.py)。核对 [Termynater 的两场示范](https://www.youtube.com/watch?v=d-WrmFzglIQ&t=156s)和 [The Barracks 的图腾教学](https://www.youtube.com/watch?v=QyifP9741tA&t=139s)，将教学步骤、当前配兵的改编、开发估算和单账号试验写入[雷龙计划](electro-dragon.md)。
+- 在主分支用 `python -B scripts/daily_evidence.py --combo <本机单批报告>` 重审 12 月 25 日 `005032-555294-09134dde`，`custom_daily_1.5 / PASS`，连续 63 分 41 秒，13 场 3 胜，实际免费求援 3 次。实测版本 `e9c2a6e` 与主分支文件树相同。[进度页](../PROGRESS.md)的待验说明早于这批本地证据。`formal_acceptance=false`，不代表整体验收或新打法通过。
+- 核对 13 场的 130 个雷龙落点和时间，离线回放 39 帧的边界检测，另做分批回执模拟和军队页图标对照。主分支运行 `python -B -m pytest -q -p no:cacheprovider tests/test_strategies.py tests/test_strategy_runtime.py tests/test_prepared_battle.py tests/test_single_round.py tests/test_custom_plans.py tests/test_combo.py tests/test_objectives.py tests/test_overlay.py`，197 项与 11 个子测试通过。1 项旧版 `smoke4` 回放因本机缺可选帧跳过。只覆盖既有行为。
+- 同步[活动计划](clan-games.md)、[自定义日常](custom-daily.md)和[识图分工](technical-design.md)。本次没有调用 DeepSeek、训练模型、连接模拟器或改产品代码。真实竞赛任务板、自动选卡、在线延迟和新打法收益仍待验证。操作说明和历史记录保留原处。
+
+### 12 月 24 日的离线依据
 
 - 对照 `git diff origin/main..origin/agent/custom-daily-desktop`、[进度读取](../../src/autococ/objectives.py)、[竞赛示例](../examples/clan-games.adapter.toml)和 12 月 23 日 23 份本地实机报告。用模拟输入复核 #14 的混跑限制和额外兵卡保护。本次未连接设备，当前挑战和账号参赛状态待确认。
 - 在 `f6f89ba` 用 `python -m pytest -q -p no:cacheprovider tests/test_daily.py tests/test_objectives.py tests/test_objectives_navigation.py tests/test_event_troops.py tests/test_event_rewards.py` 核对现有行为。Windows 默认换行导致一项历史样本校验失败，按 Git 原始 LF 字节重跑后 116 项、66 个子测试通过。#14 已为这两份样本指定 LF。
