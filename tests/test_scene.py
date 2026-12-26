@@ -550,17 +550,26 @@ class SceneTests(unittest.TestCase):
             path = Path(tmp) / "checklist-home.png"
             cv2.imwrite(str(path), image)
             current = ScreenshotRecognizer(provider=provider)
-            current.client_version = "18.647.2"
-            snapshot = current.recognize(path)
-            self.assertEqual(snapshot.scene, SCENE_VILLAGE)
-            self.assertEqual({item["name"] for item in snapshot.observations["buttons"]}, {"attack", "shop"})
-            self.assertEqual(snapshot.observations["village_type_evidence"]["point"], [82, 627])
+            hud = provider.recognize.return_value
+            for version in ("18.647.2", "19.32.21"):
+                with self.subTest(version=version):
+                    current.client_version = version
+                    provider.recognize.return_value = hud
+                    snapshot = current.recognize(path)
+                    self.assertEqual(snapshot.scene, SCENE_VILLAGE)
+                    self.assertEqual({item["name"] for item in snapshot.observations["buttons"]},
+                                     {"attack", "shop"})
+                    anchor = snapshot.observations["village_type_evidence"]
+                    self.assertEqual(anchor["point"], [82, 627])
+                    self.assertEqual(Path(anchor["template"]).name, "village_home_battle_checklist_18_647_2.png")
+                    provider.recognize.return_value = hud[:1]
+                    self.assertEqual(current.recognize(path).scene, SCENE_UNKNOWN)
 
-            unknown = ScreenshotRecognizer(provider=provider)
-            unknown.client_version = "unknown"
-            self.assertEqual(unknown.recognize(path).scene, SCENE_UNKNOWN)
-            provider.recognize.return_value = provider.recognize.return_value[:1]
-            self.assertEqual(current.recognize(path).scene, SCENE_UNKNOWN)
+            provider.recognize.return_value = hud
+            for version in ("unknown", "18.647.5", "19.32.22"):
+                with self.subTest(version=version):
+                    current.client_version = version
+                    self.assertEqual(current.recognize(path).scene, SCENE_UNKNOWN)
 
     def test_current_event_panel_blocks_background_village_and_resource_reads(self) -> None:
         import cv2
@@ -584,14 +593,26 @@ class SceneTests(unittest.TestCase):
             path = Path(tmp) / "event-panel.png"
             cv2.imwrite(str(path), image)
             recognizer = ScreenshotRecognizer(provider=provider)
-            recognizer.client_version = "18.647.2"
+            for version in ("18.647.2", "19.32.21"):
+                with self.subTest(version=version):
+                    recognizer.client_version = version
+                    snapshot = recognizer.recognize(path)
+                    self.assertEqual(snapshot.scene, "popup" if version == "18.647.2" else SCENE_UNKNOWN)
+                    self.assertEqual(set(snapshot.observations["event_panel"]), {"title", "close", "section"})
+                    self.assertEqual(snapshot.observations["buttons"], [])
+                    self.assertEqual(snapshot.observations["resources"],
+                                     {"gold": None, "elixir": None, "dark_elixir": None, "gems": None})
+                    self.assertIsNone(snapshot.observations["resource_source"])
+
+            # After scrolling, the section and "builder" text may both be absent.
+            # The title and close glyph must still veto the checklist behind them.
+            recognizer.client_version = "19.32.21"
+            provider.recognize.return_value = [row for row in provider.recognize.return_value
+                                               if row.text not in {"今日活动", "建筑工人"}]
             snapshot = recognizer.recognize(path)
-        self.assertEqual(snapshot.scene, "popup")
-        self.assertEqual(set(snapshot.observations["event_panel"]), {"title", "close", "section"})
-        self.assertEqual(snapshot.observations["buttons"], [])
-        self.assertEqual(snapshot.observations["resources"],
-                         {"gold": None, "elixir": None, "dark_elixir": None, "gems": None})
-        self.assertIsNone(snapshot.observations["resource_source"])
+            self.assertEqual(snapshot.scene, SCENE_UNKNOWN)
+            self.assertEqual(snapshot.observations["buttons"], [])
+            self.assertIsNone(snapshot.observations["resource_source"])
 
     def test_idle_disconnect_over_event_panel_keeps_only_current_retry(self) -> None:
         import cv2

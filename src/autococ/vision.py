@@ -351,7 +351,8 @@ class ScreenshotRecognizer:
             scene, confidence, reasons = SCENE_UNKNOWN, 0.0, ["account_in_use_dialog_incomplete"]
         event_panel = None
         # The event page remains visible behind an idle-disconnection modal.
-        if (self.client_version == "18.647.2" and account_in_use is None
+        check_event_background = self.client_version == "19.32.21" and scene in {SCENE_UNKNOWN, SCENE_VILLAGE}
+        if ((self.client_version == "18.647.2" or check_event_background) and account_in_use is None
                 and not account_claim_visible and scene != SCENE_DISCONNECTED):
             anchors = {}
             for name, label, roi in (("title", "活动", (590, 25, 690, 90)),
@@ -366,7 +367,12 @@ class ScreenshotRecognizer:
                            and self._in_observed_roi(item, roi)]
                 if len(matches) == 1:
                     anchors[name] = asdict(matches[0])
-            if len(anchors) == 3:
+            if check_event_background and "title" in anchors and len(anchors) >= 2:
+                # Passive veto only. The games navigator independently verifies
+                # the list. Do not expose the legacy panel's close action.
+                event_panel = anchors
+                scene, confidence, reasons = SCENE_UNKNOWN, 0.0, ["event_panel_over_home"]
+            elif len(anchors) == 3:
                 event_panel = anchors
                 scene, confidence, reasons = SCENE_POPUP, .95, ["current_event_panel_title_close_and_section"]
         hero_detail = self._hero_detail_close(path, texts) if scene in {
@@ -439,7 +445,7 @@ class ScreenshotRecognizer:
         village_type_evidence = None
         home_hud_proof = None
         current_home_resources = None
-        if scene == SCENE_UNKNOWN and not account_claim_visible and account_in_use is None:
+        if scene == SCENE_UNKNOWN and event_panel is None and not account_claim_visible and account_in_use is None:
             shop = [item for item in texts if normalize_label(item.text) == "商店"
                     and self._in_observed_roi(item, (1160, 340, 1255, 420))]
             builder_seen = any(normalize_label(item.text) == "建造"
@@ -493,7 +499,8 @@ class ScreenshotRecognizer:
                             scene, confidence, reasons = SCENE_VILLAGE, .9, [
                                 "home_battle_icon", "builder_hud", "four_full_resource_rows"]
         model_scene_evidence: dict[str, object] | None = None
-        if self.scene_model is not None and not account_claim_visible and battle_reward_claim is None and battle_reward is None:
+        if (self.scene_model is not None and not (check_event_background and event_panel)
+                and not account_claim_visible and battle_reward_claim is None and battle_reward is None):
             if captured_at is None:
                 model_scene_evidence = {"status": "unavailable", "reason": "capture_time_missing"}
             else:
