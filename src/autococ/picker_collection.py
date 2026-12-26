@@ -442,14 +442,13 @@ def run_flow(session, *, foreground, open_army, max_troop_pages: int,
         session.event("development_readonly_troop_swipe_attempt", frame=str(picker.screenshot_path),
                       frame_sha256=record["sha256"], start=list(SWIPE_START),
                       end=list(SWIPE_END), duration_ms=SWIPE_MS)
-        session._input_attempt_generation += 1
         try:
             check()
             if not foreground():
                 raise SamplingStopped("game_not_foreground_before_swipe")
             check()
-            session.context.swipe(*SWIPE_START, *SWIPE_END, SWIPE_MS)
-            session.action_count += 1
+            from .session import issue_swipe
+            issue_swipe(session, "picker", SWIPE_START, SWIPE_END, SWIPE_MS, reserve=True)
         finally:
             session.last_snapshot = None
         check()
@@ -553,6 +552,15 @@ def collect_picker(config_path: Path, output: Path, *, max_troop_pages: int = 3,
                    limit_sec: int = 150, stop: Callable[[], bool] = lambda: False,
                    repo_root: Path | None = None) -> dict:
     """Collect one read-only picker run in a fresh directory outside the checkout."""
+    from .queue_lock import run_lock
+    with run_lock():
+        if ((Path.home()/".autococ/single-pending.json").exists()
+                or (Path.home()/".autococ/tool-acceptance-20261226/active.lock").exists()):
+            raise SamplingStopped("unconfirmed_action")
+        return _collect_locked(config_path, output, max_troop_pages, limit_sec, stop, repo_root)
+
+
+def _collect_locked(config_path, output, max_troop_pages, limit_sec, stop, repo_root):
     raw_output = output
     repo = REPO_ROOT.resolve()
     if repo_root is not None and repo_root.resolve() != repo:

@@ -43,6 +43,10 @@ def test_toolbar_requires_identity_even_with_same_count():
                  evidence={"identity": {"version_verified": True}}) for name, count in ROSTER]
     frame = SimpleNamespace(observations={"battle": {"slots": rows}})
     verify_toolbar(frame)
+    frame.observations["battle"]["unmatched_troop_header"] = True
+    with pytest.raises(FlowError):
+        verify_toolbar(frame)
+    del frame.observations["battle"]["unmatched_troop_header"]
     rows[2], rows[3] = rows[3], rows[2]
     with pytest.raises(FlowError):
         verify_toolbar(frame)

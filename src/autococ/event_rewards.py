@@ -695,9 +695,8 @@ def locate_reward_track_position(session, target: str, *, enabled: bool = False,
                       start=[340, 385], finish=[920, 385], duration_ms=550)
         receipt["input_attempted"] = True
         try:
-            session._input_attempt_generation += 1
-            session.context.swipe(340, 385, 920, 385, 550)
-            session.action_count += 1
+            from .session import issue_swipe
+            issue_swipe(session, "event_track", (340, 385), (920, 385), 550, reserve=True)
             receipt["input_sent"] = True
             receipt["input_done_at_monotonic"] = time.monotonic()
         except Exception:

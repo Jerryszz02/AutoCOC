@@ -33,10 +33,10 @@ class Refused(FlowError):
     """Only constant, non-sensitive messages may be printed by the CLI."""
 
 
-def _key(ai):
-    if (not ai.battle_enabled or ai.api_key_env != "DEEPSEEK_API_KEY"
+def _key(ai, *, activity_only=False):
+    if (not (ai.activity_enabled if activity_only else ai.battle_enabled) or ai.api_key_env != "DEEPSEEK_API_KEY"
             or not re.fullmatch(r"[!-~]{1,512}", os.environ.get(ai.api_key_env, ""))):
-        raise Refused("需要启用脱敏战斗分析并设置有效的 DEEPSEEK_API_KEY")
+        raise Refused("需要启用对应分析并设置有效的 DEEPSEEK_API_KEY")
 
 
 def _budget(ai, stage):

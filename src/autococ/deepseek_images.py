@@ -76,13 +76,34 @@ class ScoutRedactionError(ValueError):
     """Local privacy check refused the frame before encoding."""
 
 
-def _battle(frame, directions, zones):
+_SENSITIVE = re.compile(
+    r"[#＃@＠]|(?:玩家|账号|帐号|用户|游戏)(?:标签|编号|ID)|supercell|验证码|登录|登入|密码|"
+    r"支付|付款|购买|充值|银行卡|交易|聊天|消息|通知|邮件|私信|密钥|口令|"
+    r"(?:player|user|account|api)[_-]?(?:id|key|tag)|chat|login|password|payment|"
+    r"verification|notification|sk-[\w-]{6,}|[0-9]{11,}", re.I)
+
+
+def check_scout(rows):
+    if not rows or any(_SENSITIVE.search("".join(text.split())) for _, text in rows):
+        raise ScoutRedactionError("Missing or sensitive scout evidence")
+
+
+def _battle(frame, directions, zones, *, public_names=False, audit=None, guarded=False):
     from .hybrid_redaction import private_battle_crop
 
     bounds = left, top, right, bottom = 100, 110, 1180, 528
     try:
-        boxes = _text_boxes(frame, recognize=False)
-        crop = private_battle_crop(frame, boxes, bounds)
+        boxes = _text_boxes(frame, recognize=public_names or guarded)
+        if public_names or guarded:
+            from .battle_vision import BattleObserver
+            check_scout(boxes)
+            if (BattleObserver.modal_visible(frame)
+                    or not any(970 <= l and 465 <= t and text in {"下一个", "下个对手"}
+                               for (l, t, _, _), text in boxes)
+                    or not any(l < 230 and 480 <= t and text in {"结束战斗", "投降", "放弃"}
+                               for (l, t, _, _), text in boxes)):
+                raise ScoutRedactionError("Unverified scout HUD")
+        crop = private_battle_crop(frame, boxes, bounds, public_names=public_names, audit=audit)
     except ValueError:
         raise ScoutRedactionError("Local scout redaction refused") from None
     occupied = []
@@ -140,12 +161,22 @@ def _activity(frame, roi, candidates, context):
     return output
 
 
-def render(kind, path, *args):
-    image = read_frame(path)
+def render(kind, path, *args, public_names=False, digest=None, audit=None):
+    if kind not in ("activity", "battle") or public_names and kind != "battle":
+        raise ValueError("Invalid crop policy")
+    if digest is not None:
+        import hashlib
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ScoutRedactionError("Scout changed after recognition")
+        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    else:
+        image = read_frame(path)
     if image is None or image.shape[:2] not in ((1440, 2560), (720, 1280)):
         raise ValueError("Unsupported source resolution")
     frame = cv2.resize(image, (1280, 720), interpolation=cv2.INTER_AREA)
-    crop = _battle(frame, *args) if kind == "battle" else _activity(frame, *args)
+    crop = (_battle(frame, *args, public_names=public_names, audit=audit, guarded=digest is not None)
+            if kind == "battle" else _activity(frame, *args))
     ok, png = cv2.imencode(".png", crop)
     if not ok or png.nbytes > 2_000_000:
         raise ValueError("Image encoding failed")

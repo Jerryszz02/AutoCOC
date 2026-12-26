@@ -30,10 +30,10 @@ class BattleCardTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "toolbar.png"
             cv2.imencode(".png", image)[1].tofile(path)
-            for case in ("one_pixel", "two_pixels", "weak_portrait", "old_version", "ambiguous"):
+            for case in ("one_pixel", "two_pixels", "three_pixels", "too_far", "weak_portrait", "old_version", "ambiguous"):
                 with self.subTest(case=case):
                     def contours(boxes):
-                        boxes[:] = [(17 if case == "two_pixels" else 16, 595, 104, 711),
+                        boxes[:] = [({"two_pixels": 17, "three_pixels": 18, "too_far": 19}.get(case, 16), 595, 104, 711),
                                     (101, 595, 201, 711)]
                         return _colliding_card_groups(boxes)
 
@@ -50,7 +50,7 @@ class BattleCardTests(unittest.TestCase):
                             patch("autococ.unit_catalog.recognize_card_identity", side_effect=portrait):
                         slots = rec._battle_observation(path, texts, "enemy_village")["slots"]
                     self.assertEqual([(s["unit_id"], s["count"]) for s in slots],
-                                     [("electro_dragon", 10), ("healer", 3)] if case == "one_pixel" else [])
+                                     [("electro_dragon", 10), ("healer", 3)] if case in ("one_pixel", "two_pixels", "three_pixels") else [])
 
     def test_clipped_selected_electro_requires_two_complete_header_reads(self):
         path = self.root / "tests/fixtures/selected-electro-dragon-adjacent-20261015.png"

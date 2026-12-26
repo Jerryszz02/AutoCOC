@@ -2208,13 +2208,16 @@ class ScreenshotRecognizer:
             from .unit_catalog import recognize_card_identity
 
             for group_left, group_right, anchors in collision_groups:
-                # On 19.32.21 a contour may start at x=16 while the independent
-                # gradient starts at x=15. Include both cards in the same audit.
-                # A larger displacement must reject the group, not leave one
-                # unverified neighbour behind.
-                tolerance = 1 if self.client_version == "19.32.21" else 0
-                recovered = [box for box in boxes if group_left < (box[0] + box[2]) / 2 < group_right]
-                valid = len(recovered) == len(anchors) and all(
+                recovered = sorted(box for box in boxes if group_left < (box[0] + box[2]) / 2 < group_right)
+                # Each quantity and each portrait needs its own non-overlapping
+                # pair of measured edges. Do not infer missing slots from pitch.
+                widths = [b[2]-b[0] for b in recovered]
+                width = float(np.median(widths)) if widths else 0
+                tolerance = round(.035*width) if self.client_version == "19.32.21" else 0
+                valid = (len(recovered) == len(anchors)
+                         and all(abs(w-width) <= width*.1 for w in widths)
+                         and all(0 <= b[0]-a[2] <= .25*width for a, b in zip(recovered, recovered[1:])))
+                valid = valid and all(
                     group_left - tolerance <= box[0] and box[2] <= group_right + tolerance
                     and not any(min(box[2], other[2]) > max(box[0], other[0])
                             for other in recovered if other != box)
@@ -2226,6 +2229,7 @@ class ScreenshotRecognizer:
                                           to_resolution=(1280, 720))[x] for x in (0, 2)) / 2
                             < box[2]) == 1
                     and sum(identity["unit_id"] is not None and identity["version_verified"] is True
+                            and identity.get("template_client_version") == self.client_version
                             and identity["confidence"] >= .97
                             for identity in (recognize_card_identity(
                                 image, box, kind, surface="battle", client_version=self.client_version)
@@ -2528,7 +2532,10 @@ class ScreenshotRecognizer:
                       and math.isfinite(item.confidence) and max(.9, self.ocr_config.confidence_threshold) <= item.confidence <= 1
                       and re.fullmatch(r"[xX×]\s*[0-9]+", item.text.strip())]
             count = counts[0] if len(counts) == 1 else None
-            strip = hsv[597:603, box[0] + 4:box[2] - 4]
+            strip_top = 597
+            if scene == SCENE_ENEMY_VILLAGE and self.client_version == "19.32.21" and box[1] > 597:
+                strip_top = box[1]+2
+            strip = hsv[strip_top:strip_top+6, box[0] + 4:box[2] - 4]
             selected = (strip[:, :, 1] > 60) & (strip[:, :, 0] > 70) & (strip[:, :, 0] < 170)
             hue = float(np.median(strip[:, :, 0][selected])) if selected.any() else None
             kind = "unknown"
@@ -2625,9 +2632,37 @@ class ScreenshotRecognizer:
                                        if count is not None else None)},
             })
             slots[-1]["evidence"]["identity"] = identity
+            if kind == "troop":
+                slots[-1]["evidence"]["header_conflict"] = len(counts) > 1
+                slots[-1]["evidence"]["selection_outline"] = any(
+                    abs(cv2.boundingRect(c)[0]-box[0]) <= 3 and cv2.boundingRect(c)[3] >= 105
+                    and abs(cv2.boundingRect(c)[2]-(box[2]-box[0])) <= 4 for c in outlines)
             if box in spent_neighbors:
                 slots[-1]["evidence"]["spent_left_neighbor"] = spent_neighbors[box]
+        if scene == SCENE_ENEMY_VILLAGE and tuple(self.baseline_resolution) == (1280, 720):
+            from .toolbar import fuse_toolbar
+            slots = fuse_toolbar(image, texts, slots, self.client_version,
+                                 line_reader=line_reader, threshold=threshold)
+        unassigned = False
+        if self.client_version == "19.32.21" and scene in {SCENE_ENEMY_VILLAGE, SCENE_BATTLE}:
+            # A touching/occluded extra card may disappear during overlap
+            # filtering. A surviving blue header is a veto, never a new slot.
+            blue = cv2.inRange(hsv[592:618], (99, 65, 60), (117, 255, 255))
+            for slot in slots:
+                if slot["kind"] == "troop":
+                    left, _, right, _ = slot["bbox"]
+                    blue[:, max(0, left-4):right+4] = 0
+            dense = (blue > 0).mean(axis=0) >= .48
+            for start in np.flatnonzero(np.convolve(dense, np.ones(28), "valid") >= 26):
+                sides = (mask[630:691, max(0, start-18):start+2], mask[630:691, start+56:start+93])
+                if all(side.size and (side > 0).mean(axis=0).max() >= .65 for side in sides):
+                    from .toolbar import blank_gap
+                    if blank_gap(hsv, slots, texts, int(start)):
+                        continue
+                    unassigned = True
+                    break
         return {"phase": "scout" if scene == SCENE_ENEMY_VILLAGE else "active",
+                "unmatched_troop_header": unassigned,
                 "countdown_seconds": parse_countdown(timer.text) if timer is not None else None,
                 "countdown_evidence": asdict(timer) if timer is not None else None,
                 "slots": slots, "missing_slot_means": "unknown_not_zero"}

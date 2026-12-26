@@ -318,8 +318,11 @@ def session_for(config, monkeypatch, scene, observations, board=False):
     plan, _ = gate._config(config, "board" if board else "first", live=True, allow_redacted=not board)
     if not board:
         plan = replace(plan, battle=replace(plan.battle, strategy="edrag_hybrid"))
-    capture = SimpleNamespace(capture_screenshot_artifact=lambda path:
-                              SimpleNamespace(width=2560, height=1440, elapsed_sec=.01))
+    def capture_frame(path):
+        path.write_bytes(b"synthetic")
+        return SimpleNamespace(width=2560, height=1440, elapsed_sec=.01)
+
+    capture = SimpleNamespace(capture_screenshot_artifact=capture_frame)
     recognizer = SimpleNamespace(recognize=lambda path:
         SceneSnapshot(scene, .99, path, {"source_resolution": [2560, 1440], **observations}))
     clicks = []
@@ -564,3 +567,71 @@ def test_ordinary_search_footer_never_authorizes_a_claim(config, monkeypatch):
     with pytest.raises(gate.Refused):
         session.observe()
     assert len(clicks) == 1
+
+
+@pytest.mark.parametrize("stage", ["short-1", "old-01", "new-01"])
+@pytest.mark.parametrize("fault", ["none", "calls", "money", "pending", "duplicate", "strategy", "wrong_battle",
+                                   "out_of_order", "wrong_point"])
+def test_tool_campaign_rechecks_written_ledger_and_input_pairs(tmp_path, stage, fault):
+    from autococ import tool_campaign as campaign
+    stats = write_first(tmp_path)
+    run = stats.run_id
+    file = tmp_path/f"run-{run}.json"
+    payload = json.loads(file.read_bytes())
+    proof = payload["provenance"]
+    metrics = payload["task_results"][-1]["metrics"]
+    zero = dict(gold=0, elixir=0, dark_elixir=0)
+    net = {**zero, "gems": 0, "gold": -1800}
+    proof["single_round"]["net"] = net
+    metrics["inventory_delta"] = net.copy()
+    metrics["settlement_observed"] = {"loot": zero, "bonus": zero}
+    for key in zero:
+        for prefix in ("overflow_", "battle_credited_", "chest_credited_"):
+            metrics[prefix + key] = 0
+    plan = campaign.slice_for(stage)
+    old = stage.startswith("old")
+    calls = proof["hybrid_ai"]["records"]
+    calls[0].update(battle_id="test", opponent=1, reserved_cny=.05, transport_started=True)
+    if old:
+        calls.clear()
+        deploy = metrics["deployment"]
+        deploy["strategy"] = "single_edge"
+        deploy["actions"] = [dict(unit_id=u, before_count=n, issued_placements=n, after_count=0, points=[[2, 3]]*n,
+                                  consumed=n, before_frame=f"b{i}", after_frame=f"a{i}")
+                             for i, (u, n) in enumerate(gate.ROSTER)]
+    events = [dict(kind="search_reserved", cost=1800)]
+    points = [[2, 3]]*17 if old else [p for action in metrics["deployment"]["actions"] for p in action["issued_points"]]
+    for i, point in enumerate([[120, 120]] + points):
+        reason = "Place selected troop along planned line" if old else "Place hybrid troop"
+        pair = dict(input_id=i+1, operation="tap", point=[2*v for v in point])
+        events.extend([dict(kind="tap", scene="battle" if i else "training", point=point,
+                            reason=reason if i else "Recognized attack: attack"),
+                       dict(kind="input_prepared", **pair), dict(kind="input_returned", simulated=False, **pair)])
+    if not old:
+        events += [dict(kind="hybrid_batch", batch=i+1) for i in range(6)]
+    events.append(dict(kind="battle_round_verified"))
+    if fault == "money":
+        metrics["overflow_gold"] = 1
+    if fault == "pending":
+        events.pop(2)
+    if fault == "duplicate":
+        events.append(events[-1])
+    if fault == "strategy":
+        metrics["deployment"]["strategy"] = "other"
+    if fault == "calls":
+        calls.append(dict(kind="battle", outcome="ok", battle_id="test", opponent=1,
+                          reserved_cny=.05, transport_started=True))
+    if fault == "wrong_battle":
+        events[-1]["battle_id"] = "wrong"
+    if fault == "out_of_order":
+        events[2], events[3] = events[3], events[2]
+    if fault == "wrong_point":
+        events[4]["point"] = [321, 455]
+        events[5]["point"] = events[6]["point"] = [642, 910]
+    file.write_text(json.dumps(payload))
+    stats.events_path.write_text("".join(json.dumps({"battle_id": "test", "run": run, **e})+"\n" for e in events))
+    if fault == "none":
+        assert campaign.audit(tmp_path, plan, run)["passed"]
+    else:
+        with pytest.raises(campaign.REFUSED):
+            campaign.audit(tmp_path, plan, run)

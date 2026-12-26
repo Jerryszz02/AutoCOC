@@ -102,7 +102,9 @@ class FlowRunner:
 
     def run_routine(self, routine) -> RunStats:
         from .daily import run_routine
-        return run_routine(self, routine)
+        from .queue_lock import live_guard
+        with live_guard(self.config, campaign=getattr(self, "campaign_reserved", False) is True):
+            return run_routine(self, routine)
 
     def _notify(self, kind: str, **data: object) -> None:
         if self.progress is not None:
@@ -129,6 +131,11 @@ class FlowRunner:
         raise FlowError(f"No task handler for {task!r}")
 
     def run_profile(self, profile_name: str) -> RunStats:
+        from .queue_lock import live_guard
+        with live_guard(self.config):
+            return self._run_profile(profile_name)
+
+    def _run_profile(self, profile_name):
         if profile_name not in self.config.profiles:
             raise FlowError(f"Unknown profile {profile_name!r}")
         profile = self.config.profiles[profile_name]

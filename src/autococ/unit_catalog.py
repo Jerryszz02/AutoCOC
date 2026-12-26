@@ -202,7 +202,10 @@ def recognize_card_identity(
         if crop.size == 0:
             continue
         best = -1.0
-        for scale in (.9, 1.0, 1.1):
+        scales = (.9, 1., 1.1)
+        if kind == "troop" and client_version == "19.32.21" and surface == "battle":
+            scales = (*scales, .95, 1.05)
+        for scale in scales:
             sample = cv2.resize(template, None, fx=scale, fy=scale,
                                 interpolation=cv2.INTER_LINEAR)
             if sample.shape[0] > crop.shape[0] or sample.shape[1] > crop.shape[1]:
@@ -219,6 +222,8 @@ def recognize_card_identity(
         return result
     best, unit_id, _ = candidates[0]
     result["confidence"] = round(best, 5)
+    runner_up = next((s for s, other, _ in candidates if other != unit_id), None)
+    result["identity_margin"] = None if runner_up is None else round(best-runner_up, 5)
     if best < threshold:
         result["reason"] = "below_identity_threshold"
     elif any(best - score < .04 for score, other_id, _ in candidates[1:] if other_id != unit_id):

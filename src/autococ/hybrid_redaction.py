@@ -4,6 +4,10 @@ import cv2
 import numpy as np
 
 
+class PublicLabelUncertain(ValueError):
+    """Only the public castle label could not be localized."""
+
+
 def _castle_label(frame, boxes):
     # Match the second HUD line to its miniature on the map. Use only this
     # frame's pixels, never the string, a saved emblem or a fixed castle ROI.
@@ -15,15 +19,15 @@ def _castle_label(frame, boxes):
         heading = frame[42:57, 65:160]
         if (np.count_nonzero(heading.min(axis=2) >= 155) > 12
                 or np.count_nonzero(heading.max(axis=2) >= 200) > 12):
-            raise ValueError("Unresolved scout heading")
+            raise PublicLabelUncertain("Unresolved scout heading")
         return None
     if len(rows) != 1 or not 105 <= rows[0] <= 350:
-        raise ValueError("Ambiguous scout heading")
+        raise PublicLabelUncertain("Ambiguous scout heading")
 
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     reference = gray[38:63, 65:rows[0]-3]
     if reference.std() < 25:
-        raise ValueError("Insufficient scout heading contrast")
+        raise PublicLabelUncertain("Insufficient scout heading contrast")
     # Search past the crop edges too. A label can be outside the crop
     # while the shield above it is still visible.
     peaks = []
@@ -44,7 +48,7 @@ def _castle_label(frame, boxes):
     score, x, y, width = max(peaks)
     if score < .62 or any(s > score-.06 and (abs(u-x) > 16 or abs(v-y) > 12)
                           for s, u, v, _ in peaks):
-        raise ValueError("Unconfirmed scout label")
+        raise PublicLabelUncertain("Unconfirmed scout label")
     return x, y, width
 
 
@@ -80,11 +84,18 @@ def _cover(image, x, y, width, *, partial=False):
     image[max(y-34, 0):y+1, max(x-badge, 0):x+badge+1] = 0
 
 
-def private_battle_crop(frame, boxes, bounds):
+def private_battle_crop(frame, boxes, bounds, *, public_names=False, audit=None):
     """Return a masked copy before drawing any public direction/zone markers."""
     if frame.shape != (720, 1280, 3) or not boxes:
         raise ValueError("Missing normalized scout evidence")
-    castle = _castle_label(frame, boxes)
+    try:
+        castle = _castle_label(frame, boxes)
+    except PublicLabelUncertain:
+        if not public_names:
+            raise
+        castle = None
+        if audit is not None:
+            audit["public_label"] = "unresolved"
     safe = frame.copy()
     safe[:285, :302] = safe[:285, 978:] = 0
     safe[430:, :229] = safe[430:, 1051:] = 0

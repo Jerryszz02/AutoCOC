@@ -1,0 +1,557 @@
+"""One explicitly invoked step of the 1+3 and alternating comparison campaign."""
+from __future__ import annotations
+
+import argparse
+from dataclasses import replace
+from decimal import Decimal
+import hashlib
+import json
+from pathlib import Path
+import re
+import time
+from uuid import uuid4
+
+from . import hybrid_acceptance as prior
+from .config import load_config
+from .deepseek_client import RESERVE_CNY
+from .hybrid_battle import verified_hybrid_battle
+from .preflight import offline
+from .queue_lock import live_guard
+from .routine_config import TaskSpec, GoalConfig, RoutineConfig
+from .single_round import (PRICE, ROOT, ROSTER, SingleRunner, RoundSession, inventory,
+                           prepare_queue, verified_battle)
+
+STEPS = tuple(f"short-{i}" for i in range(1, 5)) + tuple(
+    f"{name}-{i:02}" for i in range(1, 11) for name in ("old", "new"))
+REFUSED = prior.Refused
+RUN = r"\d{8}-\d{6}-\d{6}-[0-9a-f]{8}"
+
+
+def directory():
+    root = Path.home()/".autococ/tool-acceptance-20261226"
+    if root.resolve() != root or PRICE != 1800:
+        raise REFUSED("目录重定向或单价变化")
+    return root
+
+
+def read(path):
+    if not path.is_file() or path.resolve() != path:
+        raise REFUSED("缺少本机验收凭据或路径重定向")
+    return json.loads(path.read_bytes())
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def historical(old):
+    """Both paid failures remain failures. Never refund the latency/first/replacement slots."""
+    if (old/"active.lock").exists() or (old/"follow.reserved.json").exists():
+        raise REFUSED("原批中断或出现未知后续记录")
+    total = Decimal(0)
+    first = None
+    for key, count in (("latency", 12), ("first", 2), ("replacement-first", 2)):
+        mark = read(old/f"{key}.reserved.json")
+        if (mark["requests"] != count or mark["cny"] != str(RESERVE_CNY*count)
+                or mark["stage"] != ("latency" if key == "latency" else "first")
+                or mark["searches"] != (0 if key == "latency" else 2)
+                or mark["gold"] != PRICE*mark["searches"]):
+            raise REFUSED("原批预占不符")
+        total += Decimal(mark["cny"])
+        if key == "latency":
+            continue
+        result = read(old/f"{key}.result.json")
+        run = result["run_id"]
+        if not re.fullmatch(RUN, run) or result["passed"] is not False or result["stage"] != "first":
+            raise REFUSED("原批结果不符")
+        if first is None:
+            first = run
+        elif run == first or mark.get("replacement_for") != first:
+            raise REFUSED("补测归属不符")
+        review = read(old/f"review-{run}/receipt.json")
+        path = old/f"run-{run}.json"
+        report = read(path)
+        initial = report["provenance"]["single_round"]["initial"]
+        if (review["run"] != run or report["run_id"] != run or report["mode"] != "live"
+                or report["battles_completed"] != 0 or review["report_sha256"] != digest(path)
+                or review["complete"] is not False or review["deployment_attempts"] != 0
+                or review["paid_searches"] != 1 or review["game_gold"] != PRICE
+                or review["initial"] != initial or review["final"] != {**initial, "gold": initial["gold"]-PRICE}):
+            raise REFUSED("旧批失败核账不完整")
+    return total
+
+
+def slice_for(stage, games=""):
+    if stage not in STEPS or games not in ("", "current", "accept_one") or games and stage.startswith("short"):
+        raise REFUSED("阶段或竞赛范围无效")
+    legacy = stage.startswith("old")
+    calls = (0 if legacy else 2) + (2 if games else 0)
+    return dict(stage=stage, games=games, strategy="single_edge" if legacy else "edrag_hybrid",
+                battles=1, searches=2, gold=2*PRICE, requests=calls, cny=str(calls*RESERVE_CNY))
+
+
+def prepare(path, stage, games, live):
+    from .daily import validate_routine_files
+    base = load_config(path)
+    plan = slice_for(stage, games)
+    ai = base.hybrid_ai
+    hybrid = plan["strategy"] == "edrag_hybrid"
+    if live and (base.runtime.dry_run or base.stop.max_runs < 1 or hybrid and not ai.battle_enabled
+                 or games and not ai.activity_enabled):
+        raise REFUSED("原配置未授权此阶段")
+    if plan["requests"] > ai.max_requests or Decimal(plan["cny"]) > Decimal(str(ai.max_cost_cny)):
+        raise REFUSED("单次配置预算不足")
+    duration = min(base.stop.max_duration_sec, 900)
+    task = TaskSpec("trial", "clan_games" if games else "resources", games_mode=games,
+                    strategy="edrag_hybrid" if hybrid else "two_edge",
+                    strategy_file="" if hybrid else str(ROOT/"strategies/single_edge.toml"),
+                    goal=GoalConfig() if games else GoalConfig(battles=1),
+                    max_duration_sec=duration, max_searches=2, max_battles=1)
+    routine = RoutineConfig((task,), max_searches=2, max_gold=PRICE*2, max_duration_sec=duration)
+    prepared = prepare_queue(replace(base, routine=routine,
+        runtime=replace(base.runtime, dry_run=not live, report_dir=directory(), screenshot_dir=directory()/"frames"),
+        stop=replace(base.stop, max_runs=1), hybrid_ai=replace(ai, battle_enabled=hybrid,
+            activity_enabled=bool(games), max_requests=plan["requests"] or 1,
+            max_cost_cny=float(Decimal(plan["cny"]) or RESERVE_CNY))))
+    validate_routine_files(prepared, prepared.routine)
+    return prepared, ai
+
+
+def account(frame, reference):
+    """Compare the local player HUD to the reviewed account. Never return or log its text."""
+    from .hybrid_samples_capture import _check_home
+    _check_home(reference.read_bytes(), frame.screenshot_path.read_bytes())
+
+
+def reference_home():
+    old = prior._campaign_directory()
+    run = read(old/"first.result.json")["run_id"]
+    if not re.fullmatch(RUN, run):
+        raise REFUSED("原批编号无效")
+    with (old/run/"events.jsonl").open("rb") as stream:
+        for line in stream:
+            event = json.loads(line)
+            if event["kind"] == "observation" and event["scene"] == "village":
+                return old/run/"frames"/Path(event["frame"]).name
+    raise REFUSED("原批主村参考缺失")
+
+
+class TrialSession(prior.AcceptanceSession):
+    campaign_trial = True
+
+    def check_device(self):
+        self.check_deadline()
+        target = self.reader.binding[0]
+        if (self.native is None or self.native.closed or self.capture.adb is not self.reader.adb
+                or self.capture.serial != self.reader.serial
+                or (self.client_version, self.client_version_code) != ("19.32.21", 190032022)
+                or (self.capture.input_display_id, self.capture.screenshot_display_id)
+                   != (target.logical_id, target.physical_id)
+                or self.reader._binding() != self.reader.binding):
+            self._deny("游戏进程或前台显示绑定变化")
+        self.check_deadline()
+
+    def observe(self, *args, **kwargs):
+        frame = super().observe(*args, **kwargs)
+        if frame.scene == "village":
+            account(frame, reference_home())
+        return frame
+
+    @property
+    def games(self):
+        return self.config.routine.tasks[0].games_mode
+
+    def _search_ready(self):
+        if self.config.battle.strategy == "edrag_hybrid":
+            return super()._search_ready()
+        self.check_deadline()
+        if (self.board or self.config.hybrid_ai.battle_enabled
+                or Path(self.config.battle.strategy_file) != ROOT/"strategies/single_edge.toml"):
+            self._deny("旧单边策略不匹配")
+
+    def tap(self, snapshot, point, *, reason):
+        self._guard(snapshot)
+        if not self.board and self.pending.action == "battle" and snapshot.scene == "village":
+            from .resource_capacity import _LAYOUT
+            for name, (target, *_) in _LAYOUT.items():
+                if tuple(point) == tuple(target) and reason == f"Open {name} balance detail":
+                    return RoundSession.tap(self, snapshot, point, reason=reason)
+                if (tuple(point) == (980, 12) and reason == f"Close verified {name} balance detail"
+                        and self._active_resource_capacity == {
+                            "resource": name, "input_generation": self._input_attempt_generation}):
+                    self._active_resource_capacity = None
+                    return RoundSession.tap(self, snapshot, point, reason=reason)
+        if not self.board and self.games and self.pending.action != "battle":
+            if (not self.pending.action and (snapshot.scene, reason) in {("village", "Open event list"), ("goal_panel", "View Clan Games")}
+                    or snapshot.scene == "goal_panel" and self.games == "accept_one" and (
+                        not self.pending.action and re.fullmatch(r"Inspect Clan Games C[1-9]\d?", reason)
+                        or reason == "Accept verified Clan Games challenge"
+                        and self.pending.action == "clan_games_accept")):
+                return RoundSession.tap(self, snapshot, point, reason=reason)
+        if (not self.board and not self.config.hybrid_ai.battle_enabled and self.pending.action == "battle"
+                and snapshot.scene in {"enemy_village", "battle"}
+                and (reason in {"Reveal current deployment boundaries", "Place selected troop along planned line"}
+                     or reason in {f"Select identified troop {u}" for u, _ in ROSTER})):
+            return RoundSession.tap(self, snapshot, point, reason=reason)
+        super().tap(snapshot, point, reason=reason)
+
+    def close_verified_resource_tooltip(self, snapshot, resource, point, proof):
+        self._guard(snapshot)
+        self.check_device()
+        if self.board or self.pending.action != "battle" or snapshot.observations.get("repeated_pixels"):
+            self._deny("禁止关闭非本场已验证的库存提示")
+        return super().close_verified_resource_tooltip(snapshot, resource, point, proof)
+
+    def back(self, snapshot, *, reason):
+        if (not self.board and self.games and not self.pending.action and snapshot.scene == "goal_panel"
+                and reason in {"Close Clan Games", "Close event list"}):
+            return RoundSession.back(self, snapshot, reason=reason)
+        super().back(snapshot, reason=reason)
+
+    def swipe_event_list(self, snapshot):
+        if self.games and not self.pending.action:
+            return RoundSession.swipe_event_list(self, snapshot)
+        super().swipe_event_list(snapshot)
+
+
+class TrialRunner(prior.AcceptanceRunner):
+    def _connect(self, config, adb, serial, directory, **options):
+        from .hybrid_samples_capture import _Reader
+        reader = _Reader(config)
+        options["launch"] = False
+        session = TrialSession.connect(config, reader.adb, reader.serial, directory, **options)
+        session.reader = reader
+        target = reader.binding[0]
+        if (session.capture.input_display_id, session.capture.screenshot_display_id) != (
+                target.logical_id, target.physical_id):
+            session.close()
+            raise REFUSED("输入与截图显示器不一致")
+        return session
+
+    def _handler(self, task):
+        if task not in ("launch", "battle"):
+            raise REFUSED("验收任务越界")
+        return SingleRunner._handler(self, task)
+
+
+def verify_ledger(metrics, summary):
+    before, after = summary["initial"], summary["final"]
+    for name in ("gold", "elixir", "dark_elixir", "gems"):
+        change = after[name]-before[name]
+        if (any(type(v) is not int or v < 0 for v in (before[name], after[name]))
+                or change != summary["net"][name] or change != metrics["inventory_delta"][name]):
+            raise REFUSED("库存变化无法复算")
+        if name == "gems":
+            if change:
+                raise REFUSED("宝石变化")
+            continue
+        fee = metrics["search_cost_gold"] if name == "gold" else 0
+        received = metrics[f"battle_credited_{name}"]
+        overflow = metrics[f"overflow_{name}"]
+        settlement = metrics["settlement_observed"]
+        loot = settlement["loot"][name]
+        bonus = settlement["bonus"][name]
+        if (any(type(v) is not int or v < 0 for v in (received, overflow, loot, bonus))
+                or change != received-fee or received+overflow != loot+bonus
+                or metrics[f"chest_credited_{name}"] != 0
+                or overflow and metrics["resource_capacity_evidence"][name]["capacity"] != after[name]):
+            raise REFUSED("战利品、溢出或搜敌费用不符")
+
+
+def audit(root, plan, run):
+    if not re.fullmatch(RUN, run):
+        raise REFUSED("运行编号无效")
+    path = root/f"run-{run}.json"
+    report = read(path)
+    proof = report["provenance"]
+    summary = proof["single_round"]
+    rows = report["task_results"]
+    metrics, = [r["metrics"] for r in rows if r["metrics"].get("receipt_kind") == "battle"]
+    records = proof.get("hybrid_ai", {}).get("records", [])
+    hybrid = plan["strategy"] == "edrag_hybrid"
+    verifier = verified_hybrid_battle if hybrid else verified_battle
+    log = root/run/"events.jsonl"
+    verify_ledger(metrics, summary)
+    advice = [r for r in records if r["kind"] == "battle"]
+    if (metrics["deployment"]["strategy"] != plan["strategy"]
+            or metrics["victory"] != (metrics["stars"] > 0)
+            or len(advice) > metrics["search_count"]
+            or any(r["battle_id"] != metrics["battle_id"] for r in advice)
+            or len(set(r["opponent"] for r in advice)) != len(advice)
+            or any(r["transport_started"] is not True or Decimal(str(r["reserved_cny"])) != RESERVE_CNY
+                   for r in records)):
+        raise REFUSED("策略或模型调用核对失败")
+    if (report["mode"] != "live" or report["run_id"] != run or report["profile"] != "daily"
+            or report["failures"] or report["battles_completed"] != 1 or report["goals_completed"] != 1
+            or report["events_path"] != str(log) or proof["errors"] or not proof["source_fingerprint_sha256"]
+            or summary["completed"] != ["launch", "battle"] or summary["core_complete"] is not True
+            or any(r["status"] != "succeeded" for r in rows) or not verifier(metrics, 2)
+            or metrics["resources_before"] != summary["initial"] or metrics["resources_after"] != summary["final"]
+            or summary["initial"]["gems"] != summary["final"]["gems"] or summary["net"]["gems"] != 0
+            or metrics.get("battle_reward") or metrics.get("star_bonus")
+            or metrics["search_count"] not in (1, 2) or metrics["search_cost_gold"] != PRICE*metrics["search_count"]
+            or len(records) > plan["requests"] or any(r["outcome"] != "ok" for r in records)
+            or any(r["kind"] not in (["battle", "activity"] if plan["games"] else ["battle"]) for r in records)
+            or bool(advice) != hybrid):
+        raise REFUSED("战斗、调用或库存核验失败")
+    events = [json.loads(line) for line in log.read_bytes().splitlines()]
+    def of(kind):
+        return [e for e in events if e["kind"] == kind]
+    taps = of("tap")
+    commands = [e for e in of("input_returned") if e["operation"] == "tap"]
+    placements = [e for e in taps if e["reason"].startswith(("Place hybrid ", "Place selected troop along planned line"))]
+    paid = [e for e in taps if (e["scene"] == "training" and e["reason"].startswith("Recognized attack: "))
+            or (e["scene"] == "enemy_village" and e["reason"].startswith("Recognized next: "))]
+    if (len(placements) != 17 or len(paid) != metrics["search_count"]
+            or any(e["battle_id"] != metrics["battle_id"] for e in placements+paid)
+            or [[2*x, 2*y] for x,y in (e["point"] for e in taps)] != [e["point"] for e in commands]
+            or [e["point"] for e in placements] != [
+                p for action in metrics["deployment"]["actions"]
+                for p in action["issued_points" if hybrid else "points"]]):
+        raise REFUSED("搜敌或投兵输入与回执不符")
+    returned = of("input_returned")
+    if (not returned or of("input_unknown") or of("acceptance_stop") or of("battle_verified")
+            or any(e["run"] != run for e in events)
+            or any(e["battle_id"] != metrics["battle_id"] for e in of("search_reserved")+of("hybrid_batch"))
+            or any(e["simulated"] for e in returned)
+            or [(e["kind"], e["input_id"]) for e in events if e["kind"] in {"input_prepared", "input_returned"}]
+            != [(kind, i) for i in range(1, len(returned)+1) for kind in ("input_prepared", "input_returned")]
+            or [(e["operation"], e["point"]) for e in of("input_prepared")] != [
+                (e["operation"], e["point"]) for e in returned]
+            or [e["cost"] for e in of("search_reserved")] != [PRICE]*metrics["search_count"]
+            or [e["battle_id"] for e in of("battle_round_verified")] != [metrics["battle_id"]]
+            or [e["batch"] for e in of("hybrid_batch")] != (list(range(1, 7)) if hybrid else [])):
+        raise REFUSED("动作事件不完整")
+    if plan["games"]:
+        games, = [r["metrics"] for r in rows if r["metrics"].get("receipt_kind") == "clan_games"]
+        if (games["battle_ids"] != [metrics["battle_id"]] or games["games_mode"] != plan["games"]
+                or games["challenges_accepted"] != int(plan["games"] == "accept_one")
+                or games["challenges_completed"] != 1 or games["personal_score"] <= games["initial_score"]
+                or games["returned_home"] is not True):
+            raise REFUSED("竞赛计分未核实")
+    return dict(run=run, stage=plan["stage"], passed=True, searches=metrics["search_count"],
+                gold=metrics["search_cost_gold"], requests=len(records), source=proof["source_fingerprint_sha256"],
+                report=digest(path), events=digest(log))
+
+
+def check_history(root, plan, reviewed, ai, fingerprint, old_cost):
+    """Replay every previous receipt. No stage may be recreated, skipped or refunded."""
+    stage = plan["stage"]
+    index = STEPS.index(stage)
+    if (root/"active.lock").exists() or (root.parent/"single-pending.json").exists():
+        raise REFUSED("验收中断或仍有未决操作")
+    expected = set(STEPS[:index])
+    for kind in ("reserved", "result"):
+        if {p.name.split(".")[0] for p in root.glob(f"*.{kind}.json")} != expected:
+            raise REFUSED("已预占、存在失败中断或阶段顺序不符")
+    cost = old_cost + Decimal(plan["cny"])
+    previous = None
+    current_done = False
+    for key in STEPS[:index]:
+        mark = read(root/f"{key}.reserved.json")
+        step = slice_for(key, mark["games"])
+        result = read(root/f"{key}.result.json")
+        if (mark != step or result.get("passed") is not True or result["source"] != fingerprint
+                or result != audit(root, step, result["run"])):
+            raise REFUSED("前序凭据或版本不符")
+        previous = result["run"]
+        cost += Decimal(step["cny"])
+        current_done |= step["games"] == "current"
+    if index == 0:
+        if not reviewed or not re.fullmatch("[a-f0-9]{32}", reviewed):
+            raise REFUSED("首场需要人工复核只读编号")
+        sample_path = root/f"sample-{reviewed}.json"
+        sample = read(sample_path)
+        if (read(root/f"readonly-{reviewed}.json") != dict(run=reviewed, passed=True, source=fingerprint,
+                                                         evidence=digest(sample_path))
+                or sample["version"] != "19.32.21" or len(sample["samples"]) != 2
+                or any(row["adb"] != digest(root/f"readonly-{reviewed}-{i}.png")
+                       or row["native"] != digest(root/f"readonly-{reviewed}/frames/{i+1:05}-readonly.png")
+                       for i, row in enumerate(sample["samples"]))):
+            raise REFUSED("只读凭据不匹配")
+    elif not reviewed or previous != reviewed:
+        raise REFUSED("需人工复核前一场并提交对应编号")
+    if plan["games"] == "accept_one" and not current_done:
+        raise REFUSED("需先完成并核清适合的已接挑战")
+    if (not cost.is_finite() or old_cost != Decimal("0.80") or cost > min(Decimal("20"), Decimal(str(ai.max_cost_cny)))
+            or plan["requests"] > ai.max_requests or 2*(index+1) > 48 or 2*(index+1)*PRICE > 86400):
+        raise REFUSED("累计预算不足")
+    return cost
+
+
+def readonly(config, fingerprint):
+    from .hybrid_samples_capture import _check_home
+    root = directory()
+    run = uuid4().hex
+    with live_guard(config):
+        if (root/"active.lock").exists():
+            raise REFUSED("验收中断，需先复核")
+        started = time.monotonic()
+        session = TrialRunner(config)._connect(config, None, None, root/f"readonly-{run}")
+        try:
+            details = read_samples(session, root, run, _check_home)
+        finally:
+            session.close()
+        prior._save(root/f"sample-{run}.json", dict(version="19.32.21", samples=details,
+                                                   elapsed_ms=round((time.monotonic()-started)*1000)))
+        result = dict(run=run, passed=True, source=fingerprint, evidence=digest(root/f"sample-{run}.json"))
+        prior._save(root/f"readonly-{run}.json", result)
+        return result
+
+
+def read_samples(session, root, run, check_home):
+    reader = session.reader
+    reference = reference_home().read_bytes()
+    details = []
+    samples = []
+    for i in range(2):
+        start = time.monotonic()
+        stamp, data = reader.read()
+        check_home(reference, data)
+        path = root/f"readonly-{run}-{i}.png"
+        with path.open("xb") as stream:
+            stream.write(data)
+        adb_frame = session.recognizer.recognize(path)
+        session.check_device()
+        native = session.observe("readonly")
+        session.check_device()
+        if (native.scene != "village" or adb_frame.scene != "village"
+                or native.observations.get("repeated_pixels") or native.observations.get("village_type") != "home"
+                or inventory(native) != inventory(adb_frame) or session.action_count != 0):
+            raise REFUSED("原生采集与指定显示画面不符")
+        samples.append((stamp, hashlib.sha256(data).digest(), inventory(native)))
+        details.append(dict(at=stamp, adb=digest(path), native=digest(native.screenshot_path),
+                            elapsed_ms=round((time.monotonic()-start)*1000)))
+    if samples[0][0] >= samples[1][0] or samples[0][1] == samples[1][1] or samples[0][2] != samples[1][2]:
+        raise REFUSED("两帧采集时间、画面变化或库存不符")
+    return details
+
+
+def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, allow_games=False,
+        check_ledger=False):
+    from .daily import validate_routine_files
+    from .clan_games_scene import Profile
+    root = directory()
+    if check_ledger and live:
+        raise REFUSED("台账预检不可与实机同时使用")
+    if stage in ("readonly", "board"):
+        if games or reviewed or allow_scout or allow_games:
+            raise REFUSED("只读阶段不接受战斗或外发参数")
+        config, _ = prior._config(path, "board", live=live, allow_redacted=False)
+        config = replace(config, runtime=replace(config.runtime, report_dir=root, screenshot_dir=root/"frames"))
+        plan = dict(stage=stage, battles=0, searches=0, gold=0, requests=0, cny="0.00")
+    else:
+        config, ai = prepare(path, stage, games, live)
+        plan = slice_for(stage, games)
+    validate_routine_files(config, config.routine)
+    check = offline(config)
+    fingerprint = check["fingerprint"]
+    if not live:
+        if stage in STEPS:
+            if plan["strategy"] == "edrag_hybrid" and not ai.battle_enabled:
+                check["blockers"].append("主配置未启用混合战斗")
+            if games and not ai.activity_enabled:
+                check["blockers"].append("主配置未启用竞赛分析")
+            if load_config(path).runtime.dry_run:
+                check["blockers"].append("主配置仅允许预演")
+        history = "not_checked"
+        if check_ledger:
+            previous = historical(prior._campaign_directory())
+            history = dict(old_cny=str(previous), old_searches=2, old_gold=3600)
+            if stage in STEPS:
+                cost = check_history(root, plan, reviewed, ai, fingerprint, previous)
+                history["including_next_cny"] = str(cost)
+        return dict(mode="dry-run", plan=plan, checks=check, history=history, device=False)
+    if check["blockers"] or not fingerprint:
+        raise REFUSED("预检未通过，请先查看离线报告")
+    old_cost = historical(prior._campaign_directory())
+    if stage == "readonly":
+        return readonly(config, fingerprint)
+    if stage == "board":
+        if (root/"active.lock").exists():
+            raise REFUSED("验收中断，需先复核")
+        stats = TrialRunner(config).run_routine(config.routine)
+        result = prior._audit(root, "board", stats.run_id)
+        profile = Profile.load(stats_session(config))
+        result["actions_calibrated"] = bool(profile and profile.actions)
+        if result["actions_calibrated"]:
+            result["calibration"] = digest(config.source_path.resolve().parent/"reports/clan-games.local.json")
+        prior._save(root/f"board-{stats.run_id}.json", result)
+        return result
+    if (plan["strategy"] == "edrag_hybrid") != allow_scout or bool(games) != bool(allow_games):
+        raise REFUSED("需要与本场匹配的外发许可")
+    if games:
+        profile = Profile.load(stats_session(config))
+        if not profile or not profile.actions:
+            raise REFUSED("当期竞赛未校准")
+        calibration = digest(config.source_path.resolve().parent/"reports/clan-games.local.json")
+        def verified_board(path):
+            receipt = read(path)
+            if receipt.get("calibration") != calibration:
+                return False
+            run_id = receipt["run_id"]
+            expected = prior._audit(root, "board", run_id)
+            return (receipt == dict(expected, calibration=calibration, actions_calibrated=True)
+                    and read(root/f"run-{run_id}.json")["provenance"]["source_fingerprint_sha256"] == fingerprint)
+        if not any(verified_board(p) for p in root.glob("board-*.json")):
+            raise REFUSED("缺少与当期校准一致的读板记录")
+    if plan["requests"]:
+        prior._key(config.hybrid_ai, activity_only=not allow_scout)
+    cost = check_history(root, plan, reviewed, ai, fingerprint, old_cost)
+    # Exclusive across processes even before runner creation. A crash leaves
+    # this marker, a handled failure keeps the full reservation and result.
+    lock = root/"active.lock"
+    prior._save(lock, {"stage": stage})
+    result = dict(stage=stage, passed=False)
+    try:
+        prior._save(root/f"{stage}.reserved.json", plan)
+        try:
+            runner = TrialRunner(config)
+            runner.campaign_reserved = True
+            stats = runner.run_routine(config.routine)
+            result["run"] = stats.run_id
+            if (stats.failures or (root.parent/"single-pending.json").exists()
+                    or stats.battles_completed != 1):
+                return result
+            receipt = audit(root, plan, stats.run_id)
+            if receipt["source"] != fingerprint:
+                raise REFUSED("运行源码与预检不符")
+            result = receipt
+            return {**result, "reserved_cny": str(cost)}
+        finally:
+            prior._save(root/f"{stage}.result.json", result)
+    finally:
+        lock.unlink()
+
+
+def stats_session(config):
+    from types import SimpleNamespace
+    return SimpleNamespace(config=config, client_version="19.32.21")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="工具验收，每次最多一场，默认离线", allow_abbrev=False)
+    parser.add_argument("stage", choices=("readonly", "board", *STEPS))
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--reviewed")
+    parser.add_argument("--check-ledger", action="store_true")
+    parser.add_argument("--allow-scout", action="store_true")
+    parser.add_argument("--allow-games", action="store_true")
+    parser.add_argument("--games", choices=("current", "accept_one"), default="")
+    args = parser.parse_args(argv)
+    try:
+        result = run(args.stage, args.config, live=args.live, reviewed=args.reviewed,
+                     games=args.games, allow_scout=args.allow_scout, allow_games=args.allow_games,
+                     check_ledger=args.check_ledger)
+        print(json.dumps(result, ensure_ascii=False, default=str, indent=2))
+        if args.check_ledger and result["checks"]["blockers"]:
+            return 2
+        return 0 if result.get("passed", True) else 1
+    except REFUSED as exc:
+        print(str(exc))
+    except KeyboardInterrupt:
+        print("用户停止，不得自动重试")
+    except Exception as exc:
+        print(f"验收停止（{type(exc).__name__}），请核对本机记录")
+    return 2

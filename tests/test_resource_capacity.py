@@ -142,11 +142,14 @@ class CapacityTests(unittest.TestCase):
         sent = []
         session = GameSession.__new__(GameSession)
         session.client_version, session.client_version_code = "18.647.2", 180647003
+        session._binding = None
+        session._uncertain_input = False
         session.config = SimpleNamespace(game=SimpleNamespace(baseline_resolution=(1280, 720),
                                                               package_name="com.supercell.clashofclans"),
-                                         runtime=SimpleNamespace(step_timeout_sec=5))
+                                         runtime=SimpleNamespace(step_timeout_sec=5, dry_run=False))
         session.capture = SimpleNamespace(adb=object(), serial="fake", input_display_id=1)
         session.context = SimpleNamespace(capture=session.capture, screen_resolution=(2560, 1440),
+                                          _scale_point=lambda p: tuple(2*v for v in p),
                                           tap_xy=lambda *args, **kwargs: sent.append((args, kwargs)))
         session.recognizer = SimpleNamespace(provider=provider)
         session.last_snapshot = detail

@@ -55,6 +55,46 @@ class SessionTests(unittest.TestCase):
         self.recognizer.recognize.side_effect = lambda path: SceneSnapshot("village", 0.95, Path(path))
         self.session = GameSession(self.config, self.capture, self.recognizer, self.root / "run")
 
+    def test_binding_swaps_or_opaque_capture_veto_device_input(self):
+        import numpy as np
+        self.session.single_round = True
+        self.capture.native = self.session.native
+        self.capture.screenshot_display_id = "20"
+        self.session._binding = ("test-device", 2, "20", self.session.native)
+        pixels = np.zeros((1440, 2560, 3), np.uint8)
+        with patch("autococ.images.read_frame", return_value=pixels):
+            with self.assertRaises(FlowError):
+                self.session.observe()
+            pixels[:, 300:600] = 255
+            self.session.observe()
+            duplicate = self.session.observe()
+            with self.assertRaises(FlowError):
+                self.session.tap(duplicate, (2, 2), reason="frozen")
+        for attribute, value in (("input_display_id", 3), ("screenshot_display_id", "21"),
+                                 ("serial", "another"), ("native", object())):
+            with self.subTest(attribute=attribute), patch.object(self.capture, attribute, value):
+                with self.assertRaises(FlowError), self.session.device_call("tap"):
+                    self.fail("swapped binding")
+        self.assertEqual(self.session.action_count, 0)
+        self.assertFalse(any(e["kind"] == "input_prepared" for e in self.events()))
+
+    def test_stop_after_intent_flush_prevents_call(self):
+        self.session.stop_event = Event()
+        with patch.object(self.session, "event", side_effect=lambda *a, **kw: self.session.stop_event.set()):
+            with self.assertRaises(StopRequested), self.session.device_call("tap"):
+                self.fail("input after stop")
+        self.assertEqual(self.session.action_count, 0)
+
+    def test_unknown_call_is_never_reissued_even_after_observing(self):
+        with self.assertRaises(TimeoutError), self.session.device_call("tap"):
+            raise TimeoutError
+        self.session.observe()
+        with self.assertRaisesRegex(FlowError, "uncertain"), self.session.device_call("tap"):
+            self.fail("input repeated")
+        self.assertEqual([r["kind"] for r in self.events() if r["kind"].startswith("input_")],
+                         ["input_prepared", "input_unknown"])
+        self.assertEqual(0, self.session.action_count)
+
     def capture_frame(self, path: Path) -> ScreenshotCapture:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"test-frame-" + path.name.encode("ascii"))
@@ -558,10 +598,11 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(before.screenshot_path.is_file())
         self.assertTrue(after.screenshot_path.is_file())
         events = self.events()
-        self.assertEqual([event["kind"] for event in events], ["observation", "tap", "observation"])
+        self.assertEqual([event["kind"] for event in events], ["observation", "tap", "input_prepared", "input_returned", "observation"])
         self.assertEqual(events[1]["frame"], str(before.screenshot_path))
         self.assertEqual(events[1]["point"], [100, 200])
-        self.assertEqual(events[2]["frame"], str(after.screenshot_path))
+        self.assertEqual(events[2]["input_id"], events[3]["input_id"])
+        self.assertEqual(events[4]["frame"], str(after.screenshot_path))
         self.assertEqual(self.session.action_count, 1)
 
     def test_failed_adb_does_not_increment_completed_action_count(self) -> None:
@@ -577,7 +618,8 @@ class SessionTests(unittest.TestCase):
         self.session.swipe(snapshot, (180, 200), (180, 600), reason="scan old requests")
         self.assertEqual(self.adb.run.call_args.args[0],
                          ["shell", "input", "-d", "2", "swipe", "360", "400", "360", "1200", "500"])
-        event = self.events()[-1]
+        event, prepared, returned = self.events()[-3:]
+        self.assertEqual([prepared["kind"], returned["kind"]], ["input_prepared", "input_returned"])
         self.assertEqual(event["kind"], "swipe")
         self.assertEqual(event["frame"], str(snapshot.screenshot_path))
         self.assertEqual(event["start"], [180, 200])

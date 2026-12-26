@@ -1,11 +1,12 @@
 # DeepSeek 战前选边与竞赛识别
 
-战斗和竞赛各自授权，共享一个 GameSession 的次数、费用和在途请求。两项默认关闭。旧公告恢复有独立开关。配置只存环境变量名，密钥只在发送时从进程环境读取。主配置示例如下。
+战斗和竞赛各自授权，共享一个 GameSession 的次数、费用和在途请求。两项默认关闭。旧公告恢复有独立开关。配置只存环境变量名，离线预检只看环境变量是否存在，实机在模型授权检查和发送时读取进程环境。主配置示例如下。
 
 ```toml
 [hybrid_ai]
 battle_enabled = false
 activity_enabled = false
+strict_scout_names = false
 max_requests = 20
 max_cost_cny = 1.0
 api_key_env = "DEEPSEEK_API_KEY"
@@ -17,7 +18,8 @@ api_key_env = "DEEPSEEK_API_KEY"
 
 按 [图像输入](https://api-docs.deepseek.com/zh-cn/guides/vision/)、[非思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)、[JSON 输出](https://api-docs.deepseek.com/zh-cn/guides/json_mode/) 和 [对话接口](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/) 实现。固定 HTTPS POST 到 `api.deepseek.com/chat/completions`，使用 `deepseek-flash`、`thinking.type=disabled`、`json_object` 和一张内联 PNG。不跟随重定向、不重试、不提供工具。2026-12-26 已用 12 张复核过的脱敏历史阵图完成[联网计时](PROGRESS.md)。外发前仍需确认[当前定价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)符合本机预算。
 
-- 战前只接收已核实的侦察帧。按 1280×720 基准保留中央 1080×418，遮掉边缘面板并用独立本地 RapidOCR 检测器遮盖文字框。黄色标方向，红色标防区。支持 2560×1440 和 1280×720 源图。OCR 无证据、区域异常、编号重叠均不发。遮挡可能漏掉小字，也可能遮住关键建筑，首次授权前应在本机检查裁剪结果。
+- 仅战前用途允许裁片残留公开游戏名、部落名或徽章。默认继续遮挡定位到的文字和徽章。只有公开名定位不确定可继续，`strict_scout_names = true` 时也会阻断。两种模式都检查账号标识、聊天、登录、支付、通知等敏感线索。定位失败的例外不适用于未知错误、竞赛和异常恢复。自动检测可能漏识或误拒，不能据此把任意历史图片作为侦察画面发送。
+- 战前只接收已核实的侦察帧。按 1280×720 基准保留中央 1080×418，遮掉边缘面板并用独立本地 RapidOCR 检测器遮盖文字框。黄色标方向，红色标防区。单独裁图支持 2560×1440 和 1280×720 源图。实机战前只接收当前会话 2560×1440 侦察帧，并复核阶段、控件、资源来源、对手序号、遮挡与摘要。OCR 无证据、区域异常、编号重叠均不发。遮挡可能漏掉小字，也可能遮住关键建筑，首次授权前应在本机检查裁剪结果。
 - 竞赛使用本地校准区域，最大占整图 80%。先全黑，只保留识别出的页面标签和卡片框内符合任务词表的文字区域。没有候选时只保留页面标签并标 P1。只传卡号、可选预计秒数及白名单预算，不传原 OCR、卡片坐标、账号、请求编号、本机路径或任意附加字段。卡片条件由模型独立读图，再与本地逐项比对。未识别出可用文字时拒绝，不回退到发送原图。
 - 以计划引用的 [高峰未命中价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) 每百万输入 2 元、输出 8 元估算。每个尝试固定预留 **0.05 元**。以 16384 输入和最多 2048 输出估算为 0.049152 元，战斗输出另限 160。失败、取消、超时、缺用量均不退预留。默认最多 20 次合计预留 1 元。返回用量超出假设时拒绝结果并封停本轮。输入 token 只能事后由服务端确认，本地上限约束预留金额，无法保证服务端账单。价格变化、分词和图片计费都可能造成偏差。
 - `client.records` 每次只保留用途、规则版本、时间窗、结果状态、毫秒耗时、预留金额及可用的 HTTP 数字状态码、token 统计与估算。首段响应体耗时可能包含保活空白。未结束时状态为 `pending`。阵图隐私校验拒绝时记录 `local redaction refused`，本次不发送图片，仍保留预算预占。响应头、错误正文和模型原文不写日志。

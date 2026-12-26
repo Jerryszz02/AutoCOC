@@ -100,3 +100,23 @@ def test_uncertain_scout_never_reaches_encoding(monkeypatch, problem):
     monkeypatch.setattr(cv2, "imencode", lambda *args: pytest.fail("unsafe image encoded"))
     with pytest.raises(ValueError):
         images.render("battle", "unused", {}, {})
+
+
+@pytest.mark.parametrize("factor", [None, *(.405+.021*i for i in range(10))])
+def test_only_public_label_uncertainty_can_be_ignored(monkeypatch, factor):
+    frame = _scene()
+    frame[110:506, 240:1040] = (41, 106, 80)
+    if factor is not None:
+        _place(frame, 768, 333, factor)
+    else:
+        frame[38:63, 65:165] = 15
+    headers = HUD if factor is not None else HUD[:1]
+    rows = headers + [((1152, 480, 1232, 519), "下一个"), ((60, 527, 126, 552), "结束战斗")]
+    monkeypatch.setattr(images, "_text_boxes", lambda *_a, **_kw: rows)
+    monkeypatch.setattr(images, "read_frame", lambda _: frame)
+    png = images.render("battle", "unused", {"A": (.25, .3)}, {}, public_names=True)
+    crop = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
+    assert crop.shape == (418, 1080, 3) and not crop[-26:].any()
+    assert not crop[:150, :195].any()
+    with pytest.raises(ValueError):
+        images.render("activity", "unused", None, {}, {}, public_names=True)

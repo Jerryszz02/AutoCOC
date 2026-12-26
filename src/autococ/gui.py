@@ -132,6 +132,7 @@ class AutoCOCApp(PlanEditor):
         self.advice_button = ttk.Checkbutton(
             buttons, variable=self.allow_advice, text="异常恢复 · 向 DeepSeek 发送遮挡图（默认关）")
         self.advice_button.pack(side="top", anchor="w")
+        ttk.Button(buttons, text="运行前检查", command=self.show_preflight).pack(side="left", padx=(0, 6))
         self.start_button = ttk.Button(buttons, text="开始预演", style="Accent.TButton", command=self.start)
         self.start_button.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.stop_button = ttk.Button(buttons, text="停止", command=self.stop, state="disabled")
@@ -835,6 +836,19 @@ class AutoCOCApp(PlanEditor):
             self.status.set("界面方案已保存。下次打开仍默认离线预演。")
         except (AutoCOCError, OSError, ValueError) as exc:
             messagebox.showerror("无法保存方案", str(exc), parent=self.root)
+
+    def show_preflight(self):
+        from .preflight import record, notice
+        try:
+            config = desktop_config(self.config_path, replace(self._options(), dry_run=True))
+            result = record(config, "desktop")
+            details = [notice(result), f"配置  {result['config']}", f"报告  {result['reports']}",
+                       "任务  " + " → ".join(result["tasks"]),
+                       f"模型上限  {result['model_requests']} 次，{result['model_cny']} 元",
+                       "仅检查当前编辑内容，尚未核实设备或前台。"]
+            messagebox.showinfo("运行前检查", "\n\n".join(details), parent=self.root)
+        except (AutoCOCError, OSError, ValueError, RuntimeError) as exc:
+            messagebox.showerror("无法检查方案", str(exc), parent=self.root)
 
     def start(self):
         try:

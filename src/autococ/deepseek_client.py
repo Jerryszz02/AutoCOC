@@ -41,8 +41,11 @@ class HybridAIConfig:
     max_requests: int = 20
     max_cost_cny: float = 1.0
     api_key_env: str = "DEEPSEEK_API_KEY"
+    strict_scout_names: bool = False
 
     def validate(self) -> None:
+        if type(self.strict_scout_names) is not bool:
+            raise ConfigError("hybrid_ai.strict_scout_names must be boolean")
         if type(self.battle_enabled) is not bool or type(self.activity_enabled) is not bool:
             raise ConfigError("hybrid_ai switches must be booleans")
         if type(self.max_requests) is not int or not 1 <= self.max_requests <= 10000:
@@ -83,6 +86,7 @@ class BattleTicket:
         self._socket = None
         self.first_body_ms = None
         self.http_status = None
+        self.privacy = {}
 
     def _inactive(self):
         if time.monotonic() >= self.deadline:
@@ -211,8 +215,31 @@ class DeepSeekClient:
             if kind == "battle" and (frame.scene != "enemy_village"
                                      or (frame.observations.get("battle") or {}).get("phase") != "scout"):
                 raise FlowError("DeepSeek requires a scout frame")
+            if kind == "battle" and hasattr(self._session, "capture"):
+                from .deepseek_images import check_scout
+                obs = frame.observations
+                try:
+                    check_scout([(r.get("bbox"), r["text"]) for r in obs.get("ocr", ())])
+                except ValueError:
+                    raise FlowError("Sensitive or missing scout evidence") from None
+                if (not .8 <= frame.confidence <= 1 or obs.get("resource_source") != "enemy_available"
+                        or obs.get("surrender_dialog") or obs.get("event_panel")
+                        or obs.get("account_in_use") or not obs.get("scout_sha256")
+                        or tuple(obs.get("source_resolution", ())) != (2560, 1440)
+                        or (obs.get("cloud_cover") or {}).get("obscured")
+                        or obs.get("repeated_pixels") or len(obs.get("buttons", ())) != 2
+                        or {b["name"] for b in obs["buttons"]} != {"next", "end_battle"}):
+                    raise FlowError("Unverified scout provenance")
+                ticket.battle_id = getattr(self._session, "battle_id", None)
+                ticket.opponent = getattr(self._session, "searches_left", None)
+                if (not isinstance(ticket.battle_id, str) or not ticket.battle_id
+                        or type(ticket.opponent) is not int or ticket.opponent < 0):
+                    raise FlowError("Unbound scout opponent")
+                ticket.privacy = dict(public_names=not self.config.strict_scout_names,
+                                      digest=obs["scout_sha256"])
         with self._lock:
-            if request_id in self._seen or (kind == "battle" and path in self._scouts):
+            opponent = (ticket.battle_id, ticket.opponent) if ticket.privacy else path
+            if request_id in self._seen or (kind == "battle" and opponent in self._scouts):
                 raise FlowError("Duplicate DeepSeek request")
             if self._current is not None:
                 self._current.cancel()
@@ -223,10 +250,15 @@ class DeepSeekClient:
                 raise FlowError("DeepSeek budget exhausted")
             self._seen.add(request_id)
             if kind == "battle":
-                self._scouts.add(path)
+                self._scouts.add(opponent)
             self._current = ticket
             record = dict(kind=kind, outcome="pending", reserved_cny=float(RESERVE_CNY),
                           window_ms=round((ticket.deadline - started) * 1000))
+            record.update(phase="local", transport_started=False, sequence=len(self.records)+1)
+            if ticket.privacy:
+                record.update(public_names=ticket.privacy["public_names"], battle_id=ticket.battle_id,
+                              opponent=ticket.opponent)
+                ticket.privacy["audit"] = record
             self.records.append(record)
             try:
                 Thread(target=self._run, args=(ticket, path, deepcopy(args), record),
@@ -250,9 +282,13 @@ class DeepSeekClient:
             if self._transport is _post and not os.environ.get(self.config.api_key_env):
                 outcome = "missing API key"
                 raise FlowError(outcome)
+            if ticket.kind == "battle" and self._transport is _post and not ticket.privacy:
+                outcome = "unverified scout"
+                raise FlowError(outcome)
             from .deepseek_images import ScoutRedactionError
             try:
-                payload, validate = prepare(ticket.kind, path, *args)
+                payload, validate = prepare(ticket.kind, path, *args, **ticket.privacy)
+                record.update(phase="prepared", prepared_ms=round((time.monotonic()-ticket.started)*1000))
             except ScoutRedactionError:
                 outcome = "local redaction refused"
                 raise
@@ -263,14 +299,21 @@ class DeepSeekClient:
                     raise FlowError("Permission changed")
                 if ticket.kind == "activity" and (current is None or current.screenshot_path != path):
                     raise FlowError("Activity frame changed")
+                if ticket.privacy and (getattr(self._session, "searches_left", None) != ticket.opponent
+                                       or getattr(self._session, "battle_id", None) != ticket.battle_id):
+                    raise FlowError("Scout changed")
                 if ticket.kind == "battle" and current is not None and (
                         current.scene != "enemy_village"
                         or (current.observations.get("battle") or {}).get("phase") != "scout"):
                     raise FlowError("Scout ended")
             outcome = "transport failed"
+            ticket.remaining()
+            record.update(phase="transport_unknown", transport_started=True)
             raw = self._transport(payload, ticket, self.config.api_key_env)
+            record["phase"] = "response"
             ticket.remaining()
             outcome = "invalid response"
+            record["phase"] = "parse"
             response = decode(raw)
             if "usage" in response:
                 info = response["usage"]
@@ -283,6 +326,7 @@ class DeepSeekClient:
                              estimated_cny=(prompt * 2 + completion * 8) / 1_000_000)
             result = validate(parse(response))
             ticket.remaining()
+            record["phase"] = "validated"
             ticket._value = result
             outcome = "ok"
         except Exception:
@@ -292,6 +336,8 @@ class DeepSeekClient:
             ticket._error = outcome
             if ticket.http_status is not None:
                 record["http_status"] = ticket.http_status
+                if record["phase"] == "transport_unknown":
+                    record["phase"] = "http_response"
             record.update(outcome=outcome, **usage,
                           elapsed_ms=round((time.monotonic() - ticket.started) * 1000),
                           first_body_ms=ticket.first_body_ms)

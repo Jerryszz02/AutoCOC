@@ -262,8 +262,8 @@ def _deploy_army(session: GameSession, scout: SceneSnapshot, receipt: dict[str, 
         before_pan = current
         session.event("camera_pan", frame=str(current.screenshot_path), start=start, end=end,
                       duration_ms=duration, start_ground=ground[0] if ground else None)
-        session.context.swipe(*start, *end, duration)
-        session.action_count += 1
+        from .session import issue_swipe
+        issue_swipe(session, "camera_pan", start, end, duration)
         # Input completion can precede the camera animation. Reobserve this pan
         # before giving up; do not pan again on the still-unmoved first frame.
         for attempt in range(3):
@@ -594,8 +594,8 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
                 raise FlowError("Preview time is insufficient to verify minimum zoom")
             session._validate_snapshot(before)
             gesture_started = time.monotonic()
-            session.native.zoom_out()
-            session.action_count += 1
+            from .session import issue_zoom
+            issue_zoom(session)
             gesture_elapsed = time.monotonic() - gesture_started
             time.sleep(.2)
             observation_started = time.monotonic()
@@ -686,16 +686,16 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
     else:
         for _ in range(3):
             session._validate_snapshot(current)
-            session.native.zoom_out()
-            session.action_count += 1
+            from .session import issue_zoom
+            issue_zoom(session)
             time.sleep(.5)
         time.sleep(1)
         before = (session.observe("line-zoom-out", purpose="settlement")
                   if getattr(session, "single_round", False) is True else session.observe("line-zoom-out"))
         _battle_frame(before)
         session._validate_snapshot(before)
-        session.native.zoom_out()
-        session.action_count += 1
+        from .session import issue_zoom
+        issue_zoom(session)
         time.sleep(1)
         current = session.observe("line-zoom-verified")
         _battle_frame(current)

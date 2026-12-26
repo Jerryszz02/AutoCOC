@@ -715,3 +715,17 @@ def test_calendar_bad_evidence_before_any_tap(tmp_path, case, reason):
     with pytest.raises(FlowError, match=reason):
         nav.Navigator(session, None, []).open()
     assert not session.actions and not session.pending.action
+
+
+@pytest.mark.parametrize("mode,quantity,expected", [
+    ("current", 100000, 1), ("current", 50000, 0), ("accept_one", 100000, 0),
+])
+def test_comparison_never_uses_a_second_battle_or_an_unrequested_active_card(replay, mode, quantity, expected):
+    replay.campaign_trial = True
+    replay.page = "active"
+    replay.profile["estimates"]["loot_gold"][0] = quantity
+    replay.save()
+    replay.transitions = [("completed", 100, 0)]
+    result = replay.run(mode, max_battles=1)
+    assert replay.fights == expected and result["challenges_completed"] == expected
+    assert result["challenges_accepted"] == 0 and len(replay.calls) == expected

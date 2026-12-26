@@ -77,7 +77,8 @@ def verify_army(session, frame, evidence):
 
 def verify_toolbar(frame):
     rows = [row for row in frame.observations["battle"]["slots"] if row["kind"] == "troop"]
-    if (tuple((row.get("unit_id"), row.get("count")) for row in rows) != ROSTER
+    if (frame.observations["battle"].get("unmatched_troop_header")
+            or tuple((row.get("unit_id"), row.get("count")) for row in rows) != ROSTER
             or any(row.get("source") != "army" or not .94 <= (row.get("confidence") or 0) <= 1
                    or not row["evidence"]["identity"].get("version_verified") for row in rows)):
         raise FlowError("Live troop portraits or quantities disagree with the verified army")
@@ -131,6 +132,8 @@ class PendingAction:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("x", encoding="utf8") as stream:
             json.dump({"run": self.run_id, "action": action}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
         self.action = action
 
     def confirm(self, action):
@@ -173,6 +176,12 @@ class RoundSession(GameSession):
                 or self.capture.serial != self.config.adb.manual_serial.strip()
                 or foreground_package(self.capture.adb, self.capture.serial, timeout_sec=4) != PACKAGE):
             raise FlowError("Unsupported version, device or foreground game")
+        if self._binding is not None:
+            from .device import resolve_game_display
+            current = resolve_game_display(self.capture.adb, self.capture.serial, PACKAGE,
+                                           display_id=self.capture.input_display_id, timeout_sec=4)
+            if (current.logical_id, current.physical_id) != self._binding[1:3] or self.native.closed:
+                raise FlowError("MuMu display changed or handle closed")
         self.check_deadline()
 
     def _validate_snapshot(self, snapshot):
@@ -304,11 +313,8 @@ class SingleRunner(FlowRunner):
         return self.run_routine(template(self.config.battle.max_searches))
 
     def run_routine(self, routine):
-        from contextlib import nullcontext
         from copy import deepcopy
-        from .queue_lock import run_lock
-        with nullcontext() if self.config.runtime.dry_run else run_lock():
-            return super().run_routine(deepcopy(routine))
+        return super().run_routine(deepcopy(routine))
 
     def __init__(self, config, adb, serial, *, recovery=False, **kwargs):
         super().__init__(config, adb, serial, session_factory=RoundSession.connect, **kwargs)
@@ -334,8 +340,10 @@ class SingleRunner(FlowRunner):
                     return result
                 home = session.last_snapshot
                 self.initial = self.balance = read_inventory(session, home, result.evidence)
-                if read_inventory(session, session.observe("initial-balance"), result.evidence) != self.initial:
-                    raise FlowError("Initial balances not stable")
+                second = session.observe("initial-balance")
+                if (second.observations.get("repeated_pixels")
+                        or read_inventory(session, second, result.evidence) != self.initial):
+                    raise FlowError("Initial balances not stable or capture frozen")
             else:
                 home = return_to_village(session)
                 if read_inventory(session, home, []) != self.balance:

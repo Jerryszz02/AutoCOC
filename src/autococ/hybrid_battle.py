@@ -369,14 +369,49 @@ class _Attack:
                 raise FlowError("Hybrid scout skipped by model")
             self.receipt.update(advice=self.advice, decision_sec=self.accepted-self.start)
 
+    def verify_cards(self, ticket=None):
+        # Only a missing observation can be retried. A positive conflict,
+        # including two headers assigned to one slot, ends the attempt.
+        generation = self.session.action_count
+        for attempt in range(3):
+            try:
+                return _roster(self.frame)
+            except FlowError:
+                rows = [s for s in self.frame.observations["battle"]["slots"] if s["kind"] == "troop"]
+                if (attempt == 2 or self.frame.observations["battle"].get("unmatched_troop_header")
+                        or len(rows) > len(ROSTER)
+                        or any(s.get("source") != "army" or s["evidence"].get("header_conflict")
+                               or s.get("unit_id") not in dict(ROSTER)
+                               or s.get("count") not in (None, dict(ROSTER)[s["unit_id"]])
+                               for s in rows)
+                        or len({s["unit_id"] for s in rows}) != len(rows)
+                        or [s["unit_id"] for s in rows] != [
+                            unit for unit, _ in ROSTER if any(r["unit_id"] == unit for r in rows)]
+                        or len(rows) == len(ROSTER) and all(s.get("count") is not None for s in rows)):
+                    raise
+            self.check(8)
+            if (self.session.action_count != generation or time.monotonic()+3 >= self.window.deadline):
+                raise FlowError("Insufficient unchanged scout window for toolbar reread")
+            previous = self.frame
+            self.session.event("toolbar_reread", missing=len(ROSTER)-len(rows), attempt=attempt+1)
+            self.observe("toolbar-reread")
+            self.window.tighten(self.frame)
+            _same_opponent(self.scout, self.frame)
+            _motion(previous, self.frame)
+            if self.session.action_count != generation or time.monotonic() >= self.window.deadline:
+                raise FlowError("Toolbar reread expired or input intervened")
+            if ticket is not None:
+                self.poll(ticket)
+
     def preview(self, label, ticket):
         image = self.observe(label)
         self.window.tighten(self.frame)
         self.receipt.update(expires=self.window.expires, decision_window_sec=self.window.deadline-self.start)
         _same_opponent(self.scout, self.frame)
         self.poll(ticket)
-        _roster(self.frame)
-        return image
+        original = self.frame
+        self.verify_cards(ticket)
+        return image if original is self.frame else _clear_view(self.frame)
 
     def prepare(self, ticket):
         session = self.session
@@ -386,11 +421,12 @@ class _Attack:
             with _input_window(session, min(self.end, self.window.expires-8,
                                             self.window.deadline if self.advice is None else math.inf)):
                 session._validate_snapshot(before)
-                session.native.zoom_out()
-                session.action_count += 1
+                from .session import issue_zoom
+                issue_zoom(session)
             time.sleep(.25)
             image = self.preview("zoom", ticket)
             stable = _motion(before, self.frame, zoom=True)
+            session.event("zoom_observed", converged=stable, frame=str(self.frame.screenshot_path))
             self.receipt.setdefault("zoom_probes", []).append({
                 "frame": str(self.frame.screenshot_path), "converged": stable})
             if stable:
@@ -435,6 +471,7 @@ class _Attack:
             raise FlowError("No continuous hybrid sweep on a recommended flank")
         for card, (_, count) in zip(self.cards, ROSTER):
             _confirm_card(session, self.frame, card, count, selected=card is self.cards[0])
+        session.event("selection_verified", unit=self.cards[0]["unit_id"], frame=str(self.frame.screenshot_path))
         validate_ground(self.reference, self.line)
         self.check()
         if time.monotonic()+1.5 >= self.window.expires:
@@ -501,6 +538,7 @@ class _Attack:
             time.sleep(.25)
             image = self.active("selected")
             _confirm_card(session, self.frame, card, old, selected=True)
+            session.event("selection_verified", unit=card["unit_id"], frame=str(self.frame.screenshot_path))
         else:
             image = self.reference
         if number:
@@ -539,11 +577,12 @@ class _Attack:
         self.receipt.update(expires=self.window.expires, decision_window_sec=self.window.deadline-self.start)
         self.frame_ids.add(previous.observations["frame_id"])
         _clear_view(self.scout)
-        _roster(self.scout)
+        self.verify_cards()
         manifest = self.scout.observations.get("expected_army_manifest") or {}
         if (manifest.get("complete") is not True or tuple((r["unit_id"], r["count"])
                 for r in manifest["troops"]) != ROSTER):
             raise FlowError("Hybrid battle requires the independent fixed army manifest")
+        self.scout = self.frame
         session._validate_snapshot(self.scout)
         if time.monotonic() >= self.window.deadline:
             raise FlowError("No time for hybrid advice")

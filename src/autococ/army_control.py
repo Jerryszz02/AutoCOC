@@ -139,8 +139,8 @@ def _scroll_save_dialog(session, snapshot) -> None:
     session.check_deadline()
     session.event("swipe_save_current_dialog", frame=str(snapshot.screenshot_path),
                   start=[500, 620], end=[500, 180], reason="Reveal an unoccupied saved-plan slot")
-    session.context.swipe(500, 620, 500, 180, 800)
-    session.action_count += 1
+    from .session import issue_swipe
+    issue_swipe(session, "save_dialog", (500, 620), (500, 180), 800)
     session.last_snapshot = None
 
 

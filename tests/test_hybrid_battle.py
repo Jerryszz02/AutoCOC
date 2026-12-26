@@ -512,3 +512,30 @@ def test_missing_preflight_cannot_enter_legacy_lookup(game):
     game.config.battle = BattleConfig(strategy="edrag_hybrid")
     failed = combat.run_battle(game)
     assert failed.status == "failed" and not game.ticket.requests and not game.placements
+
+
+@pytest.mark.parametrize("fault", ["once", "always", "conflict", "switched", "out_of_order", "action"])
+def test_bounded_toolbar_reread(game, fault):
+    def override(label, f):
+        if label == "hybrid-zoom" or label == "hybrid-toolbar-reread" and fault == "always":
+            slots = f.observations["battle"]["slots"]
+            if fault == "conflict":
+                slots[0]["count"] = 1
+            else:
+                slots.pop(1)
+        if label == "hybrid-toolbar-reread":
+            if fault == "switched":
+                f.observations["resources"]["gold"] += 10000
+            if fault == "out_of_order":
+                f.observations["observed_at_monotonic"] = 96
+            if fault == "action":
+                game.action_count += 1
+    game.override = override
+    if fault == "once":
+        assert metrics(game)["deployment"]["verified"]
+    else:
+        with pytest.raises(DeploymentError):
+            game.run()
+        assert not game.placements and not game.selections
+    assert game.labels.count("hybrid-toolbar-reread") == {"conflict": 0, "always": 2}.get(fault, 1)
+    assert game.ticket.requests == 1

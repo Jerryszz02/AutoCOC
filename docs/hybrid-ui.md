@@ -50,11 +50,12 @@ python -m autococ.cli run --config config.example.toml --routine my-games.json -
 [hybrid_ai]
 battle_enabled = false
 activity_enabled = false
+strict_scout_names = false
 max_requests = 20
 max_cost_cny = 1.0
 api_key_env = "DEEPSEEK_API_KEY"
 ```
 
-仅在同意对应外发与费用后，将相应用途设为 `true`。战前选边使用脱敏阵图，竞赛识别使用脱敏编号卡片、任务文字和必要数值。两类请求共用每轮调用次数和费用预算。密钥由指定的环境变量提供，文件只写变量名。独立的异常恢复有自己的开关和限额。
+仅在同意对应外发与费用后，将相应用途设为 `true`。战前只发送通过侦察核验的裁片，可能保留公开游戏名、部落名或徽章。设置 `strict_scout_names = true` 时名称定位不确定即拒发。竞赛识别使用脱敏编号卡片、任务文字和必要数值。两类请求共用每轮调用次数和费用预算。密钥由指定的环境变量提供，文件只写变量名。独立的异常恢复有自己的开关和限额。
 
 实机沿用日常队列的设备、版本、兵组、回村和核账保护。雷龙清边需要战前授权，不能靠旧打法替代。[本期图标任务板](clan-games-hybrid.md)可在未授权外发时本地只读，显示个人分和已接挑战进度。续做或接取需要当期操作校准、竞赛授权与已验证的操作能力。缺少校准或证据时可能跳过或停止。报告中请分别核对个人积分、挑战进度和战斗结果，跳过或预演不计作真实完成。
