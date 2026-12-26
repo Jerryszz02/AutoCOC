@@ -329,6 +329,7 @@ class Navigator:
                     checked = open_control(fresh)
                     if math.dist(point, checked) <= 3:
                         self.session.tap(self.anchored(fresh), checked, reason="View Clan Games")
+                        time.sleep(.65)
                         return self.wait("panel", panel)
                     point = checked
                 raise FlowError("Clan Games section moved during verification")
@@ -347,6 +348,9 @@ class Navigator:
         if not home(current):
             raise FlowError("Unconfirmed main village before games")
         self.session.tap(current, calendar_point(self.session, current), reason="Open event list")
+        # The initial zoom moves the passive gem banner outside its verified
+        # bounds. Let the panel settle before checking it, never relax BLOCKED.
+        time.sleep(.65)
         return self.find_games(self.wait("list", event_list))
 
     def read(self, frame):
