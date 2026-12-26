@@ -1,10 +1,61 @@
 # AutoCOC 日常助手规划索引
 
+**[工具可靠性实施计划](tool-reliability.md)** · [逐项验收表](tool-validation.md) · [后续实战安排](development-roadmap.md)
+
+2026-12-26 · 工具可靠性规划与状态同步 · 项目根目录 `AutoCOC/`。AutoCOC 是 Windows 和 MuMu 上的部落冲突日常助手。本目录保存设计与需求基线。当前实现以目标分支代码及同版[开发指南](../developer-guide.md)为准，运行结果以同版报告、事件、库存和画面为准。
+
+## 当前安排
+
+**先把工具跑稳，再优化进攻。** 固定配兵和战术，依次核对环境、采集与输入、视觉融合、模型外发、结算恢复和整轮任务。工具验收关注看对、点对、能停、能核账，战术验收另看胜率和净入库。
+
+| 优先级 | 范围 | 核对结果与下一步 |
+| --- | --- | --- |
+| 先做 | [环境与工具](tool-reliability.md) | 计划中。两项具体故障已有局部修复，尚未系统核对完整操作链。取消公开名称定位失败对战前发图的单独阻断也在计划内 |
+| 其后 | [雷龙打法](electro-dragon.md)和[战斗时序](battle-timing.md) | PR #16 有混合战斗实现，首场与补测均在投兵前停止。先做固定打法执行验证，再做新旧对照 |
+| 分步开放 | [部落竞赛](clan-games.md)和[自定义日常](custom-daily.md) | 实机已验证已接卡只读，接取校准、计分、连续执行和新版组合仍待验证 |
+| 有活动时 | 1.4 代币与特殊兵种 | 优先留存当前页面，普通代币活动随战斗核对。临时兵先看能否和雷龙配合，独立验证兵栏与消耗 |
+| 已有基础 | 1.1–1.3、1.5 和 2 | [PR #14](https://github.com/Jerryszz02/AutoCOC/pull/14) 已合并，自定义队列、库存目标和桌面多方案已接入。12 月 25 日单批 1.5 组合审计通过，包含 3 次免费求援发送 |
+| 后续 | 3 定时与托盘、4 打包 | 沿用原计划。真实捐兵仍暂停 |
+
+## 12 月 26 日核对依据
+
+- 核对 `git worktree list`、`git branch -vv`、两份 PR 和源码。主分支为 `f7f19b0`。[PR #15](https://github.com/Jerryszz02/AutoCOC/pull/15) 维护本规划，[PR #16](https://github.com/Jerryszz02/AutoCOC/pull/16) 的实现为 `19c9bc8`，核对时均未合并。纯规划分支不含混合战斗测试。
+- 对照设备、会话、兵卡、战斗、模型、队列和验收代码，复查本机样本索引、延迟记录、两份失败报告及独立核账凭据。历史 13 场的 39 帧均在，12 张阵图的联网耗时中位数 1.66 秒。参见[实现分支进度](https://github.com/Jerryszz02/AutoCOC/blob/19c9bc85ff8d427af901f80ff8861c8901b84b93/docs/PROGRESS.md)。
+- 按[基线命令](tool-validation.md)在实现分支运行离线测试，514 项和 89 个子测试通过。规划分支检查 `audit_planning_docs.py --root <项目根目录>`、文档链接和 `git diff --check`。本轮没有连接模拟器、调用 DeepSeek 或改产品配置。
+- 新增工具改造计划和验收表。同步开发排期、战斗时序、雷龙、竞赛、日常及技术设计。原[公告恢复](exception-recovery.md)、[单轮方案](STAGED_IMPLEMENTATION_PLAN.md)、[试点](PILOT_BATCH_0_1.md)保留，未退役文档。测试和隐私规则随方案维护，不重复拆分。未涉及部署，根说明和使用指南留到实现时同步。
+- 待确认的是新样本下的容错范围、实战投放与收益、剩余实机验证安排和当期可用挑战。原 1＋3 未通过，剩余次数不能直接解锁后续批次。历史记录见[进度页](../PROGRESS.md)，单批结论不代替[整体验收](../ACCEPTANCE.md)。
+
+## 过往规划
+
+<details>
+<summary>2026-12-24 至 25 日 · 初版估算与离线依据</summary>
+
+下列内容仅反映当时的主分支和旧样本。其后已有 PR #16 的开发、联网测速与实机只读记录。
+
+- [战斗时序](battle-timing.md)记录 Skydive 和 DeepSeek 的官方资料、演示转写及 13 场时间线模拟。逐场比对侦察、最小缩放及下兵边界画面，另复核 52 次投兵消耗观察。战前判断最多用 25 秒，准备期至少留 5 秒。按每个对手的两张侦察图取更早的到期时间，资源达标后初始可用窗口中位数为 14.99 秒。模型延迟仍待测。
+- 主分支 `f7f19b0` 用 `python -B -m pytest -q -rs -p no:cacheprovider tests/test_jev.py tests/test_prepared_battle.py tests/test_preparation_countdown.py tests/test_vision_timing.py tests/test_battle_vision.py tests/test_line_boundary_wait_real.py tests/test_post_deployment_skill.py` 检查现有截止时间、战前计划及画面识别，112 项和 43 个子测试通过。与下方测试有重叠。
+- 对照主分支 `f7f19b0`、[日常入口](../../src/autococ/single_round.py)、[策略执行](../../src/autococ/strategy_execution.py)和[战前选择](../../src/autococ/prepared_battle.py)。核对 [Termynater 的两场示范](https://www.youtube.com/watch?v=d-WrmFzglIQ&t=156s)和 [The Barracks 的图腾教学](https://www.youtube.com/watch?v=QyifP9741tA&t=139s)，将教学步骤、当前配兵的改编、开发估算和单账号试验写入[雷龙计划](electro-dragon.md)。
+- 在主分支用 `python -B scripts/daily_evidence.py --combo <本机单批报告>` 重审 12 月 25 日 `005032-555294-09134dde`，`custom_daily_1.5 / PASS`，连续 63 分 41 秒，13 场 3 胜，实际免费求援 3 次。实测版本 `e9c2a6e` 与主分支文件树相同。[进度页](../PROGRESS.md)的待验说明早于这批本地证据。`formal_acceptance=false`，不代表整体验收或新打法通过。
+- 核对 13 场的 130 个雷龙落点和时间，离线回放 39 帧的边界检测，另做分批回执模拟和军队页图标对照。主分支运行 `python -B -m pytest -q -p no:cacheprovider tests/test_strategies.py tests/test_strategy_runtime.py tests/test_prepared_battle.py tests/test_single_round.py tests/test_custom_plans.py tests/test_combo.py tests/test_objectives.py tests/test_overlay.py`，197 项与 11 个子测试通过。1 项旧版 `smoke4` 回放因本机缺可选帧跳过。只覆盖既有行为。
+- 同步[活动计划](clan-games.md)、[自定义日常](custom-daily.md)和[识图分工](technical-design.md)。本次没有调用 DeepSeek、训练模型、连接模拟器或改产品代码。真实竞赛任务板、自动选卡、在线延迟和新打法收益仍待验证。操作说明和历史记录保留原处。
+
+### 12 月 24 日的离线依据
+
+- 对照 `git diff origin/main..origin/agent/custom-daily-desktop`、[进度读取](../../src/autococ/objectives.py)、[竞赛示例](../examples/clan-games.adapter.toml)和 12 月 23 日 23 份本地实机报告。用模拟输入复核 #14 的混跑限制和额外兵卡保护。本次未连接设备，当前挑战和账号参赛状态待确认。
+- 在 `f6f89ba` 用 `python -m pytest -q -p no:cacheprovider tests/test_daily.py tests/test_objectives.py tests/test_objectives_navigation.py tests/test_event_troops.py tests/test_event_rewards.py` 核对现有行为。Windows 默认换行导致一项历史样本校验失败，按 Git 原始 LF 字节重跑后 116 项、66 个子测试通过。#14 已为这两份样本指定 LF。
+- 补查本机模型清单、[文字识别](../../src/autococ/ocr.py)和[公告恢复](../../src/autococ/overlay.py)，回放 14 帧含竞赛字样的画面。用 `python -m pytest -q -p no:cacheprovider tests/test_ocr.py tests/test_overlay.py tests/test_objectives.py tests/test_objectives_navigation.py tests/test_event_troops.py tests/test_daily.py` 验证现有行为，118 项、34 个子测试通过，与上一组有重叠。#14 的 `tests/test_custom_plans.py::test_lock` 在临时目录通过。未调用在线模型，任务板识别和新打法尚未实测。
+- 新增[战斗与活动计划](clan-games.md)，同步[日常计划](custom-daily.md)、[识图分工](technical-design.md)和本索引。设计、验收与失败处理集中在计划中，未退役文档。未改产品或操作入口，沿用[开发指南](../developer-guide.md)、[进度记录](../PROGRESS.md)及[长期验收](../ACCEPTANCE.md)。实现看对应分支代码，实测看同版报告，历史记录不代表本期状态。
+
+</details>
+
+<details>
+<summary>2026-12-22 自定义日常的计划与核对记录</summary>
+
 **[下一阶段计划表 · 自定义日常与定时运行](custom-daily.md)**
 
 2026-12-22 更新，工作模式为自定义日常实施，暂无活动，暂停 1.4。项目根目录为 `AutoCOC/`。AutoCOC 是 Windows 和 MuMu 上的部落冲突日常助手。
 
-## 当前优先级
+### 当时的优先级
 
 | 顺序 | 计划交付 | 状态 |
 | --- | --- | --- |
@@ -15,14 +66,14 @@
 
 真实捐兵已暂停，保留自己请求援军和默认关闭的异常恢复。下方首版记录中的捐兵安排和「一轮只打一场」仅适用于旧方案。
 
-## 代码和验证依据
+### 当时的代码和验证依据
 
 - 历史记录（#12、#13 已合并到 f6f89ba）。当时主分支 `62a2128` 已有[可配置队列](../DAILY_ASSISTANT.md)和[桌面编辑器](../DESKTOP.md)。[PR #12](https://github.com/Jerryszz02/AutoCOC/pull/12) 的 `13f77bb` 尚未合并。该分支的固定单轮与自定义队列分别执行。12 月 21 日的实机主流程跑通一次，捐兵检查末帧失败，修复后仅回放通过。详见[该提交的验证记录](https://github.com/Jerryszz02/AutoCOC/blob/13f77bb291ad2cc7e394d273de67e43aeabaee1f/docs/PROGRESS.md)。
 - 本次核对两个提交的任务定义、桌面和命令行入口、目标读取、容量核账及本地实机报告。于 `13f77bb` 运行 `python -m pytest -q -p no:cacheprovider tests/test_daily.py tests/test_daily_cli.py tests/test_desktop.py tests/test_objectives.py tests/test_single_round.py`，116 项和 39 个子测试通过。仅验证既有离线行为，本次没有重跑实机或访问模型。
 - [开发指南](../developer-guide.md)解释代码，[进度页](../PROGRESS.md)记录对应分支的实测范围，[整体验收](../ACCEPTANCE.md)保留完整项目的长期标准。实际运行需核对同版的本地报告和事件。待确认项包括当前版仓库容量入口、可用活动及计分条件、真实免费请求机会、连续运行和跨天表现。
 - 新增[计划表](custom-daily.md)，更新本索引和[首版计划](STAGED_IMPLEMENTATION_PLAN.md)的适用范围。[技术方案](technical-design.md)、[异常恢复](exception-recovery.md)和[旧试点](PILOT_BATCH_0_1.md)继续作为参考。测试、调度、发布和回退要求合入计划表，待相应功能落地再补操作手册。本次无文档退役，未改使用说明或产品代码。
 
-## 历史记录
+</details>
 
 <details>
 <summary>2026-12-21 单轮日常的设计和核对记录</summary>
@@ -57,6 +108,6 @@
 
 ## 保留和退役
 
-原先视觉优先的顺序已暂停。仍有用的[战术设计](../reference/VISION_AGENT_PLAN.md)、[采集规则](../reference/VISION_DATA_COLLECTION_PLAN.md)与[训练门槛](../reference/VISION_MODEL_TRAINING_PLAN.md)移到研究资料目录，不作为首版依赖。旧项目参考、逐次验收、暂停交接与历史演示移出当前文档，原文统一从[历史索引](../PROGRESS.md#历史记录)访问。
+早期优先训练本地战术模型的路线仍暂停。本轮先改进现有的视觉识别和操作可靠性。仍有用的[战术设计](../reference/VISION_AGENT_PLAN.md)、[采集规则](../reference/VISION_DATA_COLLECTION_PLAN.md)与[训练门槛](../reference/VISION_MODEL_TRAINING_PLAN.md)移到研究资料目录，不作为首版依赖。旧项目参考、逐次验收、暂停交接与历史演示移出当前文档，原文统一从[历史索引](../PROGRESS.md#历史记录)访问。
 
-外部图像请求、权限限制和测试条件见异常恢复方案。新计划采用本机调度，未引入数据库或服务端。功能落地时同步索引、进度和相应验收记录。
+战前图与活动区域的外发范围见[工具可靠性计划](tool-reliability.md)，公告恢复保留独立权限。新计划采用本机调度，未引入数据库或服务端。功能落地时同步索引、进度和相应验收记录。
