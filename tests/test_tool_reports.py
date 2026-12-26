@@ -41,5 +41,29 @@ def test_timeline_does_not_promote_intent_to_effect(monkeypatch):
     events.append(dict(kind="input_returned", **item))
     info, _ = timeline(report, events)
     assert not info["unpaired"] and info["counts"]["hybrid_batch"] == 0
+    assert info["returned_inputs"] == [1] and info["unknown_inputs"] == []
+    assert info["transport"] == "recorded"
     with pytest.raises(ValueError):
         timeline(report, events + events)
+
+
+@pytest.mark.parametrize("previous_return", [False, True])
+def test_unknown_device_outcome_remains_unresolved(monkeypatch, previous_return):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/"scripts"))
+    from tool_review import timeline
+    report = dict(run_id="test", provenance={}, mode="live", failures=1, task_results=[])
+    tap = dict(operation="tap", point=[8, 10])
+    events = ([dict(kind=kind, input_id=1, **tap) for kind in ("input_prepared", "input_returned")]
+              if previous_return else [])
+    attempt = dict(input_id=2, **tap)
+    events.append(dict(kind="input_prepared", **attempt))
+    partial, _ = timeline(report, events)
+    assert partial["unpaired"] == [2] and partial["transport"] == "unknown"
+    events.append(dict(kind="input_unknown", **attempt))
+    info, _ = timeline(report, events)
+    assert info["unknown_inputs"] == [2] and info["transport"] == "unknown"
+    assert info["returned_inputs"] == ([1] if previous_return else [])
+    assert info["unpaired"] == []
+    for kind in ("input_prepared", "input_returned", "input_unknown"):
+        with pytest.raises(ValueError):
+            timeline(report, events + [dict(kind=kind, **attempt)])

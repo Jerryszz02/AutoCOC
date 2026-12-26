@@ -23,6 +23,7 @@ def timeline(report, events):
     counts = Counter()
     pending = {}
     returned = set()
+    unknown = set()
     frames = []
     rows = []
     latest = None
@@ -44,14 +45,17 @@ def timeline(report, events):
             index = e["input_id"]
             signature = (e["operation"], e["point"])
             if kind == "input_prepared":
-                if index in pending or index in returned:
+                if index in pending or index in returned or index in unknown:
                     raise ValueError("Duplicate input")
                 pending[index] = signature
             elif pending.get(index) != signature:
                 raise ValueError("Mismatched input")
             else:
                 pending.pop(index)
-                returned.add(index)
+                if kind == "input_unknown":
+                    unknown.add(index)
+                else:
+                    returned.add(index)
         if kind == "tap" and str(e.get("reason", "")).startswith(("Place hybrid ", "Place selected troop")):
             counts["placement_intents"] += 1
             if start is not None and first_input is None and e.get("monotonic") is not None:
@@ -74,7 +78,9 @@ def timeline(report, events):
             net=m.get("inventory_delta"), overflow={k: v for k, v in m.items() if k.startswith("overflow_")}))
     info = dict(run=report["run_id"], mode=report["mode"], failures=report["failures"],
                 first_failure=next((i for i,t in enumerate(report["task_results"]) if t["status"] == "failed"), None),
-                counts=counts, unpaired=list(pending), transport="recorded" if returned else "unknown",
+                counts=counts, unpaired=list(pending), unknown_inputs=sorted(unknown),
+                returned_inputs=sorted(returned),
+                transport="recorded" if returned and not (pending or unknown) else "unknown",
                 calls=[{k:r[k] for k in ("kind", "outcome", "phase", "transport_started", "battle_id",
                     "opponent", "window_ms", "prepared_ms", "first_body_ms", "elapsed_ms", "reserved_cny") if k in r}
                     for r in calls], model_ms=times([r.get("elapsed_ms") for r in calls]),
