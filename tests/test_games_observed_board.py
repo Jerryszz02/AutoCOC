@@ -83,6 +83,52 @@ def test_plain_award_cards_never_supply_progress(board):
     assert observed_progress(frame) is None
 
 
+@pytest.mark.parametrize("fault", ["none", "active", "valid_conflict", "weak", "different", "clock",
+                                    "misplaced", "overlay", "missing", "duplicate", "high", "label"])
+def test_native_counter_recheck_is_passive_and_requires_agreement(board, monkeypatch, fault):
+    from autococ import clan_games_navigation as nav
+
+    frame, ocr, hsv = board
+    if fault != "active":
+        ocr[8]["text"] = "200"
+        hsv[135:300, 481:611] = (0, 0, 122)
+    ocr[5].update(text="1天13小时", confidence=.93)
+    ocr[7].update(text="33000/0000", confidence=.87)
+    if fault == "valid_conflict":
+        ocr[7]["text"] = "3800/10000"
+    elif fault == "misplaced":
+        ocr[7]["bbox"] = [125, 636, 334, 663]
+    elif fault == "overlay":
+        ocr.append(row("确认", [760, 215, 798, 238]))
+    elif fault == "duplicate":
+        ocr.append(ocr[7].copy())
+    elif fault == "high":
+        ocr[7]["confidence"] = .99
+    elif fault == "label":
+        ocr[6]["confidence"] = .89
+    original = ocr[7].copy()
+    source = np.zeros((1440, 2560, 3), np.uint8)
+    source[:, ::3] = 255
+    monkeypatch.setattr(nav, "read_frame", lambda path: source)
+
+    def read(img):
+        if fault == "missing":
+            return []
+        if img.shape[0] > 70:
+            text = "1天12小时" if fault == "clock" else "1天13小时"
+        else:
+            text = "3400/10000" if fault == "different" and img.ndim == 2 else "3300/10000"
+        return [SimpleNamespace(text=text, confidence=.97 if fault == "weak" else .999)]
+
+    result = nav.confirm_board_counters(frame, SimpleNamespace(recognize_line_image=read))
+    assert ocr[7] == original
+    if fault == "none":
+        assert observed_board(result) == Reading("board", 3300, 10000, 133200)
+        assert not observed_progress(result)
+    else:
+        assert result is frame
+
+
 @pytest.mark.parametrize("change", ["none", "payment", "fake_red", "target", "wrong_button", "expired", "other"])
 def test_active_task_summary_never_becomes_an_actionable_card(board, change):
     frame, ocr, hsv = board

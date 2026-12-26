@@ -254,6 +254,18 @@ def latency_client(config_path, *, allow_redacted_battle=False, reviewed_digests
             _save(REPORTS / "latency.result.json", {"records": list(client.records)})
 
 
+def _passive_chest_clock(row, text):
+    """Recognize only the gold, non-interactive timer on the regular menu."""
+    box = row.get("bbox")
+    score = row.get("confidence")
+    return (type(score) in (float, int) and .97 <= score <= 1
+            and isinstance(box, (tuple, list)) and len(box) == 4
+            and all(type(v) in (float, int) for v in box)
+            and 755 <= box[0] < box[2] <= 1125 and 562 <= box[1] < box[3] <= 620
+            and re.fullmatch(r"(?:[1-9]|1[0-9]|2[0-3])小时(?:[0-9]|[0-5][0-9])分钟后刷新[1-9]个新宝箱", text)
+            is not None)
+
+
 class AcceptanceSession(RoundSession):
     """Reject unsafe observations before combat can enter a claim handler."""
 
@@ -283,7 +295,14 @@ class AcceptanceSession(RoundSession):
         if stars:
             names = sorted(b["name"] for b in buttons)
             box = stars[0].get("bbox")
-            visible = "".join(texts) + "".join(b.get("text", "") for b in buttons)
+            # Do not suppress button text, multiple notices, popups, claims or
+            # a timer at another location. This is not authority to act on it.
+            timers = [i for i, (row, text) in enumerate(zip(rows, texts))
+                      if _passive_chest_clock(row, text)]
+            visible = "".join(text for i, text in enumerate(texts)
+                              if not (len(timers) == 1 and i == timers[0]
+                                      and getattr(self, "client_version", None) == "19.32.21"))
+            visible += "".join(b.get("text", "") for b in buttons)
             if (self.board or frame.scene != "search" or not .8 <= frame.confidence <= 1
                     or obs.get("mode") != "regular" or obs.get("event_panel") is not None
                     or obs.get("surrender_dialog") is not None
