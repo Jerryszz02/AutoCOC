@@ -68,6 +68,7 @@ def run_battle(session: GameSession) -> TaskResult:
     vision_mode = bool(getattr(session.config, "vision_agent", None) and session.config.vision_agent.enabled)
     hybrid = session.config.battle.strategy == "edrag_hybrid"
     custom_mode = bool(session.config.battle.strategy_file)
+    natural_end = getattr(session, "allow_scout_exit", True) is False
     line_mode = hybrid or vision_mode or custom_mode or is_line_strategy(session.config.battle.strategy)
     # Freeze the opt-in skill choice before any search or deployment input.
     hero_skill_id = getattr(session.config.battle, "post_deployment_hero_skill", "")
@@ -110,7 +111,7 @@ def run_battle(session: GameSession) -> TaskResult:
     metrics["strategy"] = session.config.battle.strategy
     try:
         if hybrid:
-            from .hybrid_battle import cleanup_view, deploy_hybrid, preview_input, retry_preview
+            from .hybrid_battle import deploy_hybrid, preview_input, retry_preview
             if (getattr(session, "single_round", False) is not True or not custom_mode or vision_mode
                     or required_buildings or getattr(getattr(session.config, "hybrid_ai", None),
                                                      "battle_enabled", False) is not True
@@ -407,6 +408,12 @@ def run_battle(session: GameSession) -> TaskResult:
                         continue
                 break
             if not decision.can_search_next:
+                if natural_end and line_mode:
+                    cached_deployment_error = DeploymentError(
+                        "No eligible target within the search limit", partial_receipt=dict(
+                            attempted_placements=0, issued_placements=0, deployed_units=0,
+                            offensive_actions=0, verified=False, evidence=[str(scout.screenshot_path)]))
+                    break
                 _leave_scout(session, scout)
                 home = return_to_village(session)
                 evidence.append(home.screenshot_path)
@@ -418,7 +425,8 @@ def run_battle(session: GameSession) -> TaskResult:
                 session.validate_price(scout, total_search_cost, verified_before["gold"])
                 session.reserve_search(pending_cost, total_search_cost)
             metrics["search_cost_gold"] = None
-            if hybrid:
+            if hybrid or natural_end:
+                from .hybrid_battle import preview_input
                 preview_input(session, scout, "next")
             else:
                 session.click(scout, "next")
@@ -432,9 +440,9 @@ def run_battle(session: GameSession) -> TaskResult:
         scout.observations["target_progress"] = goal_progress if isinstance(goal_progress, dict) else {}
         progress("执行打法")
         try:
+            if cached_deployment_error is not None:
+                raise cached_deployment_error
             if hybrid:
-                if cached_deployment_error is not None:
-                    raise cached_deployment_error
                 if cached_deployment is None:
                     raise FlowError("Missing hybrid deployment receipt")
                 deployed = cached_deployment
@@ -478,8 +486,6 @@ def run_battle(session: GameSession) -> TaskResult:
                     # StopRequested bypasses both handlers and sends no input.
                     raise
             elif definition is None:
-                if cached_deployment_error is not None:
-                    raise cached_deployment_error
                 deployed = cached_deployment if cached_deployment is not None else deploy_army(session, scout)
             else:
                 from .strategy_execution import execute_strategy
@@ -558,7 +564,8 @@ def run_battle(session: GameSession) -> TaskResult:
                 try:
                     current = session.observe("continuous-line-failure-check")
                     evidence.append(current.screenshot_path)
-                    if hybrid and current.scene == "enemy_village":
+                    if (hybrid or natural_end) and current.scene == "enemy_village":
+                        from .hybrid_battle import cleanup_view
                         current = cleanup_view(session, current, exc.partial_receipt, evidence)
                     if current.scene == "enemy_village":
                         _require_scene(current, {"enemy_village"})
@@ -566,7 +573,7 @@ def run_battle(session: GameSession) -> TaskResult:
                         home = return_to_village(session)
                         evidence.append(home.screenshot_path)
                         metrics["returned_home"] = True
-                    elif current.scene == "battle" or hybrid and current.scene == "settlement":
+                    elif current.scene == "battle" or (hybrid or natural_end) and current.scene == "settlement":
                         _require_scene(current, {"battle", "settlement"})
                         last = current
                     else:
@@ -586,7 +593,7 @@ def run_battle(session: GameSession) -> TaskResult:
             # A positively observed battle still needs settlement/home cleanup;
             # it never makes this failed deployment a successful receipt.
             expired_preview = (line_mode and last is not None
-                               and (last.scene == "battle" or hybrid and last.scene == "settlement")
+                               and (last.scene == "battle" or (hybrid or natural_end) and last.scene == "settlement")
                                and math.isfinite(last.confidence) and last.confidence >= .8)
             if (last is None or not (verified_partial or attempted_line or expired_preview)
                     or last.scene not in {"enemy_village", "battle", "settlement"}):
@@ -956,6 +963,8 @@ def _fresh_boundary_retry_preview(session: GameSession, evidence: list[Path]) ->
 def _leave_scout(session, scout):
     """Exit an unstarted match only through recognized navigation and an anchored prompt."""
     _require_scene(scout, {"enemy_village"})
+    if getattr(session, "allow_scout_exit", True) is False:
+        raise FlowError("This session forbids scout exit")
     if getattr(getattr(session.config, "battle", None), "strategy", None) == "edrag_hybrid":
         from .hybrid_battle import preview_input
         preview_input(session, scout, "end_battle")
@@ -979,15 +988,15 @@ def _prepare_building_view(session, current):
     _require_scene(current, {"enemy_village"})
     for _ in range(3):
         session._validate_snapshot(current)
-        session.native.zoom_out()
-        session.action_count += 1
+        from .session import issue_zoom
+        issue_zoom(session)
         time.sleep(.5)
     time.sleep(1)
     before = session.observe("building-zoom-before")
     _require_scene(before, {"enemy_village"})
     session._validate_snapshot(before)
-    session.native.zoom_out()
-    session.action_count += 1
+    from .session import issue_zoom
+    issue_zoom(session)
     time.sleep(1)
     current = session.observe("building-zoom-verified")
     _require_scene(current, {"enemy_village"})

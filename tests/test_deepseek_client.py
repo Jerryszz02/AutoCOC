@@ -360,7 +360,8 @@ def test_fixed_https_no_redirect_or_retry(frame, monkeypatch, status, remaining)
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", SECRET)
     monkeypatch.setattr(api.http.client, "HTTPSConnection", FakeHTTPS)
-    client = api.DeepSeekClient(CONFIG)
+    # Exercise the HTTP implementation under the simulated transport boundary.
+    client = api.DeepSeekClient(CONFIG, transport=lambda *args: api._post(*args))
     ticket = battle(client, frame)
     if status == 200 and not remaining:
         assert ticket.result() == VALID and ticket.first_body_ms is not None
@@ -444,3 +445,68 @@ def test_no_budget_reset_when_unexpected_usage(frame):
         battle(client, frame).result()
     with pytest.raises(FlowError, match="budget"):
         activity(client, frame)
+
+
+@pytest.mark.parametrize("condition", [
+    "public", "strict", "another", "stale", "popup", "error", "通知", "#P2YQRV", "聊天",
+    "登录", "付款", "账号ID", "supercell", "验证码", "支付", "密钥", "missing_hud", "changed",
+    "duplicate_button", "unbound", "frozen",
+])
+def test_bound_scout_wire_policy(frame, monkeypatch, condition):
+    import hashlib
+    from autococ import hybrid_redaction as redaction
+    from autococ.scene import SceneSnapshot
+    cv2.imencode(".png", np.full((1440, 2560, 3), (65, 135, 47), np.uint8))[1].tofile(frame)
+    sent = []
+    cfg = replace(CONFIG, strict_scout_names=condition == "strict")
+    obs = dict(battle={"phase": "scout"}, source_resolution=[2560, 1440], resource_source="enemy_available",
+               buttons=[dict(name="next"), dict(name="end_battle")], ocr=[dict(text="下一个")],
+               scout_sha256=hashlib.sha256(frame.read_bytes()).hexdigest())
+    session = SimpleNamespace(capture=object(), config=SimpleNamespace(hybrid_ai=cfg),
+                              battle_id="battle", searches_left=1,
+                              last_snapshot=SceneSnapshot("enemy_village", .99, frame, obs))
+    def labels(*args, **kwargs):
+        if condition == "error":
+            raise ValueError("unknown error")
+        if condition == "another":
+            session.searches_left = 0
+        raise redaction.PublicLabelUncertain("public name")
+    def boxes(*args, **kwargs):
+        rows = [((1152, 480, 1232, 519), "下一个"), ((60, 527, 126, 552), "结束战斗"),
+                ((62, 38, 168, 63), "公开名称"), ((400, 300, 490, 313), "公开部落名")]
+        if condition == "missing_hud":
+            return rows[1:]
+        if condition not in {"public", "strict", "another", "error", "changed", "stale", "popup"}:
+            rows.append(((340, 260, 440, 290), condition))
+        return rows
+    monkeypatch.setattr(images, "_text_boxes", boxes)
+    monkeypatch.setattr(redaction, "_castle_label", labels)
+    if condition == "stale":
+        obs["scout_sha256"] = "0"*64
+    if condition == "popup":
+        obs["event_panel"] = {"status": "unknown"}
+    if condition == "unbound":
+        session.battle_id = None
+    if condition == "duplicate_button":
+        obs["buttons"].append(dict(name="next"))
+    if condition == "frozen":
+        obs["repeated_pixels"] = True
+    if condition == "changed":
+        session.last_snapshot = replace(session.last_snapshot, scene="battle")
+    def transport(payload, *args):
+        sent.append(payload)
+        return envelope()
+    client = api.DeepSeekClient(cfg, transport=transport, session=session)
+    if condition == "public":
+        battle(client, frame).result()
+        assert len(sent) == 1
+        prompt, pixels = unpack(sent[0])
+        assert pixels.shape == (418, 1080, 3) and pixels[200, 600].any()
+        assert not pixels[190:203, 300:390].any() and not pixels[-26:].any()
+        assert "公开" not in prompt and SECRET not in str(sent[0])
+        with pytest.raises(FlowError, match="Duplicate"):
+            battle(client, frame, request_id="other")
+    else:
+        with pytest.raises(FlowError):
+            battle(client, frame).result()
+        assert not sent

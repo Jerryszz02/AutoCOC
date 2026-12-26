@@ -2,7 +2,7 @@
 
 2026-12-26 · 实施顺序 · [规划索引](README.md) · [工具改造](tool-reliability.md) · [验收表](tool-validation.md) · [战斗时序](battle-timing.md) · [雷龙打法](electro-dragon.md) · [竞赛](clan-games.md)
 
-**先验证整套工具，再调胜率。** [PR #16](https://github.com/Jerryszz02/AutoCOC/pull/16) 已有战前建议、六批投兵、竞赛读板和队列实现，尚未合并。两次试打都在投兵前停止。先固定战术，把时间用在能让整套工具可靠工作的改造上。
+**先验证整套工具，再调胜率。** [PR #16](https://github.com/Jerryszz02/AutoCOC/pull/16) 已合并战前建议、六批投兵、竞赛读板和队列实现。[本轮工具离线复核与新批范围](../tool-reliability.md)单独记录，实机验收待完成。两次试打都在投兵前停止。先固定战术，把时间用在能让整套工具可靠工作的改造上。
 
 ## 现在从哪开始
 

@@ -30,6 +30,6 @@ def swipe_current_siege_picker(session, snapshot, *, direction: str) -> None:
     start, end = ((980, 560), (330, 560)) if direction == "next" else ((330, 560), (980, 560))
     session.event("swipe_current_siege_picker", frame=str(snapshot.screenshot_path),
                   start=list(start), end=list(end), direction=direction)
-    session.context.swipe(*start, *end, 550)
-    session.action_count += 1
+    from .session import issue_swipe
+    issue_swipe(session, "siege_picker", start, end, 550)
     session.last_snapshot = None

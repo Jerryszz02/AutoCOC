@@ -22,3 +22,18 @@ def run_lock():
         except OSError as exc:
             raise FlowError("已有日常正在运行") from exc
         yield
+
+
+@contextmanager
+def live_guard(config, *, campaign=False):
+    if config.runtime.dry_run:
+        yield
+        return
+    with run_lock():
+        from .preflight import storage
+        if not campaign and (Path.home()/".autococ/tool-acceptance-20261226/active.lock").exists():
+            raise FlowError("Active or interrupted acceptance campaign")
+        if (Path.home()/".autococ/single-pending.json").exists():
+            raise FlowError("Previous action unconfirmed. Review single-pending.json")
+        storage(config.runtime.report_dir)
+        yield

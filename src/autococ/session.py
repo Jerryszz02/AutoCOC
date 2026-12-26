@@ -6,6 +6,8 @@ from dataclasses import replace
 import hashlib
 import json
 import logging
+import os
+from contextlib import contextmanager
 import math
 import re
 from pathlib import Path
@@ -22,6 +24,31 @@ from .locator import find_template
 from .mumu import MuMuClient
 from .scene import SceneSnapshot
 from .vision import ScreenshotRecognizer
+
+
+def issue_swipe(session, operation, start, end, duration, *, reserve=False):
+    """Use the same input journal for special-purpose navigation gestures."""
+    owner = getattr(session, "_session", session)
+    if isinstance(owner, GameSession):
+        with owner.device_call(operation, point=[start, end]):
+            session.context.swipe(*start, *end, duration)
+    else:
+        if reserve:
+            session._input_attempt_generation += 1
+        session.context.swipe(*start, *end, duration)
+        session.action_count += 1
+
+
+def issue_zoom(session):
+    """Caller owns the current frame check and any shorter tactical deadline."""
+    owner = getattr(session, "_session", session)
+    if isinstance(owner, GameSession):
+        with owner.device_call("zoom_out"):
+            if not owner.config.runtime.dry_run:
+                session.native.zoom_out()
+    else:
+        session.native.zoom_out()
+        session.action_count += 1
 
 
 class GameSession:
@@ -48,6 +75,8 @@ class GameSession:
         self.frame_number = 0
         self.action_count = 0
         self._input_attempt_generation = 0
+        self._uncertain_input = False
+        self._binding = None
         self._active_resource_capacity: dict[str, object] | None = None
         self.logger = logger or logging.getLogger(__name__)
         self.client_version = "unknown"
@@ -123,6 +152,7 @@ class GameSession:
                                     png_compression_level=config.runtime.png_compression_level)
             session = cls(config, capture, ScreenshotRecognizer(config.ocr, config.game.baseline_resolution),
                           directory, logger=logger, native=native, stop_event=stop_event)
+            session._binding = (serial, target.logical_id, target.physical_id, native)
             check_stop()
             session.deadline = min(session.deadline, started + config.stop.max_duration_sec)
             session.task_deadline = session.deadline
@@ -192,8 +222,42 @@ class GameSession:
 
     def event(self, kind: str, **data: object) -> None:
         with self.events_path.open("a", encoding="utf-8") as output:
-            output.write(json.dumps({"time": time.time(), "kind": kind, **data},
+            output.write(json.dumps({"time": time.time(), "monotonic": time.monotonic(),
+                                     "run": self.directory.name, "battle_id": getattr(self, "battle_id", None),
+                                     "frame_number": self.frame_number, "kind": kind, **data},
                                     ensure_ascii=False, default=str) + "\n")
+            if kind in {"input_prepared", "input_returned", "input_unknown", "search_reserved",
+                        "single_checkpoint", "hybrid_batch", "games_accept_intent"}:
+                output.flush()
+                os.fsync(output.fileno())
+
+    @contextmanager
+    def device_call(self, operation, *, point=None):
+        if self._uncertain_input:
+            raise FlowError("Previous device input uncertain; observation only")
+        self.check_deadline()
+        binding = self._binding
+        if binding is not None and (self.context.capture is not self.capture
+                or self.context.native is not self.native or self.capture.native is not self.native
+                or binding != (self.capture.serial, self.capture.input_display_id,
+                               self.capture.screenshot_display_id, self.native)):
+            raise FlowError("Capture/input display binding changed")
+        self._input_attempt_generation += 1
+        meta = dict(operation=operation, input_id=self._input_attempt_generation, point=point,
+                    display=binding[1] if binding else None)
+        self.event("input_prepared", **meta)
+        self.check_deadline()
+        self._uncertain_input = True
+        try:
+            yield
+        except BaseException:
+            self.last_snapshot = None
+            self.event("input_unknown", **meta)
+            raise
+        self.action_count += 1
+        self.event("input_returned", **meta, simulated=self.config.runtime.dry_run)
+        self._uncertain_input = False
+        self.check_deadline()
 
     def observe(self, label: str = "observe", *, purpose: str = "full", slot: dict | None = None,
                 _transient: bool = False) -> SceneSnapshot:
@@ -229,7 +293,21 @@ class GameSession:
                                "requested_utc": requested_utc, "frame_number": self.frame_number,
                                "action_count": self.action_count,
                                "input_attempt_generation": self._input_attempt_generation}
-        self.context.screen_resolution = (artifact.width, artifact.height)
+        resolution = (artifact.width, artifact.height)
+        if self._binding is not None and (self.single_round and resolution != (2560, 1440)
+                or self.frame_number > 1 and resolution != self.context.screen_resolution):
+            raise FlowError("Capture dimensions changed")
+        self.context.screen_resolution = resolution
+        if self._binding and self.single_round:
+            from .images import read_frame
+            import cv2
+            pixels = read_frame(path)
+            if (pixels is None or pixels.shape[:2] != (1440, 2560)
+                    or cv2.meanStdDev(pixels[::16, ::16])[1].max() < 3):
+                raise FlowError("Missing, uniform or mismatched game frame")
+            signature = hashlib.sha256(pixels[::8, ::8].tobytes()).digest()
+            repeated = signature == getattr(self, "_last_signature", None)
+            self._last_signature = signature
         recognition_started = time.monotonic()
         if purpose != "full":
             snapshot = self.recognizer.recognize_battle(path, purpose=purpose, slot=slot, previous=previous)
@@ -258,6 +336,10 @@ class GameSession:
         snapshot.observations["capture_method"] = getattr(artifact, "capture_method", "unknown")
         capture_elapsed = getattr(artifact, "capture_elapsed_sec", None)
         snapshot.observations["capture_elapsed_sec"] = artifact.elapsed_sec if capture_elapsed is None else capture_elapsed
+        if self._binding and self.single_round and repeated:
+            snapshot.observations["repeated_pixels"] = True
+        if snapshot.scene == "enemy_village" and self.single_round:
+            snapshot.observations["scout_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         self.last_snapshot = snapshot
         if self.evidence_budget is not None:
             snapshot.observations["evidence_retention"] = "transient" if _transient else "retained"
@@ -413,7 +495,9 @@ class GameSession:
         if snapshot is not self.last_snapshot:
             raise FlowError("Action refers to an obsolete observation")
         age = time.monotonic() - float(snapshot.observations.get("observed_at_monotonic", 0))
-        if (not math.isfinite(age) or age < 0 or age > 30
+        if (snapshot.observations.get("repeated_pixels")
+                or (snapshot.observations.get("cloud_cover") or {}).get("obscured")
+                or not math.isfinite(age) or age < 0 or age > 30
                 or snapshot.scene in {"unknown", "account_in_use"}
                 or not math.isfinite(snapshot.confidence) or snapshot.confidence < 0.8):
             raise FlowError("Cannot act on a stale or unrecognized screenshot")
@@ -422,12 +506,11 @@ class GameSession:
         self._validate_snapshot(snapshot)
         x, y = point
         width, height = self.config.game.baseline_resolution
-        if not (0 <= x < width and 0 <= y < height):
+        if not (type(x) is int and type(y) is int and 0 <= x < width and 0 <= y < height):
             raise FlowError(f"Click is outside the screenshot: {point}")
         self.event("tap", frame=str(snapshot.screenshot_path), scene=snapshot.scene, point=[x, y], reason=reason)
-        self._input_attempt_generation += 1
-        self.context.tap_xy(x, y, reason=reason)
-        self.action_count += 1
+        with self.device_call("tap", point=self.context._scale_point((x, y))):
+            self.context.tap_xy(x, y, reason=reason)
 
     def open_resource_capacity_tooltip(self, snapshot: SceneSnapshot, resource: str,
                                        point: tuple[int, int]) -> None:
@@ -476,11 +559,10 @@ class GameSession:
                    frame_sha256=proof["frame_sha256"], resource=resource, point=list(point),
                    input_attempt_generation=self._input_attempt_generation)
         self._active_resource_capacity = None
-        self._input_attempt_generation += 1
         # Transport uncertainty must never leave the old unknown frame actionable.
         self.last_snapshot = None
-        self.context.tap_xy(*point, reason=f"Close verified {resource} balance detail")
-        self.action_count += 1
+        with self.device_call("tooltip_close", point=self.context._scale_point(point)):
+            self.context.tap_xy(*point, reason=f"Close verified {resource} balance detail")
 
     def frozen_battle_tap(self, point: tuple[int, int], *, timeout_sec: float, reason: str,
                           plan_id: str) -> None:
@@ -508,14 +590,13 @@ class GameSession:
         if remaining <= 0:
             raise FlowError("Frozen battle input permission expired before send")
         timeout_sec = min(timeout_sec, remaining)
-        self._input_attempt_generation += 1
-        if not self.config.runtime.dry_run:
-            if self.native is not None:
-                self.native._request("tap", actual_x, actual_y, timeout_sec=timeout_sec)
-            else:
-                self.capture.adb.run(self.context._input_command("tap", str(actual_x), str(actual_y)),
-                                     serial=self.capture.serial, timeout_sec=timeout_sec)
-        self.action_count += 1
+        with self.device_call("frozen_tap", point=(actual_x, actual_y)):
+            if not self.config.runtime.dry_run:
+                if self.native is not None:
+                    self.native._request("tap", actual_x, actual_y, timeout_sec=timeout_sec)
+                else:
+                    self.capture.adb.run(self.context._input_command("tap", str(actual_x), str(actual_y)),
+                                         serial=self.capture.serial, timeout_sec=timeout_sec)
 
     def swipe(self, snapshot: SceneSnapshot, start: tuple[int, int], end: tuple[int, int], *,
               duration_ms: int = 500, reason: str) -> None:
@@ -533,9 +614,8 @@ class GameSession:
             raise FlowError("Chat swipe duration must be between 300 and 1000 ms")
         self.event("swipe", frame=str(snapshot.screenshot_path), scene=snapshot.scene,
                    start=list(start), end=list(end), duration_ms=duration_ms, reason=reason)
-        self._input_attempt_generation += 1
-        self.context.swipe(*start, *end, duration_ms)
-        self.action_count += 1
+        with self.device_call("swipe"):
+            self.context.swipe(*start, *end, duration_ms)
 
     def swipe_event_list(self, snapshot: SceneSnapshot) -> None:
         """Advance the event list inside the illustration column, away from controls."""
@@ -549,10 +629,9 @@ class GameSession:
             raise FlowError("Cannot scroll an unverified event list")
         start, end = (390, 526), (390, 246)
         self.event("swipe_event_list", frame=str(snapshot.screenshot_path), start=start, end=end, duration_ms=800)
-        self._input_attempt_generation += 1
         self.last_snapshot = None
-        self.context.swipe(*start, *end, 800)
-        self.action_count += 1
+        with self.device_call("swipe"):
+            self.context.swipe(*start, *end, 800)
 
     def swipe_battle_bar(self, snapshot: SceneSnapshot, *, direction: str, reason: str) -> None:
         """Scroll only the positively observed deployment toolbar.
@@ -597,9 +676,8 @@ class GameSession:
         start, end = ((1060, y), (220, y)) if direction == "left" else ((220, y), (1060, y))
         self.event("swipe_battle_bar", frame=str(snapshot.screenshot_path), scene=snapshot.scene,
                    start=list(start), end=list(end), direction=direction, reason=reason)
-        self._input_attempt_generation += 1
-        self.context.swipe(*start, *end, 550)
-        self.action_count += 1
+        with self.device_call("swipe"):
+            self.context.swipe(*start, *end, 550)
         self.last_snapshot = None
 
     def swipe_army_catalog(self, snapshot: SceneSnapshot, *, direction: str, reason: str) -> None:
@@ -634,9 +712,8 @@ class GameSession:
         self.event("swipe_army_catalog", frame=str(snapshot.screenshot_path),
                    scene=snapshot.scene, start=list(start), end=list(end),
                    direction=direction, reason=reason)
-        self._input_attempt_generation += 1
-        self.context.swipe(*start, *end, 550)
-        self.action_count += 1
+        with self.device_call("swipe"):
+            self.context.swipe(*start, *end, 550)
 
     def close_army_catalog(self, snapshot: SceneSnapshot, *, reason: str) -> None:
         """Dismiss the open army picker without editing a card or the preset."""
@@ -655,9 +732,8 @@ class GameSession:
         if not has_capacity or picker_numbers < 8:
             raise FlowError("Expanded army picker cannot be confirmed in this frame")
         self.event("close_army_catalog", frame=str(snapshot.screenshot_path), reason=reason)
-        self._input_attempt_generation += 1
-        self.context.back()
-        self.action_count += 1
+        with self.device_call("back"):
+            self.context.back()
 
     @staticmethod
     def buttons(snapshot: SceneSnapshot, name: str) -> list[dict]:
@@ -686,6 +762,5 @@ class GameSession:
         if snapshot.scene not in {"training", "request", "donation", "clan_chat", "search", "popup", "goal_panel"}:
             raise FlowError(f"Back is not permitted in {snapshot.scene}")
         self.event("back", frame=str(snapshot.screenshot_path), reason=reason)
-        self._input_attempt_generation += 1
-        self.context.back()
-        self.action_count += 1
+        with self.device_call("back"):
+            self.context.back()

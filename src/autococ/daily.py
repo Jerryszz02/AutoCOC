@@ -491,6 +491,7 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                 raise FlowError("Daily battle budget exhausted")
         session.begin_task()
         battle_id = uuid4().hex
+        session.battle_id = battle_id
         battle_number = completed + 1
 
         def progress(phase, **data):

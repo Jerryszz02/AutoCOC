@@ -331,6 +331,15 @@ class DesktopController:
         self.thread.start()
 
     def _run_event_check(self, config: AppConfig, adapter_path: Path) -> None:
+        from .queue_lock import live_guard
+        try:
+            with live_guard(config):
+                self._event_check_locked(config, adapter_path)
+        except Exception as exc:
+            self.events.put({"kind": "event_check_finished", "result": {
+                "status": "failed", "reason": str(exc)}, "output": str(config.runtime.report_dir)})
+
+    def _event_check_locked(self, config, adapter_path):
         """Use the bounded startup recovery, then navigate with the production reader."""
         from .flow import return_to_village, verify_home
         from .objectives import load_adapter, read_progress
@@ -516,6 +525,11 @@ class DesktopController:
             logger.addHandler(handler)
             if self.stop_event.is_set():
                 raise StopRequested()
+            from .preflight import record, notice
+            check = record(config, "single" if single else "desktop")
+            logger.info("%s", notice(check))
+            if not config.runtime.dry_run and check["blockers"]:
+                raise ConfigError(notice(check))
             if config.routine is not None:
                 logger.info("%s", preview(config.routine, config.hybrid_ai, max_runs=config.stop.max_runs))
             if config.runtime.dry_run:

@@ -31,7 +31,8 @@ def ai_notice(ai):
     return (f"DeepSeek  ·  战前选边{permission(ai.battle_enabled)}  ·  竞赛识别{permission(ai.activity_enabled)}"
             f"  ·  每轮共用上限 {ai.max_requests} 次 / {ai.max_cost_cny:g} 元\n"
             "仅主配置 [hybrid_ai] 可授权。实机可能发送脱敏阵图或编号卡片、任务文字和必要数值并产生费用。"
-            "离线预演不外发。实机自动操作有封号风险。")
+            + ("战前公开名称严格遮挡。" if ai.strict_scout_names else "战前侦察裁片可能保留公开名称或徽章。")
+            + "离线预演不外发。实机自动操作有封号风险。")
 
 
 def read_plan(path: Path):
@@ -138,6 +139,8 @@ def preview(plan, ai=None, *, max_runs=None):
         lines.append(f"{i:02}   {TASK_LABELS[t.kind]}    {target_text(t)}")
         if t.games_mode:
             if t.games_mode == "read_only":
+                if not t.stop_on_goal and any(supports_hybrid_battle(a) for a in active[i:]):
+                    lines.append("       只读仅限此项，后续战斗可能付费搜敌")
                 lines.append("       不接取、不开战 · 可核对已接挑战详情" + (" · 读板成功后结束整轮" if t.stop_on_goal else ""))
             else:
                 if t.games_mode in ("accept_one", "continuous"):

@@ -78,7 +78,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--single-search", action="store_true", help="Limit --daily-once to one preview")
     parser.add_argument("--deepseek-recovery", action="store_true",
                         help="Allow masked exception crops only (2/run, 3/day, 8s)")
+    parser.add_argument("--preflight", action="store_true", help="Print offline run checks only")
     args = parser.parse_args(argv)
+    if args.preflight:
+        if args.command != "run" or args.save_routine:
+            parser.error("--preflight requires run without plan export")
+        args.dry_run = True
     if any(x is not None for x in (args.games_mode, args.personal_target, args.max_challenges,
                                     args.max_stalled_battles, args.save_routine)):
         if args.command != "run" or args.daily_once or args.combo_acceptance:
@@ -165,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.combo_acceptance or hybrid or not config.runtime.dry_run:
                 config = prepare_queue(config)
             validate_routine_files(config, config.routine)
-            if hybrid:
+            if hybrid and not args.preflight:
                 print(preview(config.routine, config.hybrid_ai, max_runs=config.stop.max_runs), flush=True)
             if args.save_routine:
                 exported = resolve_files(original, config.source_path.resolve().parent)
@@ -175,6 +180,15 @@ def main(argv: list[str] | None = None) -> int:
             from .strategy_config import load_strategy
             configured = Path(config.battle.strategy_file)
             load_strategy(configured if configured.is_absolute() else config.source_path.resolve().parent / configured)
+        if args.command == "run":
+            from .preflight import record, notice
+            check = record(config, "single" if args.daily_once else args.profile)
+            if args.preflight:
+                print(json.dumps(check, ensure_ascii=False, default=str, indent=2))
+                return 2 if check["blockers"] else 0
+            print(notice(check), flush=True)
+            if not config.runtime.dry_run and check["blockers"]:
+                raise ValueError(notice(check))
         logger = setup_logging(config.runtime.log_level, config.runtime.report_dir)
         logger.info("Loaded config: %s", Path(args.config))
         logger.info("ADB path: %s", config.adb.adb_path)
@@ -226,24 +240,26 @@ def main(argv: list[str] | None = None) -> int:
                 return 0 if audit["status"] == "PASS" else 1
             return result
 
-        target = resolve_game_display(manager.adb, device.serial, config.game.package_name,
-                                      display_id=config.game.display_id, timeout_sec=config.runtime.step_timeout_sec)
-        native = None
-        try:
-            if config.mumu is not None:
-                native = MuMuClient(config.mumu.install_dir, config.mumu.instance_index, device.serial,
-                                    config.game.package_name, target.logical_id,
-                                    timeout_sec=config.runtime.step_timeout_sec,
-                                    png_compression_level=config.runtime.png_compression_level)
-            capture = CaptureClient(manager.adb, device.serial, config.runtime.step_timeout_sec,
-                                    screenshot_display_id=target.physical_id, input_display_id=target.logical_id,
-                                    native=native, prefer_raw=config.runtime.png_compression_level == 0,
-                                    png_compression_level=config.runtime.png_compression_level)
-            stamp = f"{datetime.now():%Y%m%d-%H%M%S-%f}-{uuid4().hex[:8]}"
-            screenshot = capture.capture_screenshot_artifact(config.runtime.screenshot_dir / f"{args.command}-{stamp}.png")
-        finally:
-            if native is not None:
-                native.close()
+        from .queue_lock import run_lock
+        with run_lock():
+            target = resolve_game_display(manager.adb, device.serial, config.game.package_name,
+                                          display_id=config.game.display_id, timeout_sec=config.runtime.step_timeout_sec)
+            native = None
+            try:
+                if config.mumu is not None:
+                    native = MuMuClient(config.mumu.install_dir, config.mumu.instance_index, device.serial,
+                                        config.game.package_name, target.logical_id,
+                                        timeout_sec=config.runtime.step_timeout_sec,
+                                        png_compression_level=config.runtime.png_compression_level)
+                capture = CaptureClient(manager.adb, device.serial, config.runtime.step_timeout_sec,
+                                        screenshot_display_id=target.physical_id, input_display_id=target.logical_id,
+                                        native=native, prefer_raw=config.runtime.png_compression_level == 0,
+                                        png_compression_level=config.runtime.png_compression_level)
+                stamp = f"{datetime.now():%Y%m%d-%H%M%S-%f}-{uuid4().hex[:8]}"
+                screenshot = capture.capture_screenshot_artifact(config.runtime.screenshot_dir / f"{args.command}-{stamp}.png")
+            finally:
+                if native is not None:
+                    native.close()
         if args.command == "inspect":
             snapshot = ScreenshotRecognizer(config.ocr, config.game.baseline_resolution).recognize(screenshot.path)
             _print_snapshot(snapshot, device_serial=device.serial,

@@ -184,6 +184,7 @@ def test_gui_new_row_switch_save_preview_and_stop(app, monkeypatch):
 
 
 def test_cli_and_desktop_route_to_guarded_runner_and_stop(config, monkeypatch, capsys):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "offline-placeholder")
     config.write_text(config.read_text("utf8") + f"""
 [adb]
 manual_serial = "127.0.0.1:16416"

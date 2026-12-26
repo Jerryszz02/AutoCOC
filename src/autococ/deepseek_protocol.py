@@ -143,7 +143,7 @@ def _activity_input(candidates, context):
     return {"cards": cards, "context": safe}
 
 
-def prepare(kind, path, *args):
+def prepare(kind, path, *args, **privacy):
     require(kind in ("battle", "activity"))
     if kind == "battle":
         directions, zones = args
@@ -164,7 +164,7 @@ def prepare(kind, path, *args):
 
         def validate(answer):
             return _activity(answer, candidates, context)
-    image = render(kind, path, *args)
+    image = render(kind, path, *args, **privacy)
     parts = [{"type": "text", "text": prompt + GUARD + json.dumps(data, separators=(",", ":"))},
              {"type": "image_url", "image_url": {
                  "url": "data:image/png;base64," + base64.b64encode(image).decode("ascii")}}]
