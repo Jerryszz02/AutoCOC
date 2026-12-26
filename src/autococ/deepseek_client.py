@@ -82,6 +82,7 @@ class BattleTicket:
         self._value = None
         self._socket = None
         self.first_body_ms = None
+        self.http_status = None
 
     def _inactive(self):
         if time.monotonic() >= self.deadline:
@@ -143,6 +144,8 @@ def _post(payload, ticket, key_env):
             "Authorization": "Bearer " + key, "Content-Type": "application/json"})
         conn.sock.settimeout(ticket.remaining())
         with conn.getresponse() as response:
+            if type(response.status) is int and 100 <= response.status <= 599:
+                ticket.http_status = response.status
             if response.status != 200:
                 raise FlowError("HTTP error")
             raw = bytearray()
@@ -247,7 +250,12 @@ class DeepSeekClient:
             if self._transport is _post and not os.environ.get(self.config.api_key_env):
                 outcome = "missing API key"
                 raise FlowError(outcome)
-            payload, validate = prepare(ticket.kind, path, *args)
+            from .deepseek_images import ScoutRedactionError
+            try:
+                payload, validate = prepare(ticket.kind, path, *args)
+            except ScoutRedactionError:
+                outcome = "local redaction refused"
+                raise
             ticket.remaining()
             if self._session is not None:
                 current = self._session.last_snapshot
@@ -282,6 +290,8 @@ class DeepSeekClient:
             outcome = ticket._inactive() or outcome
         finally:
             ticket._error = outcome
+            if ticket.http_status is not None:
+                record["http_status"] = ticket.http_status
             record.update(outcome=outcome, **usage,
                           elapsed_ms=round((time.monotonic() - ticket.started) * 1000),
                           first_body_ms=ticket.first_body_ms)

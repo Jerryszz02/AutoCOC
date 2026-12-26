@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import contextmanager
 from dataclasses import replace
 from decimal import Decimal
@@ -14,7 +15,7 @@ from threading import Event
 import tomllib
 
 from .config import load_config
-from .deepseek_client import DeepSeekClient, RESERVE_CNY
+from .deepseek_client import DeepSeekClient, RESERVE_CNY, _post
 from .errors import FlowError
 from .hybrid_queue import check_advice_budget
 from .routine_config import GoalConfig, RoutineConfig, TaskSpec
@@ -118,8 +119,48 @@ def _board_sample_id(directory, reviewed):
     return "board-" + reviewed
 
 
+def _review_failed_first(directory, failed):
+    """One extra, separately authorized trial after a settled no-input failure."""
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9]{6}-[0-9a-f]{8}", failed):
+        raise Refused("无效的失败首场编号")
+    if (directory.parent / "single-pending.json").exists():
+        raise Refused("仍有未核清的操作")
+    result = json.loads((directory / "first.result.json").read_bytes())
+    mark = json.loads((directory / "first.reserved.json").read_bytes())
+    if (result != dict(stage="first", passed=False, run_id=failed)
+            or mark != dict(stage="first", requests=2, reviewed=None, cny="0.10", searches=2, gold=3600)):
+        raise Refused("原首场记录不符")
+    raw = (directory / f"run-{failed}.json").read_bytes()
+    report = json.loads(raw)
+    review = json.loads((directory / f"review-{failed}" / "receipt.json").read_bytes())
+    archived = json.loads((directory.parent / f"reviewed-{failed}.json").read_bytes())
+    initial = report["provenance"]["single_round"]["initial"]
+    if (report["mode"] != "live" or report["run_id"] != failed or report["battles_completed"] != 0
+            or report["failures"] != 1 or report["provenance"]["hybrid_ai"]["records"] != []
+            or [(r["task"], r["status"]) for r in report["task_results"]]
+            != [("launch", "succeeded"), ("farm", "failed")]
+            or archived != {"run": failed, "action": "battle"}
+            or review["report_sha256"] != hashlib.sha256(raw).hexdigest() or review["run"] != failed
+            or review["complete"] is not False or review["deployment_attempts"] != 0
+            or review["paid_searches"] != 1 or review["game_gold"] != PRICE or review["stars"] != 0
+            or review["initial"] != initial or review["final"] != {**initial, "gold": initial["gold"] - PRICE}):
+        raise Refused("首场独立核账或模型调用记录不符")
+    metrics = report["task_results"][-1]["metrics"]
+    deploy = metrics["deployment"]
+    if (metrics["search_count"] != 1 or metrics["search_cost_gold"] != PRICE
+            or deploy["attempted_placements"] != 0 or deploy["issued_placements"] != 0
+            or deploy["actions"] != [] or deploy["completed"] is not False):
+        raise Refused("原首场已投兵或搜敌数量不符")
+    with (directory / failed / "events.jsonl").open("rb") as stream:
+        events = [json.loads(line) for line in stream]
+    if ([e["cost"] for e in events if e["kind"] == "search_reserved"] != [PRICE]
+            or [e["scene"] for e in events if e["kind"] == "tap"] != ["village", "search", "training"]
+            or any(e["kind"] in {"hybrid_batch", "battle_verified", "battle_round_verified"} for e in events)):
+        raise Refused("原首场事件不符")
+
+
 @contextmanager
-def _reservation(directory, stage, ai, reviewed=None, reviewed_board=None):
+def _reservation(directory, stage, ai, reviewed=None, reviewed_board=None, replacement_for=None):
     """Hold across connection, all inputs, audit and closure. Crash leaves a lock."""
     directory.mkdir(exist_ok=True, parents=True)
     lock = directory / "active.lock"
@@ -128,8 +169,13 @@ def _reservation(directory, stage, ai, reviewed=None, reviewed_board=None):
     except FileExistsError:
         raise Refused("已有验收进程或异常中断锁，禁止重试") from None
     try:
+        replacement = replacement_for is not None
+        if replacement:
+            if stage not in ("first", "follow") or (directory / "follow.reserved.json").exists():
+                raise Refused("补充试打仅限一次首场及复核后续场")
+            _review_failed_first(directory, replacement_for)
         if stage == "follow":
-            _review(directory, reviewed)
+            _review(directory, reviewed, replacement_for)
         elif reviewed is not None:
             raise Refused("仅 follow 可指定首场复核记录")
         if stage == "latency" and (directory / "first.reserved.json").exists():
@@ -137,32 +183,70 @@ def _reservation(directory, stage, ai, reviewed=None, reviewed_board=None):
         if reviewed_board is not None and stage != "board":
             raise Refused("仅零预算只读可补采")
         key = _board_sample_id(directory, reviewed_board) if reviewed_board is not None else stage
+        if replacement and stage == "first":
+            key = "replacement-first"
         # Fixed disjoint slices. A failed or partial write consumes its slice.
         mark = directory / f"{key}.reserved.json"
         if mark.exists() or (directory / f"{key}.result.json").exists():
             raise Refused("该阶段已预占，禁止重跑")
-        reserved = sum(n for name, n in REQUESTS.items()
+        # The original first trial is closed at one search, zero model calls.
+        # Retain its full fee reservation. The replacement plus follow-up can
+        # use at most eight searches in addition to that one historical search.
+        slots = dict(REQUESTS)
+        if replacement:
+            slots["replacement-first"] = slots.pop("first")
+        reserved = sum(n for name, n in slots.items()
                        if (directory / f"{name}.reserved.json").exists()) + REQUESTS[stage]
-        if reserved > ai.max_requests or reserved * RESERVE_CNY > Decimal(str(ai.max_cost_cny)):
+        fee_slots = reserved + (REQUESTS["first"] if replacement else 0)
+        if (reserved > min(20, ai.max_requests)
+                or fee_slots * RESERVE_CNY > Decimal(str(ai.max_cost_cny))):
             raise Refused("累计预占超出配置预算")
         searches = SEARCHES.get(stage, 0)
-        _save(mark, dict(stage=stage, requests=REQUESTS[stage], reviewed=reviewed_board or reviewed,
-                         cny=str(REQUESTS[stage] * RESERVE_CNY), searches=searches, gold=PRICE * searches))
+        item = dict(stage=stage, requests=REQUESTS[stage], reviewed=reviewed_board or reviewed,
+                    cny=str(REQUESTS[stage] * RESERVE_CNY), searches=searches, gold=PRICE * searches)
+        if replacement:
+            item["replacement_for"] = replacement_for
+        _save(mark, item)
         yield key
     finally:
         lock.unlink()
 
 
+def _reviewed_transport(digests):
+    """Bind the final wire image to a previously inspected crop, once per image."""
+    approved = set(digests)
+    if (not 0 < len(approved) <= REQUESTS["latency"] or len(approved) != len(digests)
+            or any(not isinstance(d, str) or not re.fullmatch(r"[0-9a-f]{64}", d) for d in approved)):
+        raise Refused("需要已复核且互不重复的脱敏阵图摘要")
+
+    def send(payload, ticket, key_env):
+        message, = payload["messages"]
+        prompt, picture = message["content"]
+        url = picture["image_url"]["url"]
+        header, _, data = url.partition(",")
+        if (ticket.kind != "battle" or prompt.get("type") != "text"
+                or picture.get("type") != "image_url" or header != "data:image/png;base64"):
+            raise Refused("仅限已复核的单张脱敏阵图")
+        digest = hashlib.sha256(base64.b64decode(data, validate=True)).hexdigest()
+        if digest not in approved:
+            raise Refused("阵图不在本次复核范围或已发送")
+        approved.remove(digest)
+        return _post(payload, ticket, key_env)
+
+    return send
+
+
 @contextmanager
-def latency_client(config_path, *, allow_redacted_battle=False):
+def latency_client(config_path, *, allow_redacted_battle=False, reviewed_digests=()):
     """Optional preflight integration. Does not submit a request on its own."""
     path = Path(config_path)
     _, ai = _config(path, "first", live=True, allow_redacted=allow_redacted_battle)
     limited = _budget(ai, "latency")
     _key(limited)
+    transport = _reviewed_transport(reviewed_digests)
     stop = Event()
     with _reservation(_campaign_directory(), "latency", ai):
-        client = DeepSeekClient(limited, stop_event=stop)
+        client = DeepSeekClient(limited, stop_event=stop, transport=transport)
         try:
             yield client
         finally:
@@ -174,6 +258,9 @@ class AcceptanceSession(RoundSession):
     """Reject unsafe observations before combat can enter a claim handler."""
 
     paid_frame = None
+    # A failed preview cannot authorize a surrender or its confirmation.
+    # Observe the natural transition and keep the deployment failure.
+    allow_scout_exit = False
 
     @property
     def board(self):
@@ -391,12 +478,15 @@ def _audit(directory, stage, run_id):
                 events_sha256=digest.hexdigest())
 
 
-def _review(directory, reviewed):
-    first = directory / "first.result.json"
-    if not reviewed or not first.is_file() or not (directory / "first.reserved.json").is_file():
+def _review(directory, reviewed, replacement_for=None):
+    key = "replacement-first" if replacement_for is not None else "first"
+    first = directory / f"{key}.result.json"
+    reservation = directory / f"{key}.reserved.json"
+    if not reviewed or not first.is_file() or not reservation.is_file():
         raise Refused("缺少首场成功核账记录和人工复核运行编号")
-    mark = json.loads((directory / "first.reserved.json").read_bytes())
-    if (mark.get("stage") != "first" or mark.get("requests") != REQUESTS["first"]
+    mark = json.loads(reservation.read_bytes())
+    if (mark.get("replacement_for") != replacement_for or mark.get("stage") != "first"
+            or mark.get("requests") != REQUESTS["first"]
             or mark.get("searches") != SEARCHES["first"] or mark.get("gold") != PRICE * SEARCHES["first"]
             or mark.get("cny") != str(REQUESTS["first"] * RESERVE_CNY)):
         raise Refused("首场预算凭据不匹配")
@@ -406,22 +496,26 @@ def _review(directory, reviewed):
         raise Refused("首场复核编号或凭据不匹配")
 
 
-def run(stage, path, *, live=False, reviewed=None, allow_redacted=False, reviewed_board=None):
+def run(stage, path, *, live=False, reviewed=None, allow_redacted=False, reviewed_board=None,
+        replacement_for=None):
     from .daily import validate_routine_files
     if (stage not in BATTLES or stage != "follow" and reviewed is not None
-            or reviewed_board is not None and stage != "board"):
+            or reviewed_board is not None and stage != "board"
+            or replacement_for is not None and stage not in ("first", "follow")):
         raise Refused("验收阶段或复核选项无效")
     path = Path(path)
     config, ai = _config(path, stage, live=live, allow_redacted=allow_redacted)
     validate_routine_files(config, config.routine)
     if not live:
+        if replacement_for is not None:
+            _review_failed_first(_campaign_directory(), replacement_for)
         preview = dict(mode="dry-run", stage=stage, battles=BATTLES[stage], searches=SEARCHES[stage],
                        gold=PRICE * SEARCHES[stage], requests=REQUESTS[stage],
                        cny=str(REQUESTS[stage] * RESERVE_CNY))
         if stage == "board":
             preview["calibration_file_present"] = (path.resolve().parent / "reports/clan-games.local.json").is_file()
         return preview
-    with _reservation(_campaign_directory(), stage, ai, reviewed, reviewed_board) as key:
+    with _reservation(_campaign_directory(), stage, ai, reviewed, reviewed_board, replacement_for) as key:
         result = dict(stage=stage, passed=False)
         try:
             runner = AcceptanceRunner(config)
@@ -445,10 +539,12 @@ def main(argv=None):
     parser.add_argument("--allow-redacted-battle", action="store_true", help="仅允许战斗脱敏阵图")
     parser.add_argument("--reviewed-first", metavar="RUN_ID", help="已人工核对的首场实机运行编号")
     parser.add_argument("--reviewed-board", metavar="RUN_ID", help="复核失败记录并确认回到主村后，仅只读补采一次")
+    parser.add_argument("--replacement-for", metavar="RUN_ID", help="单独获准补测的原失败首场编号")
     args = parser.parse_args(argv)
     try:
         result = run(args.stage, args.config, live=args.live, reviewed=args.reviewed_first,
                      reviewed_board=args.reviewed_board,
+                     replacement_for=args.replacement_for,
                      allow_redacted=args.allow_redacted_battle)
     except Refused as exc:
         print(str(exc))

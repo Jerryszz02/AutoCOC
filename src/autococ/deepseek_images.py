@@ -72,12 +72,19 @@ def _label(canvas, key, x, y, color, occupied):
     cv2.putText(canvas, key, (left+4, top+17), cv2.FONT_HERSHEY_SIMPLEX, .56, color, 2, cv2.LINE_AA)
 
 
+class ScoutRedactionError(ValueError):
+    """Local privacy check refused the frame before encoding."""
+
+
 def _battle(frame, directions, zones):
     from .hybrid_redaction import private_battle_crop
 
-    boxes = _text_boxes(frame, recognize=False)
     bounds = left, top, right, bottom = 100, 110, 1180, 528
-    crop = private_battle_crop(frame, boxes, bounds)
+    try:
+        boxes = _text_boxes(frame, recognize=False)
+        crop = private_battle_crop(frame, boxes, bounds)
+    except ValueError:
+        raise ScoutRedactionError("Local scout redaction refused") from None
     occupied = []
     for markers, color in ((directions, _YELLOW), (zones, _RED)):
         for key, point in markers.items():

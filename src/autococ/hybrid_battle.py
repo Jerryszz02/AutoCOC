@@ -297,7 +297,8 @@ def cleanup_view(session, frame, partial, evidence):
     # to authorize the old end button. Let the normal settlement path take over.
     try:
         at, seconds = _preview(frame)
-        if time.monotonic()+3 < min(partial.get("expires", math.inf), at+seconds):
+        if (getattr(session, "allow_scout_exit", True) is True
+                and time.monotonic()+3 < min(partial.get("expires", math.inf), at+seconds)):
             return frame
     except FlowError:
         pass

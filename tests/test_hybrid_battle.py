@@ -363,6 +363,25 @@ def test_no_late_next_or_scout_exit(game):
             h.preview_input(game, game.scout, button, 101.)
 
 
+def test_restricted_scout_failure_never_attempts_surrender(game):
+    from autococ.hybrid_acceptance import AcceptanceSession
+
+    game.click = lambda *args: pytest.fail("no surrender during acceptance")
+    assert h.cleanup_view(game, game.scout, {"expires": 120.}, []) is game.scout
+    game.allow_scout_exit = AcceptanceSession.allow_scout_exit
+    evidence = []
+    active = frame("active", 121., 180, True)
+
+    def wait(scenes, *, timeout_sec, label):
+        assert scenes == {"battle", "settlement"} and timeout_sec == 40
+        return active
+
+    game.wait_for = wait
+    assert h.cleanup_view(game, game.scout, {"expires": 120.}, evidence) is active
+    assert evidence == [active.screenshot_path]
+    assert game.placements == [] and not game.ticket.requests
+
+
 def test_camera_requires_positive_correspondence(monkeypatch):
     a, b = frame("a", 91, 29), frame("b", 95, 25)
     fit = {"matched_points": 100, "inliers": 95, "stationary": False,

@@ -2208,9 +2208,15 @@ class ScreenshotRecognizer:
             from .unit_catalog import recognize_card_identity
 
             for group_left, group_right, anchors in collision_groups:
-                recovered = [box for box in boxes if group_left <= box[0] and box[2] <= group_right]
+                # On 19.32.21 a contour may start at x=16 while the independent
+                # gradient starts at x=15. Include both cards in the same audit.
+                # A larger displacement must reject the group, not leave one
+                # unverified neighbour behind.
+                tolerance = 1 if self.client_version == "19.32.21" else 0
+                recovered = [box for box in boxes if group_left < (box[0] + box[2]) / 2 < group_right]
                 valid = len(recovered) == len(anchors) and all(
-                    not any(min(box[2], other[2]) > max(box[0], other[0])
+                    group_left - tolerance <= box[0] and box[2] <= group_right + tolerance
+                    and not any(min(box[2], other[2]) > max(box[0], other[0])
                             for other in recovered if other != box)
                     and supported_sides(box[0], box[2])
                     and colored_bottom(box[0], box[2]) is not None
@@ -2266,7 +2272,17 @@ class ScreenshotRecognizer:
             bottom_edge = max((white[y, left + 12:right - 12] > 0).mean() for y in range(bottom - 3, bottom))
             if min(sides) < .75 or min(top_edge, bottom_edge) < .8:
                 continue
-            if any(min(right, box[2]) > max(left, box[0]) for box in boxes):
+            overlaps = [box for box in boxes if min(right, box[2]) > max(left, box[0])]
+            if overlaps:
+                # A selected card can retain its colored inner contour. Only
+                # replace it when the raised white outline encloses the same
+                # single card, with no overlap into a neighbouring slot.
+                if len(overlaps) == 1:
+                    old = overlaps[0]
+                    if (old[1] == 595 and 5 <= old[1] - top <= 10
+                            and abs(old[0] - left) <= 1 and abs(old[2] - right) <= 1
+                            and 0 <= old[3] - bottom <= 4 and min(*sides, top_edge, bottom_edge) >= .95):
+                        boxes[boxes.index(old)] = (left, top, right, old[3])
                 continue
             boxes.append((left, top, right, colored_bottom(left, right) or bottom))
 

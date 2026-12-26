@@ -15,12 +15,12 @@ api_key_env = "DEEPSEEK_API_KEY"
 
 ## 发送内容与限额
 
-按审批计划保存的 [图像输入](https://api-docs.deepseek.com/zh-cn/guides/vision/)、[非思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)、[JSON 输出](https://api-docs.deepseek.com/zh-cn/guides/json_mode/) 和 [对话接口](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/) 核对记录，与本地 `overlay.py` 对照。固定 HTTPS POST 到 `api.deepseek.com/chat/completions`，使用 `deepseek-flash`、`thinking.type=disabled`、`json_object` 和一张内联 PNG。不跟随重定向、不重试、不提供工具。已核对接口文档与[定价说明](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)，尚未用真实密钥请求接口。后续外发前须确认当前价格仍符合本机预算。
+按 [图像输入](https://api-docs.deepseek.com/zh-cn/guides/vision/)、[非思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)、[JSON 输出](https://api-docs.deepseek.com/zh-cn/guides/json_mode/) 和 [对话接口](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/) 实现。固定 HTTPS POST 到 `api.deepseek.com/chat/completions`，使用 `deepseek-flash`、`thinking.type=disabled`、`json_object` 和一张内联 PNG。不跟随重定向、不重试、不提供工具。2026-12-26 已用 12 张复核过的脱敏历史阵图完成[联网计时](PROGRESS.md)。外发前仍需确认[当前定价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)符合本机预算。
 
 - 战前只接收已核实的侦察帧。按 1280×720 基准保留中央 1080×418，遮掉边缘面板并用独立本地 RapidOCR 检测器遮盖文字框。黄色标方向，红色标防区。支持 2560×1440 和 1280×720 源图。OCR 无证据、区域异常、编号重叠均不发。遮挡可能漏掉小字，也可能遮住关键建筑，首次授权前应在本机检查裁剪结果。
 - 竞赛使用本地校准区域，最大占整图 80%。先全黑，只保留识别出的页面标签和卡片框内符合任务词表的文字区域。没有候选时只保留页面标签并标 P1。只传卡号、可选预计秒数及白名单预算，不传原 OCR、卡片坐标、账号、请求编号、本机路径或任意附加字段。卡片条件由模型独立读图，再与本地逐项比对。未识别出可用文字时拒绝，不回退到发送原图。
 - 以计划引用的 [高峰未命中价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) 每百万输入 2 元、输出 8 元估算。每个尝试固定预留 **0.05 元**。以 16384 输入和最多 2048 输出估算为 0.049152 元，战斗输出另限 160。失败、取消、超时、缺用量均不退预留。默认最多 20 次合计预留 1 元。返回用量超出假设时拒绝结果并封停本轮。输入 token 只能事后由服务端确认，本地上限约束预留金额，无法保证服务端账单。价格变化、分词和图片计费都可能造成偏差。
-- `client.records` 每次只保留用途、规则版本、时间窗、结果状态、毫秒耗时、预留金额及可用的 token 统计与估算。首段响应体耗时可能包含保活空白。未结束时状态为 `pending`。HTTP 错误和模型原文不写日志。
+- `client.records` 每次只保留用途、规则版本、时间窗、结果状态、毫秒耗时、预留金额及可用的 HTTP 数字状态码、token 统计与估算。首段响应体耗时可能包含保活空白。未结束时状态为 `pending`。阵图隐私校验拒绝时记录 `local redaction refused`，本次不发送图片，仍保留预算预占。响应头、错误正文和模型原文不写日志。
 
 ## 调用约定
 

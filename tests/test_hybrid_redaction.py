@@ -40,7 +40,8 @@ def _detect(monkeypatch, boxes):
 
 
 @pytest.mark.parametrize("factor", [1, 2])
-@pytest.mark.parametrize("x,y,scale", [(368, 198, .45), (913, 399, .47), (782, 516, .46)])
+@pytest.mark.parametrize("x,y,scale", [(368, 198, .45), (913, 399, .47), (782, 516, .46),
+                                       (783, 310, .52), (520, 297, .51), (890, 405, .53)])
 def test_render_covers_off_centre_label_shield_and_bottom_ui(monkeypatch, factor, x, y, scale):
     frame = _scene()
     _place(frame, x, y, scale)
@@ -52,7 +53,8 @@ def test_render_covers_off_centre_label_shield_and_bottom_ui(monkeypatch, factor
     assert crop.shape == (418, 1080, 3)
     x, y = x-100, y-110
     assert not crop[y-28:y-7, x-12:x+12].any()
-    assert not crop[y-6:y+6, x-23:x+23].any()
+    half = round(100 * scale) // 2
+    assert not crop[y-6:y+6, x-half:x+half].any()
     assert not crop[392:].any()
     assert not crop[:150, :195].any()
     assert (crop[180:210, 480:510] == 91).all()
@@ -75,14 +77,14 @@ def test_outline_pass_masks_undetected_strokes_with_colored_tail(monkeypatch):
     assert (crop[220:230, 690:705] == 91).all()
 
 
-@pytest.mark.parametrize("problem", ["missing", "duplicate", "no_boxes", "missed_heading",
+@pytest.mark.parametrize("problem", ["missing", "duplicate", "different_zooms", "no_boxes", "missed_heading",
                                      "color_only", "flat", "short"])
 def test_uncertain_scout_never_reaches_encoding(monkeypatch, problem):
     frame = _scene()
     boxes = HUD
-    if problem == "duplicate":
+    if problem in ("duplicate", "different_zooms"):
         _place(frame, 342, 294)
-        _place(frame, 885, 363)
+        _place(frame, 885, 363, .52 if problem == "different_zooms" else .46)
     elif problem == "no_boxes":
         boxes = []
     elif problem in ("missed_heading", "color_only"):

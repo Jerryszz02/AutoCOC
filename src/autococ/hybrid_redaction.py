@@ -27,7 +27,10 @@ def _castle_label(frame, boxes):
     # Search past the crop edges too. A label can be outside the crop
     # while the shield above it is still visible.
     peaks = []
-    for scale in (.45, .46, .47):
+    # A fresh village can start one zoom step closer than the last one.
+    # Compare both scale bands together: a second plausible location at a
+    # different zoom is still ambiguous. Never loosen either score gate.
+    for scale in (.45, .46, .47, .51, .52, .53):
         patch = cv2.resize(reference, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         h, w = patch.shape
         scores = cv2.matchTemplate(gray[66:615], patch, cv2.TM_CCOEFF_NORMED)

@@ -295,6 +295,17 @@ def test_monotonic_window_and_stale_read(monkeypatch, frame, latency, valid):
     assert client.records[0]["outcome"] == ("ok" if valid else "timeout")
 
 
+def test_scout_privacy_failure_is_local_and_never_sent(frame, monkeypatch):
+    sent = []
+    client = fake(sent=sent)
+    monkeypatch.setattr(images, "_text_boxes", lambda *a, **kw: [])
+    with pytest.raises(FlowError, match="local redaction refused") as error:
+        battle(client, frame).result()
+    assert not sent and "http_status" not in client.records[0]
+    assert client.records[0]["outcome"] == "local redaction refused"
+    assert SECRET not in str(error.value) + repr(client.records)
+
+
 def test_transport_exception_redaction(frame):
     def fail(*_):
         raise RuntimeError(SECRET)
@@ -304,7 +315,7 @@ def test_transport_exception_redaction(frame):
     assert SECRET not in str(error.value) + repr(client.records)
 
 
-@pytest.mark.parametrize(("status", "remaining"), [(200, 0), (200, 1), (302, 0), (429, 0), (500, 0)])
+@pytest.mark.parametrize(("status", "remaining"), [(200, 0), (200, 1), (302, 0), (401, 0), (402, 0), (429, 0), (500, 0)])
 def test_fixed_https_no_redirect_or_retry(frame, monkeypatch, status, remaining):
     requests = []
     closed = []
@@ -349,13 +360,16 @@ def test_fixed_https_no_redirect_or_retry(frame, monkeypatch, status, remaining)
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", SECRET)
     monkeypatch.setattr(api.http.client, "HTTPSConnection", FakeHTTPS)
-    ticket = battle(api.DeepSeekClient(CONFIG), frame)
+    client = api.DeepSeekClient(CONFIG)
+    ticket = battle(client, frame)
     if status == 200 and not remaining:
         assert ticket.result() == VALID and ticket.first_body_ms is not None
     else:
         with pytest.raises(FlowError):
             ticket.result()
     assert len(requests) == len(closed) == 1
+    assert client.records[0]["http_status"] == status
+    assert SECRET not in repr(client.records)
 
 
 def test_battle_and_games_real_callers(frame):

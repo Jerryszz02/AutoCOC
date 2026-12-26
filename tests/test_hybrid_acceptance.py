@@ -1,5 +1,7 @@
 """Offline tests. No DeviceManager, network transports or real account profiles."""
 from dataclasses import replace
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -209,6 +211,101 @@ def test_cumulative_caps_and_failed_first(tmp_path):
         gate._save(tmp_path / "first.result.json", {"passed": False})
     with pytest.raises(gate.Refused), gate._reservation(tmp_path, "follow", ai, "fake"):
         pytest.fail()
+
+
+def test_latency_requires_review_before_reserving(config, monkeypatch, isolated_home):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "offline")
+    digest = "1" * 64
+    for invalid in ((), ("x",), (digest, digest), tuple(f"{i:064x}" for i in range(13))):
+        with pytest.raises(gate.Refused), gate.latency_client(
+                config, allow_redacted_battle=True, reviewed_digests=invalid):
+            pytest.fail()
+        assert not gate.REPORTS.exists()
+    with gate.latency_client(config, allow_redacted_battle=True, reviewed_digests=(digest,)) as client:
+        assert client.config.max_requests == 12 and client.config.max_cost_cny == .60
+    assert json.loads((gate.REPORTS / "latency.result.json").read_bytes()) == {"records": []}
+
+
+@pytest.mark.parametrize("fault", ["none", "pending", "paid_twice", "sent", "placed", "unbalanced", "extra_tap"])
+def test_one_replacement_after_manual_review(tmp_path, fault):
+    directory = tmp_path / "campaign"
+    ai = HybridAIConfig(max_cost_cny=20)
+    failed = "20261226-120000-123456-abcdef09"
+    with gate._reservation(directory, "latency", ai):
+        pass
+    with gate._reservation(directory, "first", ai):
+        gate._save(directory / "first.result.json", dict(stage="first", run_id=failed, passed=False))
+    (directory / failed).mkdir()
+    (directory / f"review-{failed}").mkdir()
+    initial = dict(gold=7000, gems=10, elixir=500, dark_elixir=100)
+    events = [dict(kind="search_reserved", cost=1800)]
+    events += [dict(kind="tap", scene=s) for s in ("village", "search", "training")]
+    if fault == "paid_twice":
+        events.append(events[0])
+    if fault == "extra_tap":
+        events.append(dict(kind="tap", scene="battle"))
+    (directory / failed / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+    report_path = directory / f"run-{failed}.json"
+    m = dict(search_count=1, search_cost_gold=1800, deployment=dict(actions=[], completed=False,
+             attempted_placements=int(fault == "placed"), issued_placements=0))
+    gate._save(report_path, dict(run_id=failed, mode="live", battles_completed=0, failures=1,
+               provenance=dict(single_round=dict(initial=initial), hybrid_ai=dict(records=[{}] if fault == "sent" else [])),
+               task_results=[dict(task="launch", status="succeeded"), dict(task="farm", status="failed", metrics=m)]))
+    gate._save(tmp_path / f"reviewed-{failed}.json", dict(run=failed, action="battle"))
+    gate._save(directory / f"review-{failed}" / "receipt.json",
+               dict(run=failed, report_sha256=hashlib.sha256(report_path.read_bytes()).hexdigest(),
+                    complete=False, paid_searches=1, deployment_attempts=0, game_gold=1800, stars=0,
+                    initial=initial, final={**initial, "gold": 5200, "gems": 9 if fault == "unbalanced" else 10}))
+    if fault == "pending":
+        (tmp_path / "single-pending.json").touch()
+    if fault != "none":
+        with pytest.raises(gate.Refused), gate._reservation(directory, "first", ai, replacement_for=failed):
+            pytest.fail()
+        assert not (directory / "replacement-first.reserved.json").exists()
+        return
+    with gate._reservation(directory, "first", ai, replacement_for=failed) as key:
+        assert key == "replacement-first"
+        stats = write_first(directory)
+        gate._save(directory / f"{key}.result.json", gate._audit(directory, "first", stats.run_id))
+    with pytest.raises(gate.Refused), gate._reservation(directory, "first", ai, replacement_for=failed):
+        pytest.fail()
+    for limited in (replace(ai, max_cost_cny=1), replace(ai, max_requests=19)):
+        with pytest.raises(gate.Refused), gate._reservation(directory, "follow", limited,
+                                                           stats.run_id, replacement_for=failed):
+            pytest.fail()
+    with pytest.raises(gate.Refused), gate._reservation(directory, "follow", ai, stats.run_id):
+        pytest.fail()
+    with gate._reservation(directory, "follow", ai, stats.run_id, replacement_for=failed) as key:
+        assert key == "follow"
+    with pytest.raises(gate.Refused), gate._reservation(directory, "follow", ai, stats.run_id, replacement_for=failed):
+        pytest.fail()
+    assert json.loads((directory / "first.result.json").read_bytes())["passed"] is False
+
+
+def test_latency_only_posts_approved_png_once_even_on_error(monkeypatch):
+    posted = []
+
+    def fail(payload, *_):
+        posted.append(payload)
+        raise FlowError("no retry")
+
+    def request(png):
+        url = "data:image/png;base64," + base64.b64encode(png).decode()
+        return {"messages": [{"content": [{"type": "text"}, {"type": "image_url", "image_url": {"url": url}}]}]}
+
+    monkeypatch.setattr(gate, "_post", fail)
+    send = gate._reviewed_transport([hashlib.sha256(b"checked").hexdigest()])
+    battle = SimpleNamespace(kind="battle")
+    with pytest.raises(gate.Refused):
+        send(request(b"unreviewed"), battle, "offline")
+    with pytest.raises(gate.Refused):
+        send(request(b"checked"), SimpleNamespace(kind="activity"), "offline")
+    assert not posted
+    with pytest.raises(FlowError, match="no retry"):
+        send(request(b"checked"), battle, "offline")
+    with pytest.raises(gate.Refused):
+        send(request(b"checked"), battle, "offline")
+    assert posted == [request(b"checked")]
 
 
 class LocalSession(gate.AcceptanceSession):
