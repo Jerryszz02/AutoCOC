@@ -2248,6 +2248,29 @@ class ScoutReadinessTests(unittest.TestCase):
         self.assertEqual(session.taps, [])
         self.assertEqual(session.deploy_calls, 0)
 
+    def test_disputed_optional_amount_is_neither_same_nor_new_opponent(self):
+        frames = [frame(i, "enemy_village", resources={"gold": 500, "elixir": 250}) for i in range(4)]
+        frames[1].observations["resource_evidence"] = {"dark_elixir": {"source": "unverified_scout_amount"}}
+        with self.assertRaisesRegex(FlowError, "Unconfirmed scout"):
+            _candidate_changed(frames[0], frames[1])
+        session = FakeSession(frames[1:])
+        with patch("autococ.terrain.measure_cloud_cover", return_value={"obscured": False}), \
+                patch("autococ.terrain.measure_camera_motion", return_value={"stationary": True}) as motion:
+            self.assertIs(_wait_for_clear_scout(session, frames[0], float("inf")), frames[3])
+        motion.assert_called_once_with(frames[2].screenshot_path, frames[3].screenshot_path)
+        self.assertEqual(session.taps, [])
+
+    def test_persistent_scout_dispute_stops_without_another_paid_search(self):
+        frames = [frame(i, "enemy_village") for i in range(3)]
+        for f in frames:
+            f.observations["resource_evidence"] = {"gold": {"source": "unverified_scout_amount"}}
+        session = FakeSession(frames[1:])
+        with patch("autococ.terrain.measure_cloud_cover", return_value={"obscured": False}), \
+                self.assertRaisesRegex(FlowError, "Unconfirmed scout"):
+            _wait_for_clear_scout(session, frames[0], float("inf"))
+        self.assertEqual([data["attempt"] for kind, data in session.events if kind == "scout_amount_reread"], [1, 2])
+        self.assertEqual(session.taps, [])
+
     def test_another_cloud_frame_discards_the_previous_clear_reference(self):
         frames = [frame(i, "enemy_village") for i in range(4)]
         session = FakeSession(frames[1:])
