@@ -2641,7 +2641,8 @@ class ScreenshotRecognizer:
                 slots[-1]["evidence"]["spent_left_neighbor"] = spent_neighbors[box]
         if scene == SCENE_ENEMY_VILLAGE and tuple(self.baseline_resolution) == (1280, 720):
             from .toolbar import fuse_toolbar
-            slots = fuse_toolbar(image, texts, slots, self.client_version)
+            slots = fuse_toolbar(image, texts, slots, self.client_version,
+                                 line_reader=line_reader, threshold=threshold)
         unassigned = False
         if self.client_version == "19.32.21" and scene in {SCENE_ENEMY_VILLAGE, SCENE_BATTLE}:
             # A touching/occluded extra card may disappear during overlap
@@ -2655,6 +2656,9 @@ class ScreenshotRecognizer:
             for start in np.flatnonzero(np.convolve(dense, np.ones(28), "valid") >= 26):
                 sides = (mask[630:691, max(0, start-18):start+2], mask[630:691, start+56:start+93])
                 if all(side.size and (side > 0).mean(axis=0).max() >= .65 for side in sides):
+                    from .toolbar import blank_gap
+                    if blank_gap(hsv, slots, texts, int(start)):
+                        continue
                     unassigned = True
                     break
         return {"phase": "scout" if scene == SCENE_ENEMY_VILLAGE else "active",
