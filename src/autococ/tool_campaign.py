@@ -334,42 +334,152 @@ def audit(root, plan, run):
                 report=digest(path), events=digest(log))
 
 
-def check_history(root, plan, reviewed, ai, fingerprint, old_cost):
+def _check_sample(root, reviewed, fingerprint):
+    if not reviewed or not re.fullmatch("[a-f0-9]{32}", reviewed):
+        raise REFUSED("首场需要人工复核只读编号")
+    sample_path = root/f"sample-{reviewed}.json"
+    sample = read(sample_path)
+    if (read(root/f"readonly-{reviewed}.json") != dict(run=reviewed, passed=True, source=fingerprint,
+                                                     evidence=digest(sample_path))
+            or sample["version"] != "19.32.21" or len(sample["samples"]) != 2
+            or any(row["adb"] != digest(root/f"readonly-{reviewed}-{i}.png")
+                   or row["native"] != digest(root/f"readonly-{reviewed}/frames/{i+1:05}-readonly.png")
+                   for i, row in enumerate(sample["samples"]))):
+        raise REFUSED("只读凭据不匹配")
+
+
+def _unpaid_proof(root, run, reviewed, fingerprint):
+    """One manually reviewed continuation of the *unused* first search allocation.
+
+    The sole completed input must be opening the village menu. Require the
+    exact stop, a later two-frame home check and a different, fixed build.
+    A failed search, unknown call or interruption cannot enter this path.
+    """
+    if (not run or not re.fullmatch(RUN, run)
+            or read(root/"short-1.result.json") != dict(stage="short-1", passed=False, run=run)
+            or read(root/"short-1.reserved.json") != slice_for("short-1")):
+        raise REFUSED("未付费首场编号或原预占不符")
+    _check_sample(root, reviewed, fingerprint)
+    path, log = root/f"run-{run}.json", root/run/"events.jsonl"
+    report = read(path)
+    provenance = report["provenance"]
+    summary = provenance["single_round"]
+    launch, trial = report["task_results"]
+    metrics = trial["metrics"]
+    reason = "奖励、弹窗或异常画面，停止验收"
+    if (report["run_id"] != run or report["events_path"] != str(log)
+            or report["mode"] != "live" or report["profile"] != "daily"
+            or report["failures"] != 1 or report["battles_completed"] != 0 or report["goals_completed"] != 0
+            or provenance["errors"] or provenance["hybrid_ai"]["records"] != []
+            or not re.fullmatch("[a-f0-9]{64}", provenance["source_fingerprint_sha256"])
+            or provenance["source_fingerprint_sha256"] == fingerprint
+            or set(summary["initial"]) != {"gold", "elixir", "dark_elixir", "gems"}
+            or any(type(n) is not int or n < 0 for n in summary["initial"].values())
+            or summary["final"] is not None or metrics["resources_before"] != summary["initial"]
+            or summary["core_complete"] is not False or summary["completed"] != ["launch"]
+            or launch["task"] != "launch" or launch["status"] != "succeeded"
+            or (trial["task"], trial["status"], trial["reason"]) != ("trial", "failed", reason)
+            or metrics["receipt_kind"] != "battle" or metrics["strategy"] != "edrag_hybrid"
+            or metrics["searches"] != [] or metrics["settlement_observed"] is not None
+            or metrics["deployment"] is not None or any(metrics[k] != 0 for k in (
+                "search_count", "search_cost_gold", "confirmed_search_cost_gold",
+                "search_cost_elixir", "search_cost_dark_elixir"))):
+        raise REFUSED("首场已发生搜敌、模型调用或并非菜单误停")
+    events = [json.loads(line) for line in log.read_bytes().splitlines()]
+    control = [e for e in events if e["kind"] != "observation"]
+    views = [e for e in events if e["kind"] == "observation"]
+    if ([e["kind"] for e in control] != ["session_connected", "single_checkpoint", "task_result",
+            "single_checkpoint", "tap", "input_prepared", "input_returned", "acceptance_stop", "task_result"]
+            or control[0]["client_version"] != "19.32.21" or control[0]["transport"] != "mumu_native"
+            or any(a["time"] > b["time"] for a, b in zip(events, events[1:]))
+            or any(e["run"] != run for e in events) or len(views) < 2 or views[-1]["scene"] != "search"
+            or any(v["scene"] != "village" for v in views[:-1])
+            or events[-3:] != [views[-1], control[-2], control[-1]] or control[-2]["reason"] != reason):
+        raise REFUSED("首场事件不完整或存在其他动作")
+    tap, prepared, returned = control[4:7]
+    source, = [v for v in views if v["frame"] == tap["frame"]]
+    attack, = [b for b in source["observations"]["buttons"] if b["name"] == "attack"]
+    point = tap["point"]
+    menu = views[-1]["observations"]
+    if (source["observations"]["village_type"] != "home" or source["scene"] != "village"
+            or tap["scene"] != "village" or not tap["reason"].startswith("Recognized attack: ")
+            or point != attack["point"] or len(point) != 2 or not 42 <= point[0] <= 122
+            or not 585 <= point[1] <= 676 or source["observations"]["resources"] != summary["initial"]
+            or not source["time"] <= tap["time"] <= prepared["time"] <= returned["time"] <= views[-1]["time"]
+            or any((e["operation"], e["input_id"], e["point"]) != ("tap", 1, [2*n for n in point])
+                   for e in (prepared, returned)) or returned["simulated"] is not False
+            or menu["mode"] != "regular" or menu["search_cost_gold"] != PRICE
+            or not .8 <= views[-1]["confidence"] <= 1
+            or any(menu.get(k) is not None for k in ("battle_reward", "battle_reward_claim", "event_panel",
+                                                     "account_in_use", "surrender_dialog", "event_reward_track"))
+            or sorted(b["name"] for b in menu["buttons"]) != ["edit_army", "find_match_regular"]
+            or sum("".join(r["text"].split()) == "胜利之星奖励" for r in menu["ocr"]) != 1
+            or any(re.search("领取|打开宝箱|选择|购买|支付|确认放弃", "".join(r["text"].split()))
+                   for r in menu["ocr"] + menu["buttons"] if "text" in r)
+            or sum(prior._passive_chest_clock(r, "".join(r["text"].split())) for r in menu["ocr"]) != 1):
+        raise REFUSED("无法证明只打开过免费菜单")
+    originals = []
+    for view in (source, views[-1]):
+        image = Path(view["frame"])
+        if not image.is_file() or image.resolve() != image or image.parent != root/run/"frames":
+            raise REFUSED("首场原始画面缺失或重定向")
+        originals.append(digest(image))
+    readonly = root/f"readonly-{reviewed}"
+    frames = [json.loads(line) for line in (readonly/"events.jsonl").read_bytes().splitlines()]
+    if ([e["kind"] for e in frames] != ["session_connected", "observation", "observation"]
+            or frames[0]["client_version"] != control[0]["client_version"]
+            or frames[0]["time"] <= events[-1]["time"] or any(e["run"] != readonly.name for e in frames)
+            or any(e["scene"] != "village" or e["observations"]["village_type"] != "home"
+                   or e["frame"] != str(readonly/f"frames/{i:05}-readonly.png")
+                   or e["observations"]["resources"] != summary["initial"]
+                   for i, e in enumerate(frames[1:], 1))):
+        raise REFUSED("需用修复版重新只读核对主村和全部库存，差额必须为零")
+    return dict(unpaid=run, reviewed=reviewed, source=fingerprint, report=digest(path), events=digest(log),
+                originals=originals, home=digest(readonly/"events.jsonl"), retained_cny=slice_for("short-1")["cny"])
+
+
+def check_history(root, plan, reviewed, ai, fingerprint, old_cost, unpaid=None):
     """Replay every previous receipt. No stage may be recreated, skipped or refunded."""
     stage = plan["stage"]
     index = STEPS.index(stage)
     if (root/"active.lock").exists() or (root.parent/"single-pending.json").exists():
         raise REFUSED("验收中断或仍有未决操作")
     expected = set(STEPS[:index])
+    intent = root/"short-1.continuation.json"
+    resumed = root/"short-1.continued.json"
+    retained = Decimal(0)
+    if unpaid is not None:
+        if index != 0 or intent.exists() or resumed.exists():
+            raise REFUSED("只允许人工复核后继续一次尚未搜敌的首场")
+        evidence = _unpaid_proof(root, unpaid, reviewed, fingerprint)
+        retained = Decimal(evidence["retained_cny"])
+        expected = {"short-1"}
+    elif intent.exists() or resumed.exists():
+        if index == 0:
+            raise REFUSED("首场继续记录已存在，禁止重试")
+        evidence = read(intent)
+        if evidence != _unpaid_proof(root, evidence["unpaid"], evidence["reviewed"], fingerprint):
+            raise REFUSED("未付费首场证据已变化")
+        retained = Decimal(evidence["retained_cny"])
     for kind in ("reserved", "result"):
         if {p.name.split(".")[0] for p in root.glob(f"*.{kind}.json")} != expected:
             raise REFUSED("已预占、存在失败中断或阶段顺序不符")
-    cost = old_cost + Decimal(plan["cny"])
+    cost = old_cost + retained + Decimal(plan["cny"])
     previous = None
     current_done = False
     for key in STEPS[:index]:
         mark = read(root/f"{key}.reserved.json")
         step = slice_for(key, mark["games"])
-        result = read(root/f"{key}.result.json")
+        result = read(resumed if key == "short-1" and intent.exists() else root/f"{key}.result.json")
         if (mark != step or result.get("passed") is not True or result["source"] != fingerprint
                 or result != audit(root, step, result["run"])):
             raise REFUSED("前序凭据或版本不符")
         previous = result["run"]
         cost += Decimal(step["cny"])
         current_done |= step["games"] == "current"
-    if index == 0:
-        if not reviewed or not re.fullmatch("[a-f0-9]{32}", reviewed):
-            raise REFUSED("首场需要人工复核只读编号")
-        sample_path = root/f"sample-{reviewed}.json"
-        sample = read(sample_path)
-        if (read(root/f"readonly-{reviewed}.json") != dict(run=reviewed, passed=True, source=fingerprint,
-                                                         evidence=digest(sample_path))
-                or sample["version"] != "19.32.21" or len(sample["samples"]) != 2
-                or any(row["adb"] != digest(root/f"readonly-{reviewed}-{i}.png")
-                       or row["native"] != digest(root/f"readonly-{reviewed}/frames/{i+1:05}-readonly.png")
-                       for i, row in enumerate(sample["samples"]))):
-            raise REFUSED("只读凭据不匹配")
-    elif not reviewed or previous != reviewed:
+    if index == 0 and unpaid is None:
+        _check_sample(root, reviewed, fingerprint)
+    elif index and (not reviewed or previous != reviewed):
         raise REFUSED("需人工复核前一场并提交对应编号")
     if plan["games"] == "accept_one" and not current_done:
         raise REFUSED("需先完成并核清适合的已接挑战")
@@ -428,10 +538,12 @@ def read_samples(session, root, run, check_home):
 
 
 def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, allow_games=False,
-        check_ledger=False):
+        check_ledger=False, unpaid=None):
     from .daily import validate_routine_files
     from .clan_games_scene import Profile
     root = directory()
+    if unpaid is not None and (stage != "short-1" or not (live or check_ledger)):
+        raise REFUSED("未付费首场继续只用于该阶段的核账或实机")
     if check_ledger and live:
         raise REFUSED("台账预检不可与实机同时使用")
     if stage in ("readonly", "board"):
@@ -459,7 +571,7 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
             previous = historical(prior._campaign_directory())
             history = dict(old_cny=str(previous), old_searches=2, old_gold=3600)
             if stage in STEPS:
-                cost = check_history(root, plan, reviewed, ai, fingerprint, previous)
+                cost = check_history(root, plan, reviewed, ai, fingerprint, previous, unpaid)
                 history["including_next_cny"] = str(cost)
         return dict(mode="dry-run", plan=plan, checks=check, history=history, device=False)
     if check["blockers"] or not fingerprint:
@@ -497,14 +609,21 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
             raise REFUSED("缺少与当期校准一致的读板记录")
     if plan["requests"]:
         prior._key(config.hybrid_ai, activity_only=not allow_scout)
-    cost = check_history(root, plan, reviewed, ai, fingerprint, old_cost)
+    cost = check_history(root, plan, reviewed, ai, fingerprint, old_cost, unpaid)
     # Exclusive across processes even before runner creation. A crash leaves
     # this marker, a handled failure keeps the full reservation and result.
     lock = root/"active.lock"
     prior._save(lock, {"stage": stage})
     result = dict(stage=stage, passed=False)
     try:
-        prior._save(root/f"{stage}.reserved.json", plan)
+        result_path = root/f"{stage}.result.json"
+        if unpaid is None:
+            prior._save(root/f"{stage}.reserved.json", plan)
+        else:
+            # Keep both original files unchanged. One exclusive intent consumes
+            # the chance to continue, even if the process crashes immediately.
+            prior._save(root/"short-1.continuation.json", _unpaid_proof(root, unpaid, reviewed, fingerprint))
+            result_path = root/"short-1.continued.json"
         try:
             runner = TrialRunner(config)
             runner.campaign_reserved = True
@@ -519,7 +638,7 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
             result = receipt
             return {**result, "reserved_cny": str(cost)}
         finally:
-            prior._save(root/f"{stage}.result.json", result)
+            prior._save(result_path, result)
     finally:
         lock.unlink()
 
@@ -535,6 +654,8 @@ def main(argv=None):
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--reviewed")
+    parser.add_argument("--continue-unpaid", dest="unpaid", metavar="FAILED_RUN",
+                        help="仅限已核清零搜敌、零模型调用的首场菜单误停，保留原记录")
     parser.add_argument("--check-ledger", action="store_true")
     parser.add_argument("--allow-scout", action="store_true")
     parser.add_argument("--allow-games", action="store_true")
@@ -543,7 +664,7 @@ def main(argv=None):
     try:
         result = run(args.stage, args.config, live=args.live, reviewed=args.reviewed,
                      games=args.games, allow_scout=args.allow_scout, allow_games=args.allow_games,
-                     check_ledger=args.check_ledger)
+                     check_ledger=args.check_ledger, unpaid=args.unpaid)
         print(json.dumps(result, ensure_ascii=False, default=str, indent=2))
         if args.check_ledger and result["checks"]["blockers"]:
             return 2
