@@ -6,7 +6,9 @@ Windows 和 MuMu 上的《部落冲突》日常助手。你可以在桌面窗口
 
 预设按收集、请求援军、检查配兵、打一场、回村核账、检查捐兵的顺序执行。需要现成的 10 雷龙、3 天使、2 法师和 2 弓箭手。完整结果见[当前进度](docs/PROGRESS.md)。仍需有人照看，未做长期无人值守验收。
 
-[异常弹窗建议](docs/planning/exception-recovery.md)默认关闭。启用后只对本机核实过的公告候选发送遮挡后的关闭图标，正常流程和实战不请求在线模型。外部接口仅做过离线模拟。
+**[雷龙清边与部落竞赛](docs/hybrid-ui.md)** 为可选功能。先离线预演[示例队列](docs/examples/hybrid-daily.toml)。新打法在战前最多请求一次[DeepSeek 选边](docs/deepseek-hybrid.md)，本地核实落点、两端清边和中段投放。竞赛可先只读，再按本期画面校准。能否在当前账号使用见[验证记录](docs/PROGRESS.md)。
+
+默认日常不调用在线模型。战前判断、活动选卡和[异常弹窗建议](docs/planning/exception-recovery.md)分别启用。实机操作可能消耗游戏金币，首次接取挑战会绑定本期部落。[Supercell 公平游戏政策](https://supercell.com/en/safe-and-fair-play/)禁止游戏自动化，存在永久封号风险。
 
 ## 先离线预演
 

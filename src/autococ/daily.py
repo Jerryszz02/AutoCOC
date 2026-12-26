@@ -365,8 +365,17 @@ def validate_routine_files(config, routine):
 def run_routine(runner, routine: RoutineConfig) -> RunStats:
     from .flow import return_to_village, verify_home
     from .combat import run_battle
+    from .single_round import PRICE, SingleRunner, prepare_queue, uses_hybrid_queue
     validate_routine_files(runner.config, routine)
     guarded = getattr(runner, "guarded", False) is True
+    hybrid = uses_hybrid_queue(routine)
+    if hybrid:
+        if getattr(runner, "combo_acceptance", False) is True:
+            raise ConfigError("组合验收禁止混合雷龙和新版竞赛")
+        prepared = prepare_queue(replace(runner.config, routine=routine))
+        if not runner.config.runtime.dry_run and (not isinstance(runner, SingleRunner) or
+                                                  not guarded or prepared != runner.config):
+            raise ConfigError("混合雷龙和新版竞赛必须通过已核验的日常队列运行")
     enabled = tuple(t for t in routine.tasks if t.enabled and not (guarded and t.kind == "donate"))
     if not enabled:
         raise ConfigError("Select at least one daily task")
@@ -468,6 +477,65 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                                    "returned_home": True, "formal_success": False}))
         return True
 
+    def execute_battle(task, completed, current_goal):
+        nonlocal last_verified_home
+        # Progress checks and periodic work used a different task window.
+        # Grant the admitted battle its own full window, capped by global.
+        runner._check_stop()
+        if hybrid:
+            from .hybrid_queue import check_advice_budget
+            session.pending.check()
+            check_advice_budget(session)
+            if (completed >= task.max_battles or stats.battles_completed >= config.stop.max_runs
+                    or session.searches_left < 1 or task_started_at + task.max_duration_sec <= time.monotonic()):
+                raise FlowError("Daily battle budget exhausted")
+        session.begin_task()
+        battle_id = uuid4().hex
+        battle_number = completed + 1
+
+        def progress(phase, **data):
+            gains = resource_metrics(stats)["resources"]
+            runner._notify("battle_progress", task_id=task.id, battle_id=battle_id, phase=phase,
+                battle_number=battle_number, battles_completed=stats.battles_completed,
+                battles_won=stats.battles_won,
+                resource_gains={key: value["battle_gross"] for key, value in gains.items()}, **data)
+
+        # GameSession reports semantic stages, keeping UI updates independent of logging.
+        session.progress_callback = progress
+        progress("准备军队")
+        if guarded:
+            session.task_deadline = min(session.task_deadline, task_started_at + task.max_duration_sec)
+            session.battle_search_limit = min(task.max_searches, session.searches_left)
+            session.config = replace(session.config, battle=replace(session.config.battle,
+                max_searches=session.battle_search_limit))
+            result = runner._handler("battle")(session)
+        else:
+            result = run_battle(session)
+        result = replace(result, task=task.id, metrics={**result.metrics,
+            "receipt_kind": "battle", "battle_id": battle_id, "objective": task.kind,
+            "goal_before": current_goal})
+        settled_home = (result.metrics.get("returned_home") is True and
+                        type(result.metrics.get("rounds_completed")) is int and
+                        result.metrics["rounds_completed"] == 1)
+        if guarded:
+            settled_home = (settled_home and result.status == "succeeded"
+                            and result.metrics.get("inventory_reconciled") is True)
+        if settled_home and battle_id in seen_battles:
+            raise FlowError("Duplicate battle receipt")
+        if settled_home:
+            seen_battles.add(battle_id)
+            stats.battles_completed += 1
+            stats.battles_won += int(result.metrics.get("victory") is True)
+            stats.cycles += 1
+            current = session.last_snapshot
+            if (current is not None and current.scene == "village"
+                    and current.observations.get("village_type") == "home"):
+                last_verified_home = current
+        record(result, notify=False)
+        if settled_home:
+            progress("已回村", resources=result.metrics.get("resources_after"))
+        return result, settled_home
+
     try:
         runner._check_stop()
         if config.runtime.dry_run:
@@ -500,7 +568,7 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                           config=stats.provenance["effective_config_sha256"])
         session.begin_task()
         if guarded:
-            session.searches_left = min(routine.max_searches, routine.max_gold // 1800)
+            session.searches_left = min(routine.max_searches, routine.max_gold // PRICE)
         launched = runner._handler("launch")(session) if guarded else verify_home(session)
         record(launched, notify=False)
         if launched.status != "succeeded":
@@ -510,6 +578,8 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
         last_verified_home = session.last_snapshot
         for task in enabled:
             runner._check_stop()
+            if hybrid:
+                session.pending.check()
             active = task
             task_started_at = time.monotonic()
             if task.kind not in BATTLE_KINDS:
@@ -540,6 +610,28 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
             session.config = replace(config, battle=replace(config.battle, objective=task.kind,
                 strategy=task.strategy, strategy_file=task.strategy_file, target_building=task.goal.building_type,
                 resource_filter=task.resource_filter, max_searches=task.max_searches))
+            if task.games_mode:
+                from .hybrid_queue import games_task
+                result = games_task(runner, session, task, task_started_at, stats, execute_battle)
+                if (result.status == "failed" and stats.task_results[-1].status == "failed"
+                        and stats.task_results[-1].metrics.get("receipt_kind") == "battle"):
+                    # execute_battle already recorded the failed attempt and its costs.
+                    raise _RecordedTaskFailure(f"{task.id}: {result.reason}")
+                record(result)
+                if result.status == "failed":
+                    raise _RecordedTaskFailure(f"{task.id}: {result.reason}")
+                if result.status == "succeeded" and task.games_mode != "read_only":
+                    stats.goals_completed += 1
+                last_verified_home = session.last_snapshot
+                session.config = config
+                active = None
+                if result.reason in {"battle_budget_insufficient", "challenge_limit"} and not task.continue_on_limit:
+                    stats.stop_reason = result.reason
+                    break
+                if result.status == "succeeded" and task.stop_on_goal:
+                    stats.stop_reason = "goal_reached"
+                    break
+                continue
             completed = 0
             last_progress = None
             previous_goal = None
@@ -607,6 +699,7 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                                       evidence=list(last_progress.evidence), metrics=combo.summary()))
                     break
                 if (completed >= task.max_battles or remaining_task <= 0
+                        or hybrid and stats.battles_completed >= config.stop.max_runs
                         or guarded and (session.searches_left < 1 or remaining_task < 290)):
                     record(TaskResult(task.id, "limited", "task_limit_reached", evidence=list(last_progress.evidence),
                                       metrics={"completed_battles": completed, "goal_current": last_progress.current,
@@ -671,52 +764,10 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                 if limit_for_battle_budget(task, completed, phase="before_battle",
                                            progress=last_progress):
                     break
-                # read_progress and any periodic work used a different task window.
-                # Grant the admitted battle its own full window, capped by global.
-                session.begin_task()
-                battle_id = uuid4().hex
-                battle_number = completed + 1
-
-                def progress(phase, **data):
-                    gains = resource_metrics(stats)["resources"]
-                    runner._notify("battle_progress", task_id=task.id, battle_id=battle_id, phase=phase,
-                        battle_number=battle_number, battles_completed=stats.battles_completed,
-                        battles_won=stats.battles_won,
-                        resource_gains={key: value["battle_gross"] for key, value in gains.items()}, **data)
-
-                # GameSession reports semantic stages, keeping UI updates independent of logging.
-                session.progress_callback = progress
-                progress("准备军队")
-                if guarded:
-                    session.task_deadline = min(session.task_deadline, task_started_at + task.max_duration_sec)
-                    session.battle_search_limit = min(task.max_searches, session.searches_left)
-                    session.config = replace(session.config, battle=replace(session.config.battle,
-                        max_searches=session.battle_search_limit))
-                    result = runner._handler("battle")(session)
-                else:
-                    result = run_battle(session)
-                result = replace(result, task=task.id, metrics={**result.metrics,
-                    "receipt_kind": "battle", "battle_id": battle_id, "objective": task.kind,
-                    "goal_before": current_goal})
-                settled_home = (result.metrics.get("returned_home") is True and
-                                type(result.metrics.get("rounds_completed")) is int and
-                                result.metrics["rounds_completed"] == 1)
-                if guarded:
-                    settled_home = (settled_home and result.status == "succeeded"
-                                    and result.metrics.get("inventory_reconciled") is True)
-                if settled_home and battle_id not in seen_battles:
-                    seen_battles.add(battle_id)
-                    stats.battles_completed += 1
-                    stats.battles_won += int(result.metrics.get("victory") is True)
-                    completed += 1
-                    stats.cycles += 1
-                    current = session.last_snapshot
-                    if (current is not None and current.scene == "village"
-                            and current.observations.get("village_type") == "home"):
-                        last_verified_home = current
-                record(result, notify=False)
+                result, settled_home = execute_battle(task, completed, current_goal)
+                battle_id = result.metrics["battle_id"]
                 if settled_home:
-                    progress("已回村", resources=result.metrics.get("resources_after"))
+                    completed += 1
                 if result.status in {"not_supported", "skipped"}:
                     home = return_to_village(session)
                     runner._notify("task_result", task=task.id, status=result.status, reason=result.reason,
@@ -753,6 +804,11 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                           metrics=interrupted_battle_metrics(session) if active and active.kind in BATTLE_KINDS else {}))
         stats.stop_reason = "interrupted by user"
     except CapabilityUnavailable as exc:
+        if hybrid:
+            # Never navigate away from an unconfirmed challenge or battle.
+            record(TaskResult(active.id if active else "daily", "failed", str(exc)))
+            stats.stop_reason = str(exc)
+            return stats
         # Capability issues outside the progress reader still require a verified safe home.
         try:
             home = return_to_village(session) if session else None
@@ -772,6 +828,9 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
         runner.logger.exception("Daily task failed")
     finally:
         if session is not None:
+            if hybrid:
+                client = getattr(session, "_hybrid_client", None)
+                stats.provenance["hybrid_ai"] = {"records": [dict(row) for row in getattr(client, "records", ())]}
             try:
                 session.close()
             except Exception as exc:

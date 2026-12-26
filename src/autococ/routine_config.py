@@ -10,6 +10,7 @@ RESOURCES = ("gold", "elixir", "dark_elixir")
 TASK_KINDS = ("collect", "request", "donate", "train", "event_reward", "ore_inventory",
               "resources", "event", "clan_games")
 BATTLE_KINDS = frozenset(("resources", "event", "clan_games"))
+GAMES_MODES = ("read_only", "current", "accept_one", "continuous")
 FREE_REWARD_TARGETS = ("shiny", "glowy")
 _DEFAULT_RESOURCE_FILTER = object()
 
@@ -86,10 +87,14 @@ class TaskSpec:
     free_reward_target: str = ""
     stop_on_goal: bool = False
     continue_on_limit: bool = False
+    games_mode: str = ""
+    personal_target: int | None = None
+    max_challenges: int = 1
+    max_stalled_battles: int = 2
 
     def __post_init__(self):
         if self.resource_filter is _DEFAULT_RESOURCE_FILTER:
-            default = (ResourceFilter(min_total=300000) if self.kind == "resources"
+            default = (ResourceFilter(min_total=300000) if self.kind == "resources" or self.games_mode
                        else ResourceFilter(enabled=False))
             object.__setattr__(self, "resource_filter", default)
 
@@ -108,9 +113,18 @@ class TaskSpec:
             raise ConfigError("free_reward_target is only valid for event_reward tasks")
         if not isinstance(self.strategy, str) or not isinstance(self.strategy_file, str):
             raise ConfigError("task strategy and strategy_file must be strings")
-        if self.strategy not in ("two_edge", "edrag_line", "verified"):
+        if self.strategy not in ("two_edge", "edrag_line", "verified", "edrag_hybrid"):
             raise ConfigError("Unknown legacy strategy; use strategy_file for a TOML strategy")
-        for key in ("max_battles", "max_duration_sec", "max_searches"):
+        if self.games_mode not in ("", *GAMES_MODES) or self.games_mode and self.kind != "clan_games":
+            raise ConfigError("Invalid clan_games mode")
+        if self.strategy == "edrag_hybrid" and self.kind != "resources" and not self.games_mode:
+            raise ConfigError("edrag_hybrid requires resources or a new clan_games mode")
+        if self.personal_target is not None:
+            _integer(self.personal_target, "task.personal_target", 1)
+        if not self.games_mode and (self.personal_target is not None or self.max_challenges != 1
+                                    or self.max_stalled_battles != 2):
+            raise ConfigError("Clan Games options require an explicit games_mode")
+        for key in ("max_battles", "max_duration_sec", "max_searches", "max_challenges", "max_stalled_battles"):
             _integer(getattr(self, key), f"task.{key}", 1)
         if not isinstance(self.resource_filter, ResourceFilter) or not isinstance(self.goal, GoalConfig):
             raise ConfigError("task resource_filter and goal must use their shared definitions")

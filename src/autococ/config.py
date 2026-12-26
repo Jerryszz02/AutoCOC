@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import tomllib
 import warnings
 import math
@@ -12,6 +12,15 @@ import math
 from .errors import ConfigError
 from .strategies import STRATEGIES
 from .routine_config import ResourceFilter, RoutineConfig, routine_from_dict
+
+
+if TYPE_CHECKING:
+    from .deepseek_client import HybridAIConfig
+
+
+def _hybrid_ai(raw=None) -> HybridAIConfig:
+    from .deepseek_client import load_hybrid_ai
+    return load_hybrid_ai({} if raw is None else raw)
 
 
 VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR"}
@@ -136,7 +145,7 @@ class BattleConfig:
     hero_skill_delay_sec: int = 20
 
     def __post_init__(self) -> None:
-        if self.strategy not in STRATEGIES:
+        if self.strategy not in STRATEGIES and self.strategy != "edrag_hybrid":
             raise ConfigError(f"battle.strategy must be one of {tuple(STRATEGIES)}")
         if (self.line_execution_mode not in {"verified", "continuous"}
                 or self.line_execution_mode == "continuous" and self.strategy != "edrag_line"):
@@ -199,6 +208,7 @@ class AppConfig:
     mumu: MuMuConfig | None = None
     routine: RoutineConfig | None = None
     vision_agent: VisionAgentConfig = VisionAgentConfig()
+    hybrid_ai: HybridAIConfig = field(default_factory=_hybrid_ai)
 
 
 def load_config(path: str | Path = "config.toml") -> AppConfig:
@@ -239,6 +249,7 @@ def load_config(path: str | Path = "config.toml") -> AppConfig:
         mumu=_load_mumu(_section(raw, "mumu")) if "mumu" in raw else None,
         routine=routine_from_dict(_section(raw, "routine")) if "routine" in raw else None,
         vision_agent=load_vision_agent(_section(raw, "vision_agent")),
+        hybrid_ai=_hybrid_ai(_section(raw, "hybrid_ai")),
     )
 
 
@@ -356,6 +367,8 @@ def _load_profiles(section: dict[str, Any]) -> dict[str, ProfileConfig]:
 
 
 def _load_battle(section: dict[str, Any]) -> BattleConfig:
+    if section.get("strategy") == "edrag_hybrid":
+        raise ConfigError("edrag_hybrid is only available in guarded daily tasks")
     legacy = sorted(set(section) & {"resource_weight", "trophy_weight", "win_rate_weight", "training_cost_weight"})
     if legacy:
         warnings.warn(

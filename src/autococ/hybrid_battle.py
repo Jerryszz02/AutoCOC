@@ -1,0 +1,585 @@
+"""Opt-in edrag_hybrid for the fixed 352 army. One scout ticket, local input only.
+
+A and B are the upper and lower western flanks. Z1/Z2 mark their approaches
+and Z3 the centre. No point, action, count or timing comes from the model.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+import math
+import time
+from uuid import uuid4
+
+from .battle_vision import BattleObserver, selected_card_bbox
+from .deployment import _minimum_zoom_motion, _remaining, _verified_line_card_reading
+from .errors import DeploymentError, FlowError
+from .hybrid_battle_map import flank_boxes, flank_state, image_at, line_options, validate_ground
+from .prepared_battle import _remaining_seconds
+from .single_round import PRICE, ROSTER, verify_toolbar
+from .terrain import measure_camera_motion, measure_cloud_cover
+
+DIRECTIONS = {"A": (.25, .30), "B": (.25, .60)}
+ZONES = {"Z1": (.36, .36), "Z2": (.36, .55), "Z3": (.51, .46)}
+RETURN_RESERVE = 250  # 180 s active battle plus settlement, return and ledger
+OBSERVE_SEC = 14
+# roster index, expected counts, indices into the approved ten-point sweep
+BATCHES = ((0, 10, 9, (0,)), (0, 9, 8, (9,)), (0, 8, 0, tuple(range(1, 9))),
+           (1, 3, 0, (2, 5, 7)), (2, 2, 0, (3, 6)), (3, 2, 0, (3, 6)))
+
+
+def _valid_line(direction, line):
+    if (direction not in ("A", "B") or type(line) is not list or len(line) != 10
+            or any(type(p) is not list or len(p) != 2 or any(type(v) is not int for v in p)
+                   for p in line)):
+        return False
+    sign = -1 if direction == "A" else 1
+    low, high = (125, 300) if direction == "A" else (360, 480)
+    x0, y0 = line[0]
+    return (line[-1][1] - y0 >= 48 and min(p[0] for p in line) <= 330
+            and all(180 <= x <= 440 and low <= y <= high and (y >= 210 or x >= 230)
+                    and y + .75*x >= 360 and y - .75*x <= 265
+                    and abs((x-x0)*.75 - sign*(y-y0)) <= 1 for x, y in line)
+            and all(4 <= b[1]-a[1] <= 20 for a, b in zip(line, line[1:])))
+
+
+def _verified_batches(deploy):
+    actions, line = deploy.get("actions"), deploy.get("line")
+    evidence = deploy.get("evidence")
+    if (deploy.get("strategy") != "edrag_hybrid" or not _valid_line(deploy.get("direction"), line)
+            or type(actions) is not list or len(actions) != len(BATCHES)
+            or type(evidence) is not list or any(type(p) is not str or not p for p in evidence)
+            or len(set(evidence)) != len(evidence)
+            or deploy.get("funnel") not in ("both_observed", "timeout")
+            or any(type(deploy.get(k)) is not int or deploy[k] != 17 for k in
+                   ("attempted_placements", "issued_placements", "deployed_units", "offensive_actions"))
+            or any(deploy.get(k) != 0 for k in ("spells_used", "hero_abilities", "siege_deployed"))):
+        return False
+    last = -1
+    cards = {}
+    for action, (index, old, new, positions) in zip(actions, BATCHES):
+        if not isinstance(action, dict):
+            return False
+        card = action.get("card_bbox")
+        points = [line[k] for k in positions]
+        if (action.get("action") != "deploy_troop" or action.get("unit_id") != ROSTER[index][0]
+                or action.get("source") != "army" or type(card) is not list or len(card) != 4
+                or any(type(v) is not int for v in card) or not 0 <= card[0] < card[2] <= 1280
+                or not 570 <= card[1] < card[3] <= 720 or cards.setdefault(index, card) != card
+                or action.get("points") != points or action.get("issued_points") != points
+                or any(type(action.get(k)) is not int or action[k] != value for k, value in (
+                    ("before_count", old), ("after_count", new), ("consumed", old-new),
+                    ("issued_placements", old-new), ("attempted_placements", old-new)))):
+            return False
+        for field in ("before_frame", "after_frame"):
+            frame = action.get(field)
+            if type(frame) is not str or frame not in evidence or evidence.index(frame) <= last:
+                return False
+            last = evidence.index(frame)
+    return all(cards[i][2] <= cards[i+1][0] for i in range(3))
+
+
+def _verified_observations(deploy):
+    """Require full local planning evidence before marking a live deployment complete."""
+    evidence, actions = deploy["evidence"], deploy["actions"]
+    advice = deploy.get("advice")
+    decision, limit = deploy.get("decision_sec"), deploy.get("decision_window_sec")
+    if (not isinstance(advice, dict) or type(advice.get("entry")) is not list
+            or deploy["direction"] not in advice["entry"]
+            or type(decision) not in (int, float) or type(limit) not in (int, float)
+            or not 0 <= decision < limit <= 25):
+        return False
+    observations = deploy.get("flank_observations")
+    if (not isinstance(observations, list) or not observations
+            or any(not isinstance(o, dict) or o.get("frame") not in evidence
+                   or type(o.get("elapsed_sec")) not in (float, int)
+                   or not math.isfinite(o["elapsed_sec"]) for o in observations)
+            or observations[-1]["frame"] != actions[2]["before_frame"]):
+        return False
+    last = evidence.index(actions[1]["after_frame"])
+    for observation in observations:
+        position = evidence.index(observation["frame"])
+        if position <= last:
+            return False
+        last = position
+    if deploy["funnel"] == "both_observed":
+        if (len(observations) < 2 or observations[-1]["elapsed_sec"] >= OBSERVE_SEC
+                or any(o.get("states") != ["cleared", "cleared"] for o in observations[-2:])):
+            return False
+    elif observations[-1]["elapsed_sec"] < OBSERVE_SEC:
+        return False
+    return True
+
+
+def verified_hybrid_battle(metrics, max_searches=2) -> bool:
+    """Validate actual six-batch receipts and the same postconditions as single_round."""
+    if not isinstance(metrics, dict) or type(max_searches) is not int or max_searches < 1:
+        return False
+    deploy = metrics.get("deployment")
+    return (metrics.get("strategy") == "edrag_hybrid" and isinstance(deploy, dict)
+            and type(metrics.get("rounds_completed")) is int and metrics["rounds_completed"] == 1
+            and metrics.get("returned_home") is True and metrics.get("inventory_reconciled") is True
+            and type(metrics.get("victory")) is bool and type(metrics.get("stars")) is int
+            and 0 <= metrics["stars"] <= 3 and metrics["victory"] == (metrics["stars"] > 0)
+            and type(metrics.get("search_cost_gold")) is int
+            and metrics["search_cost_gold"] in range(PRICE, PRICE * max_searches + 1, PRICE)
+            and deploy.get("verified") is True and deploy.get("completed") is True
+            and _verified_batches(deploy)
+            and (not any(key in deploy for key in ("advice", "decision_sec", "decision_window_sec",
+                                                  "flank_observations", "zoom_probes"))
+                 or _verified_observations(deploy)))
+
+
+def _capture(frame):
+    at = frame.observations.get("observed_at_monotonic")
+    if type(at) not in (int, float) or not math.isfinite(at) or not 0 <= time.monotonic()-at < 15:
+        raise FlowError("Invalid or stale hybrid capture")
+    return at
+
+
+def _preview(frame):
+    if (frame.scene != "enemy_village" or not .8 <= frame.confidence <= 1
+            or (frame.observations.get("battle") or {}).get("phase") != "scout"):
+        raise FlowError("Hybrid scout is no longer a verified enemy preview")
+    seconds = _remaining_seconds(frame)
+    if seconds > 30:
+        raise FlowError("Invalid hybrid preparation timer")
+    return _capture(frame), seconds
+
+
+def _same_opponent(scout, frame, *, active=False):
+    from .combat import _candidate_identity
+
+    resources, names = _candidate_identity(scout)
+    current, headings = _candidate_identity(frame)
+    if names and headings and names != headings:
+        raise FlowError("Opponent changed")
+    if not active and (any(f.observations.get("resource_source") != "enemy_available" for f in (scout, frame))
+                       or any(type(v) is not int or v < 0 for v in resources[:2] + current[:2])
+                       or resources[:2] != current[:2]
+                       or all(type(v) is int for v in (resources[2], current[2])) and resources[2] != current[2]):
+        raise FlowError("Scout identity changed")
+
+
+def _motion(before, after, *, zoom=False):
+    motion = measure_camera_motion(before.screenshot_path, after.screenshot_path, verify_landmarks=True)
+    if _minimum_zoom_motion(motion):
+        return True
+    # A centered pinch may reduce scale. Reject rotation, translation, a loose
+    # fit or a new layout even if the opponent text and loot happen to match.
+    if zoom and motion["inliers"] >= max(40, .8 * motion["matched_points"]):
+        (a, b, x), (c, d, y) = motion["affine"]
+        if (.75 <= a <= 1.002 and abs(b) <= .002
+                and math.hypot(640*a + 360*b + x - 640, 640*c + 360*d + y - 360) <= 10):
+            return False
+    raise FlowError("Hybrid view moved or map correspondence is uncertain")
+
+
+def decision_deadline(screened_at, expires, budget_end):
+    return min(screened_at + 25, expires - 5, budget_end - RETURN_RESERVE)
+
+
+@dataclass
+class Window:
+    expires: float
+    deadline: float
+    captured: float
+    seconds: int
+
+    @classmethod
+    def start(cls, previous, scout, screened_at, budget_end):
+        first, a = _preview(previous)
+        second, b = _preview(scout)
+        _same_opponent(scout, previous)
+        if (not math.isfinite(screened_at) or screened_at > time.monotonic()
+                or previous.screenshot_path == scout.screenshot_path or first >= second or second > screened_at
+                or a <= b or abs(first+a-second-b) > 2
+                or previous.observations.get("frame_id") is not None
+                and previous.observations["frame_id"] == scout.observations.get("frame_id")):
+            raise FlowError("Need two consistent, independent preparation timers")
+        expires = min(first+a, second+b)
+        return cls(expires, decision_deadline(screened_at, expires, budget_end), second, b)
+
+    def tighten(self, frame):
+        at, seconds = _preview(frame)
+        if at <= self.captured or seconds > self.seconds or at >= self.expires:
+            raise FlowError("Stale, reset or expired scout timer")
+        self.expires = min(self.expires, at + seconds)
+        self.deadline = min(self.deadline, self.expires - 5)
+        self.captured, self.seconds = at, seconds
+
+
+def _advice(ticket, deadline):
+    if time.monotonic() >= deadline:
+        raise FlowError("Hybrid advice deadline expired")
+    if not ticket.done():
+        return None
+    result = ticket.result()
+    if (type(result) is not dict or set(result) != {"entry", "threat", "reason"}
+            or result["reason"] not in ("avoid_sweeper", "chain", "core", "funnel", "skip")
+            or (result["reason"] == "skip") != (not result["entry"])
+            or not result["entry"] and result["threat"]):
+        raise FlowError("Invalid hybrid advice")
+    for key, ids in (("entry", DIRECTIONS), ("threat", ZONES)):
+        values = result[key]
+        if (type(values) is not list or any(type(v) is not str or v not in ids for v in values)
+                or len(values) != len(set(values))):
+            raise FlowError("Unknown or duplicated hybrid advice ID")
+    if time.monotonic() >= deadline:
+        raise FlowError("Hybrid advice expired during validation")
+    return result
+
+
+@contextmanager
+def _input_window(session, end):
+    # RoundSession checks the device again inside tap(). Enforce the earlier
+    # deadline there too, then restore the original budget for safe cleanup.
+    original = session.task_deadline
+    session.task_deadline = min(original, end)
+    try:
+        session.check_deadline()
+        yield
+    finally:
+        session.task_deadline = original
+
+
+def _clear_view(frame):
+    image = image_at(frame.screenshot_path)
+    if measure_cloud_cover(frame.screenshot_path)["obscured"] or BattleObserver.modal_visible(image):
+        raise FlowError("Hybrid battlefield obscured")
+    return image
+
+
+def _roster(frame):
+    verify_toolbar(frame)
+    cards = [s for s in frame.observations["battle"]["slots"] if s["kind"] == "troop"]
+    previous_right = 0
+    for card in cards:
+        l, t, r, b = card["bbox"]
+        x, y = card["point"]
+        if (any(type(v) is not int for v in (x, y, l, t, r, b, card["count"]))
+                or not previous_right <= l < x < r <= 1280 or not 570 <= t < y < b <= 720
+                or not 75 <= r-l <= 110 or not 100 <= b-t <= 140):
+            raise FlowError("Unsafe hybrid toolbar geometry")
+        previous_right = r
+    return cards
+
+
+def _confirm_card(session, frame, card, count, *, selected=False):
+    for slot in frame.observations["battle"]["slots"]:
+        if abs(slot["point"][0] - card["point"][0]) < 25 and (
+                slot.get("unit_id") not in (None, card["unit_id"])
+                or slot.get("count") not in (None, count)):
+            raise FlowError("Contradictory current card identity or count")
+    if selected and selected_card_bbox(frame.screenshot_path, card["bbox"]) is None:
+        raise FlowError("Missing selected troop outline")
+    if count:
+        # Re-identify the portrait in the originally bound slot. Its expanded
+        # selected outline is never used as a new card or as a shifted OCR ROI.
+        reading = _verified_line_card_reading(session, frame, {**card, "count": count})
+        if (reading.get("count") != count or reading.get("frame") != str(frame.screenshot_path)
+                or reading.get("slot_bbox") != list(card["bbox"])
+                or not .9 <= (reading.get("confidence") or 0) <= 1
+                or not .92 <= (reading.get("portrait_score") or 0) <= 1):
+            raise FlowError("Hybrid troop portrait or remaining stack not verified")
+    if _remaining(frame, card, recognizer=session.recognizer) != count:
+        raise FlowError("Hybrid placement count conflict or missing evidence")
+
+
+def preview_input(session, frame, button, expires=math.inf):
+    at, seconds = _preview(frame)
+    with _input_window(session, min(expires, at+seconds)-1.5):
+        session.click(frame, button)
+
+
+def cleanup_view(session, frame, partial, evidence):
+    # OCR can finish after a preview timer has expired. Never use that frame
+    # to authorize the old end button. Let the normal settlement path take over.
+    try:
+        at, seconds = _preview(frame)
+        if (getattr(session, "allow_scout_exit", True) is True
+                and time.monotonic()+3 < min(partial.get("expires", math.inf), at+seconds)):
+            return frame
+    except FlowError:
+        pass
+    current = session.wait_for({"battle", "settlement"}, timeout_sec=40, label="hybrid-expiry-check")
+    evidence.append(current.screenshot_path)
+    return current
+
+
+def retry_preview(session, scout, partial, evidence):
+    """Only an explicit skip or unusable line may authorize a new paid preview."""
+    if (partial.get("retryable") is not True or partial.get("attempted_placements") != 0
+            or time.monotonic()+5 >= partial["expires"]):
+        raise FlowError("Cannot safely replace this hybrid preview")
+    frame = session.observe("hybrid-retry-check")
+    evidence.append(frame.screenshot_path)
+    at, seconds = _preview(frame)
+    _clear_view(frame)
+    _same_opponent(scout, frame)
+    _motion(scout, frame, zoom=True)
+    if (str(frame.screenshot_path) in partial["evidence"]
+            or time.monotonic()+5 >= min(at+seconds, partial["expires"])):
+        raise FlowError("Insufficient preview time to search again")
+    return frame
+
+
+class _Attack:
+    def __init__(self, session, scout, receipt, screened_at):
+        self.session = session
+        self.scout = self.frame = scout
+        self.receipt = receipt
+        self.start = screened_at
+        self.end = min(session.task_deadline, session.deadline,
+                       screened_at + session.config.battle.deploy_timeout_sec)
+        self.frame_ids = {scout.observations["frame_id"]}
+        self.advice = None
+        self.accepted = None
+
+    def check(self, reserve=0):
+        self.session.check_deadline()
+        if time.monotonic() + reserve >= self.end:
+            raise FlowError("Hybrid local action budget expired")
+
+    def observe(self, label):
+        self.check()
+        frame = self.session.observe("hybrid-" + label)
+        path = str(frame.screenshot_path)
+        fid = frame.observations.get("frame_id")
+        if (not fid or fid in self.frame_ids or path in self.receipt["evidence"]
+                or _capture(frame) <= self.frame.observations["observed_at_monotonic"]):
+            raise FlowError("Duplicate or stale hybrid observation")
+        self.receipt["evidence"].append(path)
+        self.frame_ids.add(fid)
+        self.frame = frame
+        self.check()
+        return _clear_view(frame)
+
+    def poll(self, ticket):
+        self.check()
+        if self.advice is None:
+            self.advice = _advice(ticket, self.window.deadline)
+            if self.advice is not None:
+                self.accepted = time.monotonic()
+        if self.advice is not None:
+            if self.accepted >= self.window.deadline:
+                raise FlowError("Hybrid decision no longer fits tightened deadline")
+            if not self.advice["entry"]:
+                self.receipt["retryable"] = True
+                raise FlowError("Hybrid scout skipped by model")
+            self.receipt.update(advice=self.advice, decision_sec=self.accepted-self.start)
+
+    def preview(self, label, ticket):
+        image = self.observe(label)
+        self.window.tighten(self.frame)
+        self.receipt.update(expires=self.window.expires, decision_window_sec=self.window.deadline-self.start)
+        _same_opponent(self.scout, self.frame)
+        self.poll(ticket)
+        _roster(self.frame)
+        return image
+
+    def prepare(self, ticket):
+        session = self.session
+        for attempt in range(4):
+            self.poll(ticket)
+            before = self.frame
+            with _input_window(session, min(self.end, self.window.expires-8,
+                                            self.window.deadline if self.advice is None else math.inf)):
+                session._validate_snapshot(before)
+                session.native.zoom_out()
+                session.action_count += 1
+            time.sleep(.25)
+            image = self.preview("zoom", ticket)
+            stable = _motion(before, self.frame, zoom=True)
+            self.receipt.setdefault("zoom_probes", []).append({
+                "frame": str(self.frame.screenshot_path), "converged": stable})
+            if stable:
+                break
+        else:
+            raise FlowError("Hybrid minimum zoom not established")
+        self.receipt["minimum_zoom"] = {"verified": True, "gesture_count": attempt+1,
+                                         "frame": str(self.frame.screenshot_path)}
+        session.event("line_minimum_zoom", **self.receipt["minimum_zoom"])
+        _motion(self.scout, self.frame, zoom=True)
+        while True:
+            # Compute both supported sweeps while the ticket is still in flight.
+            # Only the full selected frame below can authorize a point.
+            options = line_options(image)
+            self.receipt["zoom_candidates"] = list(options)
+            self.poll(ticket)
+            if self.advice is not None:
+                break
+            before = self.frame
+            image = self.preview("refresh", ticket)
+            _motion(before, self.frame)
+
+        before = self.frame
+        self.cards = _roster(before)
+        session.recognizer.battle_observer.remember(before)
+        with _input_window(session, min(self.end, self.window.expires-5)):
+            session.tap(before, self.cards[0]["point"], reason="Reveal hybrid troop boundary")
+        time.sleep(.25)
+        self.reference = self.preview("boundary", ticket)
+        self.boundary = self.frame
+        _motion(before, self.boundary)
+        options = line_options(self.reference)
+        self.receipt["boundary_candidates"] = list(options)
+        for direction in self.advice["entry"]:
+            if direction in options and _valid_line(direction, options[direction]):
+                self.line = options[direction]
+                self.boxes = flank_boxes(self.line, direction)
+                self.receipt.update(direction=direction, line=self.line, flank_boxes=self.boxes)
+                break
+        else:
+            self.receipt["retryable"] = True
+            raise FlowError("No continuous hybrid sweep on a recommended flank")
+        for card, (_, count) in zip(self.cards, ROSTER):
+            _confirm_card(session, self.frame, card, count, selected=card is self.cards[0])
+        validate_ground(self.reference, self.line)
+        self.check()
+        if time.monotonic()+1.5 >= self.window.expires:
+            raise FlowError("Too late for hybrid opening")
+
+    def active(self, label, *, authorize=True):
+        image = self.observe(label)
+        frame = self.frame
+        battle = frame.observations.get("battle") or {}
+        seconds = battle.get("countdown_seconds")
+        if (frame.scene != "battle" or not .8 <= frame.confidence <= 1
+                or battle.get("phase") != "active"):
+            raise FlowError("Active hybrid battle not verified")
+        if seconds is None and not authorize:
+            # A missing timer can never authorize another input. This frame
+            # may only prove consumption. The next action needs its own read.
+            pass
+        elif (type(seconds) is not int or not 1 <= seconds <= 180
+              or not .9 <= (battle.get("countdown_evidence") or {}).get("confidence", 0) <= 1):
+            raise FlowError("Active hybrid timer not verified")
+        else:
+            self.end = min(self.end, _capture(frame)+seconds-5)
+        _same_opponent(self.scout, frame, active=True)
+        _motion(self.boundary, frame)
+        self.check()
+        return image
+
+    def funnel(self):
+        consecutive = 0
+        observations = self.receipt["flank_observations"] = []
+        started = time.monotonic()
+        while True:
+            image = self.active("flanks")
+            _confirm_card(self.session, self.frame, self.cards[0], 8, selected=True)
+            states = [flank_state(self.reference, image, box) for box in self.boxes]
+            elapsed = time.monotonic() - started
+            observations.append({"frame": str(self.frame.screenshot_path), "states": states, "elapsed_sec": elapsed})
+            consecutive = consecutive + 1 if states == ["cleared", "cleared"] else 0
+            if elapsed >= OBSERVE_SEC:
+                self.receipt["funnel"] = "timeout"
+                return image
+            if consecutive >= 2:
+                self.receipt["funnel"] = "both_observed"
+                return image
+            self.check(8)
+            time.sleep(.35)
+
+    def batch(self, number):
+        index, old, new, positions = BATCHES[number]
+        session = self.session
+        card = self.cards[index]
+        points = [self.line[k] for k in positions]
+        if number == 1:
+            image = self.active("second-flank")
+            _confirm_card(session, self.frame, card, old, selected=True)
+        elif number == 2:
+            image = self.funnel()
+        elif index:
+            if self.frame.observations["battle"].get("countdown_seconds") is None:
+                self.active("support-check")
+            _confirm_card(session, self.frame, card, old)
+            with _input_window(session, self.end):
+                session.tap(self.frame, card["point"], reason="Select hybrid " + card["unit_id"])
+            time.sleep(.25)
+            image = self.active("selected")
+            _confirm_card(session, self.frame, card, old, selected=True)
+        else:
+            image = self.reference
+        if number:
+            validate_ground(image, points)
+        action = {"action": "deploy_troop", "unit_id": card["unit_id"], "source": card["source"],
+                  "card_bbox": list(card["bbox"]), "before_count": old, "before_frame": str(self.frame.screenshot_path),
+                  "points": points, "attempted_placements": 0, "issued_placements": 0,
+                  "issued_points": [], "consumed": 0}
+        self.receipt["actions"].append(action)
+        self.check(2+len(points)*.5)
+        deadline = min(self.end, _capture(self.frame)+12)
+        if not number:
+            deadline = min(deadline, self.window.expires-1.5)
+            self.receipt["first_input_remaining_sec"] = self.window.expires - time.monotonic()
+        for point in points:
+            with _input_window(session, deadline):
+                action["attempted_placements"] += 1
+                self.receipt["attempted_placements"] += 1
+                session.tap(self.frame, point, reason="Place hybrid " + card["unit_id"])
+                action["issued_points"].append(list(point))
+                action["issued_placements"] += 1
+                self.receipt["issued_placements"] += 1
+            time.sleep(.12)
+        time.sleep(.35)
+        self.active("consumption", authorize=False)
+        _confirm_card(session, self.frame, card, new, selected=new > 0)
+        action.update(after_frame=str(self.frame.screenshot_path), after_count=new, consumed=old-new)
+        self.receipt["deployed_units"] += old-new
+        self.receipt["offensive_actions"] += old-new
+        session.event("hybrid_batch", batch=number+1, **action)
+
+    def run(self, previous, client):
+        self.check()
+        session = self.session
+        self.window = Window.start(previous, self.scout, self.start, min(session.task_deadline, session.deadline))
+        self.receipt.update(expires=self.window.expires, decision_window_sec=self.window.deadline-self.start)
+        self.frame_ids.add(previous.observations["frame_id"])
+        _clear_view(self.scout)
+        _roster(self.scout)
+        manifest = self.scout.observations.get("expected_army_manifest") or {}
+        if (manifest.get("complete") is not True or tuple((r["unit_id"], r["count"])
+                for r in manifest["troops"]) != ROSTER):
+            raise FlowError("Hybrid battle requires the independent fixed army manifest")
+        session._validate_snapshot(self.scout)
+        if time.monotonic() >= self.window.deadline:
+            raise FlowError("No time for hybrid advice")
+        self.receipt["request_sec"] = time.monotonic() - self.start
+        ticket = client.start_battle(image_path=self.scout.screenshot_path, directions=dict(DIRECTIONS),
+                                     zones=dict(ZONES), request_id=uuid4().hex, deadline=self.window.deadline)
+        try:
+            self.prepare(ticket)
+        finally:
+            ticket.cancel()
+        self.receipt["opening_ready_sec"] = time.monotonic()-self.start
+        for number in range(len(BATCHES)):
+            self.batch(number)
+        if not _verified_batches(self.receipt) or not _verified_observations(self.receipt):
+            raise FlowError("Incomplete hybrid batch evidence")
+        self.receipt.update(verified=True, completed=True)
+        self.frame.observations["deployment"] = self.receipt
+        return self.frame
+
+
+def deploy_hybrid(session, scout, previous, *, screened_at, client=None):
+    receipt = {"strategy": "edrag_hybrid", "completed": False, "verified": False,
+               "attempted_placements": 0, "issued_placements": 0, "deployed_units": 0,
+               "offensive_actions": 0, "spells_used": 0, "hero_abilities": 0, "siege_deployed": 0,
+               "actions": [], "evidence": [str(scout.screenshot_path)]}
+    if previous is None:
+        raise DeploymentError("Missing independent hybrid scout", partial_receipt=receipt)
+    receipt["evidence"].insert(0, str(previous.screenshot_path))
+    try:
+        if client is None:
+            from .deepseek_client import get_client
+            client = get_client(session)
+        return _Attack(session, scout, receipt, screened_at).run(previous, client)
+    except Exception as exc:
+        if "account_in_use" in str(exc) or getattr(session.last_snapshot, "scene", None) == "account_in_use":
+            receipt["interruption"] = "account_in_use"
+            receipt["retryable"] = False
+        message = str(exc) if isinstance(exc, FlowError) else "Hybrid execution failed: " + type(exc).__name__
+        raise DeploymentError(message, partial_receipt=receipt) from exc

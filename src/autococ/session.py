@@ -537,6 +537,23 @@ class GameSession:
         self.context.swipe(*start, *end, duration_ms)
         self.action_count += 1
 
+    def swipe_event_list(self, snapshot: SceneSnapshot) -> None:
+        """Advance the event list inside the illustration column, away from controls."""
+        from .clan_games_navigation import safe_event_list
+        self._validate_snapshot(snapshot)
+        if (not self.single_round or snapshot.scene != "goal_panel"
+                or (self.client_version, self.client_version_code) != ("19.32.21", 190032022)
+                or tuple(snapshot.observations.get("baseline_resolution", ())) != (1280, 720)
+                or tuple(snapshot.observations.get("source_resolution", ())) != (2560, 1440)
+                or not safe_event_list(snapshot)):
+            raise FlowError("Cannot scroll an unverified event list")
+        start, end = (390, 526), (390, 246)
+        self.event("swipe_event_list", frame=str(snapshot.screenshot_path), start=start, end=end, duration_ms=800)
+        self._input_attempt_generation += 1
+        self.last_snapshot = None
+        self.context.swipe(*start, *end, 800)
+        self.action_count += 1
+
     def swipe_battle_bar(self, snapshot: SceneSnapshot, *, direction: str, reason: str) -> None:
         """Scroll only the positively observed deployment toolbar.
 

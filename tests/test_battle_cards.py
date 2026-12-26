@@ -20,6 +20,38 @@ from autococ.vision import ScreenshotRecognizer, _colliding_card_groups
 class BattleCardTests(unittest.TestCase):
     root = Path(__file__).resolve().parents[1]
 
+    def test_healer_collision_keeps_both_independently_verified_cards(self):
+        # The two contour boxes from a 19.32.21 scout overlap. On actual
+        # pixels the strongest rising edge of the first card can be x=15.
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        image[595:711, 16:104] = (255, 180, 70)
+        image[595:711, 113:201] = (255, 180, 70)
+        texts = [OCRText("x10", .99, (52, 594, 101, 622)), OCRText("x3", .98, (159, 591, 199, 622))]
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "toolbar.png"
+            cv2.imencode(".png", image)[1].tofile(path)
+            for case in ("one_pixel", "two_pixels", "weak_portrait", "old_version", "ambiguous"):
+                with self.subTest(case=case):
+                    def contours(boxes):
+                        boxes[:] = [(17 if case == "two_pixels" else 16, 595, 104, 711),
+                                    (101, 595, 201, 711)]
+                        return _colliding_card_groups(boxes)
+
+                    def portrait(image, box, kind, **kwargs):
+                        unit = "electro_dragon" if box[0] < 100 else "healer"
+                        weak = case == "weak_portrait" and unit == "healer"
+                        return dict(unit_id=unit if kind == "troop" or case == "ambiguous" else None,
+                                    confidence=.94 if weak else .99, version_verified=True,
+                                    template_client_version=kwargs["client_version"])
+
+                    rec = ScreenshotRecognizer(provider=object())
+                    rec.client_version = "18.647.2" if case == "old_version" else "19.32.21"
+                    with patch("autococ.vision._colliding_card_groups", side_effect=contours), \
+                            patch("autococ.unit_catalog.recognize_card_identity", side_effect=portrait):
+                        slots = rec._battle_observation(path, texts, "enemy_village")["slots"]
+                    self.assertEqual([(s["unit_id"], s["count"]) for s in slots],
+                                     [("electro_dragon", 10), ("healer", 3)] if case == "one_pixel" else [])
+
     def test_clipped_selected_electro_requires_two_complete_header_reads(self):
         path = self.root / "tests/fixtures/selected-electro-dragon-adjacent-20261015.png"
         provider = Mock()

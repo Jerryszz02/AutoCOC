@@ -1,0 +1,37 @@
+# 导入此方案不会授权外发。建议先用 --dry-run 预演。
+[routine]
+name = "竞赛读板与雷龙清边"
+version = 1
+max_duration_sec = 1800
+max_searches = 4
+max_gold = 7200
+
+[[routine.tasks]]
+id = "collect"
+kind = "collect"
+
+[[routine.tasks]]
+id = "request"
+kind = "request"
+
+[[routine.tasks]]
+id = "games"
+kind = "clan_games"
+games_mode = "read_only"  # 本项只读，不接挑战、不开战
+# personal_target = 1200  # 省略代表本期个人积分上限
+max_challenges = 1
+max_stalled_battles = 2
+max_battles = 2
+max_searches = 2
+max_duration_sec = 1200
+
+[[routine.tasks]]
+id = "farm"
+kind = "resources"
+strategy = "edrag_hybrid"
+max_battles = 1
+max_searches = 2
+max_duration_sec = 600
+
+[routine.tasks.goal]
+battles = 1
