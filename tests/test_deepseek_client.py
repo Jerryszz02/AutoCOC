@@ -138,6 +138,7 @@ def test_battle_payload_and_redaction(frame):
     assert all(s in text for s in (protocol.RULE_VERSION, "同一侧两端", "8条", "10雷龙", "逆风", "分流",
                                    "投石炮", "建筑连续", '"skip"', '"directions":["A","B"]', '"zones":["Z2"]'))
     assert SECRET not in text and "0.25" not in text and "Z1" not in text
+    assert '["avoid_sweeper","chain","core","funnel"]' in text and "原样选一个字符串" in text
     assert crop.shape == (418, 1080, 3)
     assert not crop[0:140, :160].any() and not crop[130:150, 510:620].any()
     assert (crop[240, 620] == 91).all()

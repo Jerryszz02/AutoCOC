@@ -6,6 +6,102 @@ import pytest
 from autococ import scout_review as s
 
 
+def filtered_pair(tmp_path, monkeypatch, reason):
+    """One local rejection, followed by one eligible candidate with the only model call."""
+    metrics, views, controls = two_searches(
+        tmp_path, monkeypatch, clock=reason == s.BAD_REPLY, skipped_candidates=(2,) if reason == s.MODEL_SKIP else ())
+    first, second = metrics["searches"]
+    del first["preflight_rejection"]
+    metrics["preflight_rejections"].pop(0)
+    start = next(i for i, e in enumerate(controls) if e["kind"] == "search_reserved" and e["remaining"] == 0)
+    controls = controls[:10] + controls[start:]
+    for row in controls[10:]:
+        if "input_id" in row:
+            row["input_id"] -= 2
+    first["frame"] = controls[11]["frame"]
+    at = next(i for i, view in enumerate(views) if view["frame"] == first["frame"])
+    views = views[:3] + views[at:]
+    metrics.update(deployment_error=reason, search_count=2, battle_id="sample")
+    if reason == s.BAD_REPLY:
+        metrics["deployment"] = dict(evidence=metrics["deployment"]["evidence"], expires=30)
+        follow = Path(views[-2]["frame"]).with_name("follow-continuous-line-failure-check.png")
+        follow.write_bytes(b"follow")
+        views.insert(-1, dict(views[-2], observations={}, frame=str(follow), time=views[-2]["time"]+.5))
+        for i, view in enumerate(views[-5:-1]):
+            view["observations"].update(battle=dict(phase="scout"), observed_at_monotonic=5+2*i, seconds=25-2*i)
+    old = s._remaining_seconds
+    def seconds(frame):
+        if str(frame.screenshot_path) == first["frame"]:
+            return 28
+        if "seconds" in frame.observations:
+            return frame.observations["seconds"]
+        return old(frame)
+    monkeypatch.setattr(s, "_remaining_seconds", seconds)
+    events = []
+    for i, search in enumerate((first, second), 1):
+        amount = 299999 if i == 1 else 300000
+        target = dict(gold=amount-100000, elixir=100000, dark_elixir=20)
+        search["decision"] = dict(target=target, gold_elixir_total=amount, should_attack=i == 2, can_search_next=i == 1,
+                                  reasons=["gold_elixir=299999; below minimum=300000" if i == 1
+                                           else "all resource floors met"])
+        view = next(v for v in views if v["frame"] == search["frame"])
+        view["observations"].update(resource_source="enemy_available", resources=target.copy())
+        view["frame_number"] = i
+        events.extend([dict(view, kind="observation"),
+                       dict(kind="scout_camera_readiness", frame=search["frame"], frame_number=i,
+                            ready=True, battle_id="sample"),
+                       dict(kind="battle_candidate", frame_number=i, battle_id="sample",
+                            **{k: v for k, v in search.items() if k != "preflight_rejection"}),
+                       dict(kind="search_reserved" if i == 1 else "input_prepared")])
+    metrics["selected_target"] = second["decision"]["target"].copy()
+    return metrics, views, controls, events
+
+
+@pytest.mark.parametrize("reason", [s.BAD_REPLY, s.MODEL_SKIP, s.NO_LINE])
+@pytest.mark.parametrize("fault", ["", "ready", "amount", "source", "uncertain", "floor", "extra", "missed",
+                                   "charge", "target", "opponent", "tap", "decision", "battle", "slot", "filtered"])
+def test_local_resource_skip_requires_two_paid_opponents_and_consistent_decisions(tmp_path, monkeypatch, reason, fault):
+    m, views, controls, events = filtered_pair(tmp_path, monkeypatch, reason)
+    first, second = m["searches"]
+    if fault == "ready":
+        events[1]["ready"] = False
+    if fault == "amount":
+        views[3]["observations"]["resources"]["gold"] += 1
+    if fault == "source":
+        views[3]["observations"]["resource_source"] = "village"
+    if fault == "uncertain":
+        views[3]["observations"]["resource_evidence"] = dict(gold=dict(source="unverified_scout_amount"))
+    if fault == "floor":
+        first["decision"]["reasons"] = ["gold_elixir=299999; below minimum=400000"]
+    if fault == "extra":
+        controls.insert(10, dict(kind="input_prepared", time=controls[10]["time"]))
+    if fault == "missed":
+        del controls[13]
+    if fault == "charge":
+        controls[10]["cost"] = 0
+    if fault == "target":
+        m["selected_target"]["gold"] -= 1
+    if fault == "opponent":
+        monkeypatch.setattr(s, "_candidate_changed", lambda *a: False)
+    if fault == "tap":
+        controls[11]["frame"] = second["frame"]
+    if fault == "decision":
+        events[6]["decision"] = first["decision"]
+    if fault == "battle":
+        events[2]["battle_id"] = "other"
+    if fault == "slot":
+        events[5]["frame_number"] = 1
+    if fault == "filtered":
+        second["decision"]["should_attack"] = False
+    if fault:
+        with pytest.raises(s.Refused):
+            s.check_filtered_events(m, events)
+            s.scout_sequence(tmp_path, "run", m, views, controls)
+    else:
+        s.check_filtered_events(m, events)
+        assert len(s.scout_sequence(tmp_path, "run", m, views, controls)) == (4 if reason == s.MODEL_SKIP else 5)
+
+
 def test_clock_replay_never_changes_the_input_event(tmp_path, monkeypatch):
     path = tmp_path/"zoom.png"
     path.write_bytes(b"original")

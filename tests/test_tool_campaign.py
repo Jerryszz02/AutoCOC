@@ -55,6 +55,7 @@ def test_unusable_reply_requires_a_fully_accounted_unused_ticket(key, bad):
 
 @pytest.mark.parametrize("count", [1, 2])
 @pytest.mark.parametrize("fault", ["", "old", "message", "missing", "wrong_part", "wrong_code", "response",
+                                   "filtered", "wrong_request", "wrong_opponent",
                                    "sequence", "unpriced", "spent", "cancelled", "late", "advice", "skip"])
 def test_direct_rejection_charges_the_last_call_without_advice(count, fault):
     from autococ.deepseek_protocol import RULE_VERSION
@@ -91,7 +92,13 @@ def test_direct_rejection_charges_the_last_call_without_advice(count, fault):
         deploy["advice"] = {}
     if fault == "skip":
         metrics["deployment_error"] = c.MODEL_SKIP
-    if fault in ("", "old", "message"):
+    if fault in ("filtered", "wrong_request", "wrong_opponent"):
+        metrics.update(searches=[dict(decision=dict(should_attack=False)),
+                                 dict(decision=dict(should_attack=True))][:count])
+        call.update(sequence=2 if fault == "wrong_request" else 1, opponent=int(fault == "wrong_opponent"))
+        if count == 1:
+            call.update(sequence=0)
+    if fault in ("", "old", "message") or fault == "filtered" and count == 2:
         c._discarded_reply(call, deploy, metrics)
     else:
         with pytest.raises(c.REFUSED):

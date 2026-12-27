@@ -23,7 +23,9 @@ BATTLE_RULES = (
     "不假设有狂暴、冰冻、英雄技能或任何支援，不下达动作。"
     "entry仅用图中黄色方向编号，按优先级排序，threat仅用红色防区编号，均不重复。"
     '只返回短JSON，entry和threat均为字符串数组，reason为理由代码。'
-    "可行理由仅avoid_sweeper/chain/core/funnel。看不清、逆风无解、易分流或无可行方向时"
+    'entry非空时，reason必须从["avoid_sweeper","chain","core","funnel"]中原样选一个字符串，'
+    '分别表示避开逆风、连锁、直达核心、清边。禁止组合代码、翻译或添加解释。'
+    "看不清、逆风无解、易分流或无可行方向时"
     '返回{"entry":[],"threat":[],"reason":"skip"}。'
 )
 ACTIVITY_RULES = (
