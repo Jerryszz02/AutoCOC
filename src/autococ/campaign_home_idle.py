@@ -1,0 +1,112 @@
+"""One reviewed home-only idle reload between campaigns, never a paid continuation."""
+from dataclasses import replace
+import json
+import re
+from uuid import uuid4
+
+from . import campaign_defense as defense, campaign_recovery as recovery, tool_campaign as campaign
+from .campaign_recovery import _need
+from .hybrid_acceptance import _save
+from .hybrid_battle_map import image_at
+from .hybrid_samples_capture import _Reader
+from .queue_lock import live_guard, run_lock
+
+STAGE = "home-idle"
+REASON = "Reload idle over reviewed home with no outstanding action"
+
+
+def available(root, reviewed):
+    _need(re.fullmatch("[0-9a-f]{32}", reviewed)
+          and not (root/"active.lock").exists() and not (root.parent/"single-pending.json").exists()
+          and not any((root/f"{STAGE}-{reviewed}-{suffix}.json").exists() for suffix in ("intent", "returned")))
+    path = root/f"readonly-{reviewed}.json"
+    _need(all(p.stat().st_mtime_ns < path.stat().st_mtime_ns
+              for pattern in ("readonly-*.json", "run-*.json", "replacement-*.json", "retested-*.json")
+              for p in root.glob(pattern) if p != path))
+
+
+def proof(root, reviewed):
+    available(root, reviewed)
+    path = root/f"readonly-{reviewed}.json"
+    data = campaign.read(path)
+    _need(re.fullmatch("[0-9a-f]{64}", data["source"]))
+    campaign._check_sample(root, reviewed, data["source"])
+    directory = root/f"readonly-{reviewed}"
+    log = directory/"events.jsonl"
+    _need(log.resolve() == log)
+    connection = json.loads(log.read_bytes().splitlines()[0])
+    info = dict(display=[connection["logical_display_id"], str(connection["physical_display_id"])],
+                reviewed=reviewed, readonly=campaign.digest(path), events=campaign.digest(log))
+    events = defense.events_for(directory, info, 0)
+    _need(len(events) == 3 and events[-1]["time"] <= path.stat().st_mtime
+          and not connection["reused_foreground"])
+    account = campaign.reference_home().read_bytes()
+    rec = recovery.ScreenshotRecognizer(recovery.OCRConfig(max_side_len=1280))
+    rec.client_version = "19.32.21"
+    for i in (1, 2):
+        native = defense.native(directory, events[i], i, "readonly")
+        adb = root/f"readonly-{reviewed}-{i-1}.png"
+        _need(adb.resolve() == adb and native.scene == "village")
+        for image in (native.screenshot_path, adb):
+            snap = rec.recognize(image)
+            balances = recovery.inventory(snap)
+            defense.home(snap, account, balances)
+            _need(balances == native.observations["resources"] == info.setdefault("balances", balances))
+    return info, image_at(native.screenshot_path)
+
+
+def target(frame, reference):
+    point = recovery.reload_point(frame)
+    defense.match(image_at(frame.screenshot_path), reference,
+                  ((120, 51, 240, 84), (1090, 17, 1225, 154), (1090, 164, 1225, 201), (44, 585, 121, 667)), dim=True)
+    return point
+
+
+class IdleSession(recovery.ReconnectSession):
+    def tap(self, snapshot, point, *, reason):
+        _need(reason == REASON and snapshot is self.last_snapshot and snapshot.scene == "disconnected"
+              and point == self.authorized_point)
+        recovery.GameSession.tap(self, snapshot, point, reason=reason)
+
+
+def reload_once(session, root, info, reference):
+    reviewed = info["reviewed"]
+    items = []
+    for _ in range(2):
+        session.check_device()
+        frame = session.observe(STAGE)
+        session._validate_snapshot(frame)
+        items.append(dict(point=target(frame, reference), sha256=campaign.digest(frame.screenshot_path),
+                          captured=frame.observations["observed_at_monotonic"]))
+    point = defense.pair(items)
+    available(root, reviewed)
+    path = root/f"{STAGE}-{reviewed}-intent.json"
+    _save(path, dict(evidence=info, session=session.directory.name, frames=items))
+    session.authorized_point = point.copy()
+    session.tap(frame, point, reason=REASON)
+    _need(session.action_count == 1 and not session._uncertain_input)
+    _save(root/f"{STAGE}-{reviewed}-returned.json",
+          dict(intent=campaign.digest(path), events=campaign.digest(session.events_path)))
+    return dict(stage=STAGE, inputs=1, requests=0, reloaded_once=True, needs_new_readonly=True)
+
+
+def run(path, reviewed, *, live, check_ledger):
+    _need(reviewed and live != check_ledger)
+    root = campaign.directory()
+    config, _ = campaign.prior._config(path, "board", live=live, allow_redacted=False)
+    config = replace(config, runtime=replace(config.runtime, report_dir=root, screenshot_dir=root/"frames"))
+    checks = recovery.offline(config)
+    _need(not checks["blockers"] and checks["fingerprint"])
+    campaign.historical(campaign.prior._campaign_directory())
+    with live_guard(config) if live else run_lock():
+        info, reference = proof(root, reviewed)
+        if not live:
+            return dict(stage=STAGE, device=False, inputs=0, requests=0, checks=dict(blockers=[]))
+        reader = _Reader(config)
+        session = IdleSession.connect(config, reader.adb, reader.serial, root/f"{STAGE}-{uuid4().hex}", launch=False)
+        try:
+            session.reader = reader
+            session.expected = info["display"]
+            return reload_once(session, root, info, reference)
+        finally:
+            session.close()
