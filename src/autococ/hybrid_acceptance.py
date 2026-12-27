@@ -262,7 +262,8 @@ def _passive_chest_clock(row, text):
             and isinstance(box, (tuple, list)) and len(box) == 4
             and all(type(v) in (float, int) for v in box)
             and 755 <= box[0] < box[2] <= 1125 and 562 <= box[1] < box[3] <= 620
-            and re.fullmatch(r"(?:[1-9]|1[0-9]|2[0-3])小时(?:[0-9]|[0-5][0-9])分钟后刷新[1-9]个新宝箱", text)
+            and re.fullmatch(r"(?:(?:[1-9]|1[0-9]|2[0-3])小时[0-5]?[0-9]分钟"
+                             r"|(?:[1-9]|[1-5][0-9])分钟[0-5]?[0-9]秒)后刷新[1-9]个新宝箱", text)
             is not None)
 
 

@@ -361,18 +361,8 @@ def _check_sample(root, reviewed, fingerprint):
         raise REFUSED("只读凭据不匹配")
 
 
-def _unpaid_proof(root, run, reviewed, fingerprint):
-    """One manually reviewed continuation of the *unused* first search allocation.
-
-    The sole completed input must be opening the village menu. Require the
-    exact stop, a later two-frame home check and a different, fixed build.
-    A failed search, unknown call or interruption cannot enter this path.
-    """
-    if (not run or not re.fullmatch(RUN, run)
-            or read(root/"short-1.result.json") != dict(stage="short-1", passed=False, run=run)
-            or read(root/"short-1.reserved.json") != slice_for("short-1")):
-        raise REFUSED("未付费首场编号或原预占不符")
-    _check_sample(root, reviewed, fingerprint)
+def _menu_evidence(root, run):
+    """Prove a single acknowledged tap only opened the free regular menu."""
     path, log = root/f"run-{run}.json", root/run/"events.jsonl"
     report = read(path)
     provenance = report["provenance"]
@@ -385,7 +375,6 @@ def _unpaid_proof(root, run, reviewed, fingerprint):
             or report["failures"] != 1 or report["battles_completed"] != 0 or report["goals_completed"] != 0
             or provenance["errors"] or provenance["hybrid_ai"]["records"] != []
             or not re.fullmatch("[a-f0-9]{64}", provenance["source_fingerprint_sha256"])
-            or provenance["source_fingerprint_sha256"] == fingerprint
             or set(summary["initial"]) != {"gold", "elixir", "dark_elixir", "gems"}
             or any(type(n) is not int or n < 0 for n in summary["initial"].values())
             or summary["final"] is not None or metrics["resources_before"] != summary["initial"]
@@ -432,15 +421,31 @@ def _unpaid_proof(root, run, reviewed, fingerprint):
             or sum(prior._passive_chest_clock(r, "".join(r["text"].split())) for r in menu["ocr"]) != 1):
         raise REFUSED("无法证明只打开过免费菜单")
     originals = []
+    directory = frame_directory(root/run)
     for view in (source, views[-1]):
         image = Path(view["frame"])
-        if not image.is_file() or image.resolve() != image or image.parent != root/run/"frames":
+        if not image.is_file() or image.resolve() != image or image.parent != directory:
             raise REFUSED("首场原始画面缺失或重定向")
         originals.append(digest(image))
+    return report, events, originals
+
+
+def _unpaid_proof(root, run, reviewed, fingerprint):
+    """The original unpaid first slot permits one explicit continuation only."""
+    if (not run or not re.fullmatch(RUN, run)
+            or read(root/"short-1.result.json") != dict(stage="short-1", passed=False, run=run)
+            or read(root/"short-1.reserved.json") != slice_for("short-1")):
+        raise REFUSED("未付费首场编号或原预占不符")
+    _check_sample(root, reviewed, fingerprint)
+    path, log = root/f"run-{run}.json", root/run/"events.jsonl"
+    report, events, originals = _menu_evidence(root, run)
+    summary = report["provenance"]["single_round"]
+    if report["provenance"]["source_fingerprint_sha256"] == fingerprint:
+        raise REFUSED("需先修复菜单识别")
     readonly = root/f"readonly-{reviewed}"
     frames = [json.loads(line) for line in (readonly/"events.jsonl").read_bytes().splitlines()]
     if ([e["kind"] for e in frames] != ["session_connected", "observation", "observation"]
-            or frames[0]["client_version"] != control[0]["client_version"]
+            or frames[0]["client_version"] != events[0]["client_version"]
             or frames[0]["time"] <= events[-1]["time"] or any(e["run"] != readonly.name for e in frames)
             or any(e["scene"] != "village" or e["observations"]["village_type"] != "home"
                    or e["frame"] != str(readonly/f"frames/{i:05}-readonly.png")
@@ -666,6 +671,52 @@ def _home_only(root, step, run, report):
                 display=[connected["logical_display_id"], connected["physical_display_id"]])
 
 
+def _menu_only(root, step, run):
+    """Reconcile a later menu stop without reusing the initial continuation."""
+    from .scene import SceneSnapshot
+
+    report, events, originals = _menu_evidence(root, run)
+    proof = report["provenance"]
+    initial = proof["single_round"]["initial"]
+    folder = root/f"review-{run}"
+    path = folder/"summary.json"
+    review = read(path)
+    views = [e for e in events if e["kind"] == "observation"]
+    connection = events[0]
+    if (review["run"] != run or review["report_sha256"] != digest(root/f"run-{run}.json")
+            or review["events_sha256"] != digest(root/run/"events.jsonl") or review["returned_inputs"] != [1]
+            or review["unknown_inputs"] or review["unpaired"] or review["calls"]
+            or (folder/"single-pending.json").exists() or (folder/"receipt.json").exists()
+            or proof["single_round"]["recovery_stats"]["requests"] != 0
+            or connection["launch_requested"] or connection["launch_issued"] or connection["reused_foreground"]
+            or len(views) < 3 or len(set(originals)) != 2):
+        raise REFUSED("免费菜单中断的复核凭据不符")
+    verify_frames(root/run, events)
+    ref = reference_home()
+    for v in views[:-1]:
+        snap = SceneSnapshot(v["scene"], v["confidence"], Path(v["frame"]), v["observations"])
+        if (snap.observations.get("village_type") != "home" or inventory(snap) != initial
+                or any(snap.observations.get(k) for k in ("account_in_use", "battle_reward", "event_panel",
+                                                           "surrender_dialog", "battle_reward_claim"))):
+            raise REFUSED("菜单前主村库存或画面不符")
+        account(snap, ref)
+    menu = views[-1]["observations"]
+    row, = [r for r in menu["ocr"] if prior._passive_chest_clock(r, "".join(r["text"].split()))]
+    stars, = [r for r in menu["ocr"] if "".join(r["text"].split()) == "胜利之星奖励"]
+    box = stars.get("bbox")
+    if ("分钟" not in row["text"] or "秒" not in row["text"] or menu.get("star_bonus") is not None
+            or not isinstance(box, list) or len(box) != 4 or not all(type(v) in (int, float) for v in box)
+            or not (210 <= box[0] < box[2] <= 370 and 635 <= box[1] < box[3] <= 700)
+            or any("奖励" in r["text"] and r is not stars and not r["text"].startswith("下次奖励倒计时")
+                   for r in menu["ocr"])
+            or any(re.search("领|宝箱|点击|选择|购买|支付|确认放弃|已收到|已获得", "".join(r.get("text", "").split()))
+                   for r in menu["ocr"] + menu["buttons"] if r is not row)):
+        raise REFUSED("免费菜单不能排除可操作的奖励")
+    return dict(failed=run, source=proof["source_fingerprint_sha256"], receipt=digest(path),
+                ended=events[-1]["time"], searches=0, gold=0, retained_cny=step["cny"], menu_only=originals,
+                display=[connection["logical_display_id"], connection["physical_display_id"]])
+
+
 def _failed_scout(root, step, run):
     """Reconcile a known early interruption without granting a pass."""
     if not re.fullmatch(RUN, run) or step["games"] or step["strategy"] != "edrag_hybrid":
@@ -677,6 +728,8 @@ def _failed_scout(root, step, run):
     report = read(path)
     if report["task_results"][-1]["reason"] == "游戏进程或前台显示绑定变化":
         return _home_only(root, step, run, report)
+    if report["task_results"][-1]["reason"] == "奖励、弹窗或异常画面，停止验收":
+        return _menu_only(root, step, run)
     review = read(receipt)
     proof = report["provenance"]
     summary = proof["single_round"]
@@ -865,7 +918,7 @@ def _replacement(root, step, run, reviewed, fingerprint):
                    or v["frame"] != str(folder/f"frames/{i:05}-readonly.png")
                    for i, v in enumerate(events[1:], 1))):
         raise REFUSED("需用修复版重新只读核对主村")
-    if failed.get("home_only"):
+    if failed.get("home_only") or failed.get("menu_only"):
         from .scene import SceneSnapshot
         before = read(root/f"run-{run}.json")["provenance"]["single_round"]["initial"]
         current = [SceneSnapshot(v["scene"], v["confidence"], Path(v["frame"]), v["observations"]) for v in events[1:]]

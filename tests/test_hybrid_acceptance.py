@@ -569,10 +569,11 @@ def test_ordinary_search_footer_never_authorizes_a_claim(config, monkeypatch):
     assert len(clicks) == 1
 
 
+@pytest.mark.parametrize("timer_text", ["13小时 58分钟后刷新2个新宝箱", "58分钟 9秒后刷新2个新宝箱"])
 @pytest.mark.parametrize("fault", ["none", "version", "point", "duplicate", "low", "claim", "extra",
                                     "button", "payment", "received", "invalid_time", "board", "mode"])
-def test_passive_chest_clock_is_local_to_regular_menu(config, monkeypatch, fault):
-    timer = dict(text="13小时 58分钟后刷新2个新宝箱", bbox=[808, 580, 1079, 606], confidence=.999)
+def test_passive_chest_clock_is_local_to_regular_menu(config, monkeypatch, fault, timer_text):
+    timer = dict(text=timer_text, bbox=[808, 580, 1079, 606], confidence=.999)
     data = dict(mode="regular", buttons=[{"name": "find_match_regular", "point": [180, 210], "text": "find"},
                                          {"name": "edit_army", "point": [340, 215], "text": "edit"}],
                 ocr=[dict(text="胜利之星奖励", bbox=[239, 658, 340, 682]),
@@ -605,6 +606,16 @@ def test_passive_chest_clock_is_local_to_regular_menu(config, monkeypatch, fault
         with pytest.raises(gate.Refused):
             session.observe()
     assert not calls
+
+
+@pytest.mark.parametrize("digits,ok", [
+    ("1分钟0秒", True), ("59分钟59秒", True), ("2分钟09秒", True), ("0分钟5秒", False),
+    ("60分钟8秒", False), ("5分钟60秒", False), ("5秒", False), ("5分5秒", False),
+    ("1小时8秒", False), ("1分钟-1秒", False), ("1分钟0秒领取", False),
+])
+def test_chest_clock_unit_transition_requires_complete_bounded_fields(digits, ok):
+    row = dict(bbox=[805, 580, 1066, 602], confidence=.99)
+    assert gate._passive_chest_clock(row, digits+"后刷新3个新宝箱") is ok
 
 
 @pytest.mark.parametrize("stage", ["short-1", "old-01", "new-01"])

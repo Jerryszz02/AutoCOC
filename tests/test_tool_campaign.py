@@ -190,6 +190,60 @@ def test_reject_uncertain_or_spent_menu(config, fault):
     assert not (root/"short-1.continuation.json").exists()
 
 
+@pytest.mark.parametrize("fault", ["", "paid", "model", "input", "popup", "same", "balance", "stale",
+                                   "position", "other", "hash", "calls", "pending", "display", "uncertain",
+                                   "hourly", "bonus", "wrong_timer", "account", "recovery", "launch"])
+def test_later_free_menu_stop_needs_receipt_and_new_matching_home(config, monkeypatch, fault):
+    root = unpaid_menu(c.directory(), fault)
+    report = root/f"run-{FAILED}.json"
+    data = c.read(report)
+    data["provenance"]["single_round"]["recovery_stats"] = dict(requests=int(fault == "recovery"))
+    report.write_text(json.dumps(data))
+    log = root/FAILED/"events.jsonl"
+    events = [json.loads(line) for line in log.read_bytes().splitlines()]
+    events[0].update(logical_display_id=3, physical_display_id=5, launch_issued=fault == "launch",
+                     launch_requested=False, reused_foreground=False)
+    village = events[4]
+    village.update(confidence=.99)
+    extra = Path(village["frame"]).with_name("prior.png")
+    extra.write_bytes(b"village")
+    events.insert(4, dict(village, frame=str(extra), observations=dict(village["observations"],
+                          account_in_use=fault == "account")))
+    menu = events[-3]["observations"]
+    if fault != "hourly":
+        menu["ocr"][0]["text"] = ("51分钟60秒" if fault == "wrong_timer" else "51分钟5秒")+"后刷新1个新宝箱"
+    menu["ocr"][1]["bbox"] = [22 if fault == "position" else 230, 659, 344, 681]
+    if fault == "other":
+        menu["ocr"].append(dict(text="点击这里"))
+    if fault == "bonus":
+        menu["star_bonus"] = {}
+    log.write_text("".join(json.dumps(e)+"\n" for e in events))
+    folder = root/f"review-{FAILED}"
+    folder.mkdir()
+    c.prior._save(folder/"summary.json", dict(run=FAILED, returned_inputs=[1],
+                  calls=[{}] if fault == "calls" else [], unpaired=[], unknown_inputs=[2] if fault == "uncertain" else [],
+                  report_sha256=c.digest(report), events_sha256="invalid" if fault == "hash" else c.digest(log)))
+    if fault == "pending":
+        c.prior._save(folder/"single-pending.json", {})
+    fresh = root/f"readonly-{FRESH}"/"events.jsonl"
+    rows = [json.loads(line) for line in fresh.read_bytes().splitlines()]
+    rows[0].update(logical_display_id=7 if fault == "display" else 3, physical_display_id=5, transport="mumu_native")
+    for row in rows[1:]:
+        row["confidence"] = .99
+    fresh.write_text("".join(json.dumps(e)+"\n" for e in rows))
+    monkeypatch.setattr(c, "inventory", lambda snap: snap.observations["resources"])
+    monkeypatch.setattr(c, "reference_home", lambda: None)
+    monkeypatch.setattr(c, "account", lambda *a: None)
+    args = root, c.slice_for("short-1"), FAILED, FRESH, SOURCE
+    if fault:
+        with pytest.raises(c.REFUSED):
+            c._replacement(*args)
+    else:
+        prior = c._replacement(*args)["prior"]
+        assert prior["searches"] == prior["gold"] == 0 and prior["retained_cny"] == "0.10"
+        assert len(prior["menu_only"]) == 2
+
+
 def test_one_explicit_continuation_without_refund(config, monkeypatch):
     root = unpaid_menu(c.directory())
     first, second = c.slice_for("short-1"), c.slice_for("short-2")
