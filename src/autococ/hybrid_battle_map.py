@@ -76,13 +76,21 @@ def line_options(image):
     return options
 
 
+class ObscuredGrass(FlowError):
+    """All points are outside the frontier, but the grass is no longer clear."""
+
+
 def validate_ground(image, points):
     """After combat the red line fades. Veto obstructions or new outer ridges."""
     grass = cv2.blur(_grass(image), (9, 9))
     frontier = _western_line_frontier(_ridge(image))
+    obscured = False
     for x, y in points:
-        if grass[y, x] < 220 or frontier[y-3:y+4].min() <= x + 13:
+        if frontier[y-3:y+4].min() <= x + 13:
             raise FlowError("Planned deployment ground no longer clear")
+        obscured |= bool(grass[y, x] < 220)
+    if obscured:
+        raise ObscuredGrass("Planned deployment ground no longer clear")
 
 
 def flank_boxes(points, direction):

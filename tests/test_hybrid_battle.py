@@ -399,6 +399,82 @@ def test_changing_ground_on_timeout(game, monkeypatch):
     assert len(game.placements) == 2
 
 
+@pytest.mark.parametrize("batch", [1, 2, 3, 4, 5])
+def test_obscured_grass_checks_the_same_points_once(game, monkeypatch, batch):
+    _, _, _, indices = h.BATCHES[batch]
+    points = [LINE[i] for i in indices]
+    checked = []
+    def validate(image, planned):
+        if planned != points or len(game.placements) != sum(len(b[3]) for b in h.BATCHES[:batch]):
+            return
+        checked.append(image.screenshot_path)
+        if len(checked) == 1:
+            raise h.ObscuredGrass("obscured")
+    monkeypatch.setattr(h, "validate_ground", validate)
+    result = metrics(game)
+    assert h.verified_hybrid_battle(result) and len(game.placements) == 17
+    assert len(set(checked)) == 2 and game.labels.count("hybrid-ground-reread") == 1
+    assert result["deployment"]["actions"][batch]["before_frame"] == str(checked[-1])
+
+
+@pytest.mark.parametrize("fault", ["", "blocked", "time", "clock", "card", "input", "uncertain",
+                                   "same", "identity", "stale", "frame"])
+def test_recheck_at_funnel_timeout_never_extends_original_deadline(game, monkeypatch, fault):
+    monkeypatch.setattr(h, "flank_state", lambda *a: "unknown")
+    attempts = []
+    def validate(image, points):
+        if len(points) == 8:
+            attempts.append(points)
+            if len(attempts) == 1 or fault == "blocked":
+                raise h.ObscuredGrass("obscured")
+    def change(label, f):
+        if label != "hybrid-ground-reread":
+            return
+        if fault == "time":
+            h.time.sleep(10)
+        if fault == "clock":
+            f.observations["battle"]["countdown_seconds"] = 151
+        if fault == "card":
+            f.observations["battle"]["slots"][0]["count"] = 7
+        if fault == "input":
+            game.action_count += 1
+        if fault == "uncertain":
+            game._uncertain_input = True
+        if fault == "same":
+            f.observations["repeated_pixels"] = True
+        if fault == "identity":
+            monkeypatch.setattr(combat, "_candidate_identity",
+                                lambda frame: ((), ("other" if frame is f else "original",)))
+            monkeypatch.setattr(h, "_same_name_pixels", lambda *args: False)
+        if fault == "stale":
+            f.observations["observed_at_monotonic"] -= 20
+        if fault == "frame":
+            f.observations["frame_id"] = "first"
+    game.override = change
+    monkeypatch.setattr(h, "validate_ground", validate)
+    if fault:
+        with pytest.raises(DeploymentError):
+            game.run()
+        assert game.placements == [LINE[0], LINE[-1]]
+    else:
+        result = metrics(game)
+        assert h.verified_hybrid_battle(result) and result["deployment"]["funnel"] == "timeout"
+        assert attempts == [LINE[1:9], LINE[1:9]]
+    assert game.labels.count("hybrid-ground-reread") == 1 and game.ticket.requests == 1
+
+
+def test_ridge_veto_takes_precedence_over_earlier_grass_occlusion(monkeypatch):
+    frontier = np.full(720, 500)
+    monkeypatch.setattr(maps, "_western_line_frontier", lambda ridge: frontier)
+    image = np.zeros((720, 1280, 3), np.uint8)
+    with pytest.raises(h.ObscuredGrass):
+        h.validate_ground(image, LINE)
+    frontier[LINE[-1][1]] = LINE[-1][0] + 13
+    with pytest.raises(FlowError) as error:
+        h.validate_ground(image, LINE)
+    assert not isinstance(error.value, h.ObscuredGrass)
+
+
 def test_windows_and_deadline_boundary(game):
     window = h.Window.start(game.previous, game.scout, 100., 500.)
     assert window.deadline == 115.

@@ -176,7 +176,7 @@ def two_searches(tmp_path, monkeypatch, clock=False):
     monkeypatch.setattr(s.battle, "_motion", lambda *a, **kw: True)
     monkeypatch.setattr(s.battle, "_clear_view", lambda f: None)
     monkeypatch.setattr(s.battle, "_roster", lambda f: [unit])
-    monkeypatch.setattr(s.battle, "_same_opponent", lambda *a: None)
+    monkeypatch.setattr(s.battle, "_same_opponent", lambda *a, **kw: None)
     monkeypatch.setattr(s.battle, "line_options", lambda im: {})
     monkeypatch.setattr(s.battle, "image_at", lambda path: None)
     monkeypatch.setattr(s, "_remaining_seconds", lambda f: 100-int(f.screenshot_path.stem))
@@ -230,3 +230,133 @@ def test_no_attack_review_requires_distinct_scouts_and_exact_controls(tmp_path, 
     else:
         with pytest.raises(s.Refused):
             s.scout_sequence(tmp_path, "run", metrics, views, controls)
+
+
+@pytest.mark.parametrize("seconds,fault", [(None, ""), (624, ""), (124, ""), (624, "no_repair"),
+                                           (624, "mismatch"), (624, "missing"), (124, "strong")])
+def test_active_timer_replay_recomputes_weak_and_missing_clocks(monkeypatch, seconds, fault):
+    from autococ import ground_review as g
+
+    hud = dict(phase="active", countdown_seconds=seconds,
+               countdown_evidence=dict(confidence=.99 if fault == "strong" else .81))
+    shot = SimpleNamespace(observations=dict(battle=hud))
+    event = dict(source="active_clock_pair", frame="shot", seconds=124, confidence=.99)
+    pending = [] if fault == "missing" else [dict(event, kind="hybrid_timer_verified", time=1)]
+    audit = s.Evidence(Path("frames"), [], pending)
+    monkeypatch.setattr(audit, "snapshot", lambda *a: shot)
+    def repair(session, frame):
+        if fault != "no_repair":
+            proof = dict(event, seconds=123 if fault == "mismatch" else 124)
+            hud.update(countdown_seconds=proof["seconds"], countdown_evidence=proof)
+    monkeypatch.setattr(g.battle, "_verify_active_clock", repair)
+    monkeypatch.setattr(g.battle, "_same_opponent", lambda *a, **kw: None)
+    monkeypatch.setattr(g.battle, "_motion", lambda *a: True)
+    monkeypatch.setattr(g.battle, "_confirm_card", lambda *a, **kw: None)
+    if fault in ("no_repair", "missing", "mismatch"):
+        with pytest.raises(s.Refused):
+            g._active(audit, "shot", None, None, None, None, 8)
+    else:
+        assert g._active(audit, "shot", None, None, None, None, 8) is shot
+        assert bool(audit.controls) == (fault == "strong")
+
+
+@pytest.mark.parametrize("fault", ["", "wrong_point", "wrong_count", "no_timeout", "time", "extra", "missing",
+                                   "grass", "choice", "sequence", "pair", "other", "flank", "third", "timer"])
+def test_two_flank_failure_needs_complete_prefix_and_ground_veto(tmp_path, monkeypatch, fault):
+    from types import SimpleNamespace
+    from autococ import ground_review as g
+
+    metrics, views, controls = two_searches(tmp_path, monkeypatch)
+    search = metrics["searches"][0]
+    names = search.pop("preflight_rejection")["evidence"]
+    controls = controls[:17]
+    views = views[:7]
+    moment = views[-1]["time"]
+    unit = dict(unit_id="electro_dragon", point=[55, 610], bbox=[12, 580, 101, 701])
+    line = [[320-8*i, 170+6*i] for i in range(10)]
+    def event(kind, **kw):
+        nonlocal moment
+        moment += .1
+        controls.append(dict(kind=kind, time=moment, **kw))
+
+    def view(scene="battle", delay=2):
+        nonlocal moment
+        moment += delay
+        path = tmp_path/"run"/"frames"/f"live-{len(views)}.png"
+        path.write_bytes(path.name.encode())
+        hud = dict(phase="active", countdown_seconds=120, countdown_evidence=dict(confidence=.99))
+        data = dict(battle=hud, buttons=[dict(name="return_home", point=[8, 8])])
+        views.append(dict(frame=str(path), time=moment, scene=scene, observations=data, confidence=.99))
+        if scene == "battle":
+            names.append(str(path))
+        return str(path)
+
+    def tap(frame, scene, number, point, reason="Place hybrid electro_dragon"):
+        event("tap", frame=frame, scene=scene, reason=reason, point=point)
+        pair = dict(input_id=number, operation="tap", point=[p*2 for p in point])
+        event("input_prepared", **pair)
+        event("input_returned", simulated=False, **pair)
+
+    event("selection_verified", unit=unit["unit_id"], frame=names[3])
+    actions = []
+    for n, point in enumerate((line[0], line[-1]), 1):
+        before = names[-1] if n == 1 else view()
+        tap(before, "enemy_village" if n == 1 else "battle", 5+n, point)
+        after = view()
+        action = dict(action="deploy_troop", unit_id=unit["unit_id"], source="army", card_bbox=unit["bbox"],
+                      before_count=11-n, after_count=10-n, consumed=1, before_frame=before, after_frame=after,
+                      attempted_placements=1, issued_placements=1, points=[point], issued_points=[point])
+        actions.append(action)
+        event("hybrid_batch", batch=n, **action)
+    flanks = [dict(frame=view(delay=5), elapsed_sec=5*i, states=["unknown"]*2) for i in (1, 2, 3)]
+    tap(view("settlement"), "settlement", 8, [8, 8], "Recognized return_home")
+    deploy = dict(evidence=names, verified=False, completed=False, actions=actions, attempted_placements=2,
+                  issued_placements=2, deployed_units=2, offensive_actions=2, flank_observations=flanks,
+                  first_input_remaining_sec=10, decision_sec=2, decision_window_sec=16, funnel="timeout",
+                  line=line, direction="A", flank_boxes=g.battle.flank_boxes(line, "A"), boundary_candidates=["A"],
+                  advice=dict(entry=["A"]), zoom_probes=[dict(frame=names[2], converged=True)],
+                  minimum_zoom=dict(frame=names[2], verified=True, gesture_count=1))
+    metrics.update(deployment=deploy, deployment_error=g.GROUND_VETO, preflight_rejections=[], searches=[search])
+    monkeypatch.setattr(g.battle, "_roster", lambda f: [unit])
+    monkeypatch.setattr(g.battle, "_remaining_seconds", lambda view: 30 if str(view.screenshot_path) == names[0] else 25)
+    monkeypatch.setattr(g.battle, "_confirm_card", lambda *a, **k: None)
+    monkeypatch.setattr(g.battle, "line_options", lambda im: {"A": line})
+    monkeypatch.setattr(g.battle, "flank_state", lambda *a: "unknown")
+    monkeypatch.setattr(g, "ScreenshotRecognizer", lambda *a: SimpleNamespace(
+        battle_observer=SimpleNamespace(remember=lambda f: None)))
+
+    def check(image, points):
+        if len(points) == 8 and fault != "grass":
+            raise g.battle.ObscuredGrass("obscured")
+    monkeypatch.setattr(g.battle, "validate_ground", check)
+    if fault == "wrong_point":
+        controls[18]["point"] = line[1]
+    elif fault == "wrong_count":
+        actions[1]["after_count"] = 7
+    elif fault == "no_timeout":
+        flanks[-1]["elapsed_sec"] = 13
+    elif fault == "time":
+        views[-2]["time"] -= 3
+    elif fault == "extra":
+        controls.append(controls[-1])
+    elif fault == "missing":
+        del controls[20]
+    elif fault == "choice":
+        deploy["advice"]["entry"] = ["B"]
+    elif fault == "sequence":
+        controls[21]["batch"] = 2
+    elif fault == "pair":
+        controls[20]["simulated"] = True
+    elif fault == "other":
+        deploy["direction"] = "B"
+    elif fault == "flank":
+        flanks[0]["states"] = ["cleared"]*2
+    elif fault == "third":
+        deploy["attempted_placements"] = 3
+    elif fault == "timer":
+        views[-2]["observations"]["battle"]["countdown_seconds"] = 181
+    if fault:
+        with pytest.raises(s.Refused):
+            g.ground_sequence(tmp_path, "run", metrics, views, controls)
+    else:
+        assert len(g.ground_sequence(tmp_path, "run", metrics, views, controls)) == 10
