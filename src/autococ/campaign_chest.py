@@ -63,6 +63,21 @@ def _rising(image, rarity):
     return .68 <= peak <= 1 and 0 < top <= 16
 
 
+def _expanded(image, rarity):
+    """Check center and scale during the downward part of a bounce, for waiting only."""
+    template = cv2.imread(str(rewards._TEMPLATES/f"battle_chest_{rarity}_18_647_2.png"))
+    if template is None or template.shape[:2] != (230, 240):
+        return False
+    area = image[240:530, 490:790]
+    for scale in (1.04, 1.08):
+        enlarged = cv2.resize(template, None, fx=scale, fy=scale)
+        _, peak, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(area, enlarged, cv2.TM_CCOEFF_NORMED))
+        if (.68 <= peak <= 1 and abs(x+enlarged.shape[1]/2-150) <= 4
+                and 142 <= y+enlarged.shape[0]/2 <= 155):
+            return True
+    return False
+
+
 def animation(frame):
     """A bouncing chest or flashing prompt can only authorize another observation."""
     obs = frame.observations
@@ -77,16 +92,23 @@ def animation(frame):
         recovery._one(rows, "跳过", (1150, 620, 1230, 685))
     if "点击！" in labels:
         recovery._one(rows, "点击！", (550, 120, 750, 240))
-    _need(len(labels) == 1+int("跳过" in labels)+int("点击！" in labels))
+    # OCR can outline the tall right-hand trim as two weak digits while
+    # the chest expands. Never accept this on a stationary or actionable view.
+    trim = [r for r in rows if re.fullmatch("[0-9]{2}", "".join(r["text"].split()))
+            and .5 <= r["confidence"] < .8 and rewards._box_in(r["bbox"], (690, 265, 780, 420))
+            and r["bbox"][3]-r["bbox"][1] >= 90]
+    _need(len(trim) <= 1 and len(labels) == 1+int("跳过" in labels)+int("点击！" in labels)+len(trim))
     label = recovery._one(rows, "普通|稀有", (575, 490, 690, 565))
     rarity = "ordinary" if "".join(label["text"].split()) == "普通" else "rare"
     image = image_at(frame.screenshot_path)
     hammers = rewards._hammers(image)
     score = rewards._score(image, "battle_chest_"+rarity, rewards._CHEST_ROI)
+    if trim:
+        _need("点击！" not in labels and score < .6 and _expanded(image, rarity))
     _need(rewards._score(image, "battle_chest_background", rewards._BACKGROUND_ROI) >= .99
           and hammers and 1 <= hammers[0] <= 4 and (rarity == "ordinary" or hammers[0] < 4)
           and ("点击！" not in labels or score < .98)
-          and (score >= .6 or score >= .35 and _rising(image, rarity)))
+          and (score >= .6 or score >= .35 and (trim or _rising(image, rarity) or _expanded(image, rarity))))
     return dict(rarity=rarity, remaining=hammers[0], sha256=campaign.digest(frame.screenshot_path))
 
 

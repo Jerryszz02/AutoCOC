@@ -234,6 +234,7 @@ def test_rising_template_does_not_move_the_click(monkeypatch, dy, dx, allowed):
 
 def test_bounce_without_stable_proof_can_only_wait(frame, monkeypatch):
     monkeypatch.setattr(b.rewards, "_score", lambda _, name, roi: .54 if "ordinary" in name else 1.)
+    monkeypatch.setattr(b, "_expanded", lambda *a: False)
     monkeypatch.setattr(b, "_rising", lambda *a: True)
     assert "button" not in b.animation(frame)
     with pytest.raises(FlowError):
@@ -241,3 +242,23 @@ def test_bounce_without_stable_proof_can_only_wait(frame, monkeypatch):
     monkeypatch.setattr(b, "_rising", lambda *a: False)
     with pytest.raises(FlowError):
         b.animation(frame)
+
+
+@pytest.mark.parametrize("issue", ["trim", "label", "regular", "high", "shift", "short", "stationary", "cost"])
+def test_trim_never_authorizes_strike(monkeypatch, frame, issue):
+    rows = frame.observations["ocr"]
+    if issue != "label":
+        rows.pop(0)
+    rows.append(dict(text="宝石" if issue == "cost" else "12", confidence=.9 if issue == "high" else .77,
+                     bbox=[655 if issue == "shift" else 707, 284, 768, 300 if issue == "short" else 391]))
+    score = .999 if issue == "stationary" else .53
+    monkeypatch.setattr(b.rewards, "_score", lambda _, name, roi: score if "ordinary" in name else 1.)
+    monkeypatch.setattr(b, "_expanded", lambda *a: issue != "regular")
+    monkeypatch.setattr(b, "_rising", lambda *a: False)
+    with pytest.raises(FlowError):
+        b.chest(frame)
+    if issue == "trim":
+        assert "button" not in b.animation(frame)
+    else:
+        with pytest.raises(FlowError):
+            b.animation(frame)
