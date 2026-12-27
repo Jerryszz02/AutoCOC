@@ -262,3 +262,50 @@ def test_trim_never_authorizes_strike(monkeypatch, frame, issue):
     else:
         with pytest.raises(FlowError):
             b.animation(frame)
+
+
+@pytest.mark.parametrize("issue", ["ok", "paid", "offer", "amount", "choice", "other", "weak", "button",
+                                  "duplicate", "shift", "changed", "missing", "overlay"])
+def test_only_same_ore_result_can_continue(frame, monkeypatch, issue):
+    import numpy as np
+    image = np.random.default_rng(32).integers(60, 224, (720, 1280, 3), dtype=np.uint8)
+    image[:, :, 1] = 30
+    image[605:663, 559:741] = [10, 240, 50]
+    image[620:645, 636:665] = 235
+    original = image.copy()
+    monkeypatch.setattr(b, "image_at", lambda path: image)
+    rows = [dict(text="璀璨矿石", confidence=.999, bbox=[604, 198, 695, 232]),
+            dict(text="30", confidence=.999, bbox=[633, 476, 674, 508]),
+            dict(text="继续", confidence=1., bbox=[627, 620, 672, 650])]
+    frame.observations["ocr"] = rows
+    if issue == "ok":
+        proof = b._ore_result(frame, (original, 30))
+        assert proof["amount"] == 30 and proof["button"]["point"] == [650, 634]
+        assert proof["inventory_verified"] is False
+        return
+    if issue == "paid":
+        rows[2]["text"] = "购买"
+    elif issue == "offer":
+        rows.append(dict(rows[2], text="宝石"))
+    elif issue == "amount":
+        rows[1]["text"] = "31"
+    elif issue == "choice":
+        rows[2]["text"] = "选择一项奖励"
+    elif issue == "other":
+        rows[0]["text"] = "星辉矿石"
+    elif issue == "weak":
+        rows[1]["confidence"] = .89
+    elif issue == "button":
+        monkeypatch.setattr(b.rewards, "_score", lambda *a: .8)
+    elif issue == "duplicate":
+        image[300:358, 220:402] = [10, 240, 50]
+    elif issue == "shift":
+        rows[2]["bbox"] = [500, 400, 600, 450]
+    elif issue == "changed":
+        original[250:470, 512:770] = np.flipud(image[250:470, 512:770])
+    elif issue == "missing":
+        image[600:670] = 0
+    elif issue == "overlay":
+        frame.observations["account_in_use"] = {}
+    with pytest.raises(FlowError):
+        b._ore_result(frame, (original, 30))
