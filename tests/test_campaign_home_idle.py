@@ -38,6 +38,15 @@ def test_latest_unconsumed_sample_only(tmp_path, case):
         h.available(root, ID)
 
 
+def test_readonly_has_no_matching_run_report_exception(tmp_path):
+    root = root_with_read(tmp_path)
+    report = root/f"run-{ID}.json"
+    report.touch()
+    os.utime(report, (5100, 5100))
+    with pytest.raises(FlowError):
+        h.available(root, ID)
+
+
 @pytest.mark.parametrize("case", ["ok", "flat", "gem", "account", "attack", "number"])
 def test_reload_requires_the_original_shaded_village(tmp_path, monkeypatch, case):
     old = np.random.default_rng(24).integers(0, 255, (720, 1280, 3), dtype=np.uint8)
