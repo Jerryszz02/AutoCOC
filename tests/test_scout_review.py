@@ -6,6 +6,58 @@ import pytest
 from autococ import scout_review as s
 
 
+@pytest.mark.parametrize("fault", ["", "early", "missing", "reset", "tap", "unverified", "wrong_frame",
+                                   "clock", "skew", "camera", "duplicate", "late", "select"])
+def test_zoom_deadline_needs_the_untapped_last_zoom_and_a_fresh_clock(tmp_path, monkeypatch, fault):
+    metrics, views, controls = two_searches(tmp_path, monkeypatch)
+    search = metrics["searches"][0]
+    first, scout, zoom, edge = search.pop("preflight_rejection")["evidence"]
+    controls = controls[:14] + controls[-3:]
+    for event in controls[-2:]:
+        event["input_id"] = 5
+    views = views[:7] + views[-1:]
+    follow = Path(edge).with_name("after-continuous-line-failure-check.png")
+    follow.write_bytes(b"follow")
+    views[6]["frame"] = str(follow)
+    for v, t, n in zip(views[3:7], (100, 105, 121, 125.4), (30, 25, 9, 5)):
+        v["observations"].update(observed_at_monotonic=t, seconds=n)
+    views[5]["monotonic"] = 124.9 if fault == "early" else 125.1
+    controls[13]["monotonic"] = 125.2
+    deploy = dict(evidence=[first, scout, zoom], expires=130, completed=False, verified=False, actions=[],
+                  minimum_zoom=dict(frame=zoom, gesture_count=1, verified=True),
+                  zoom_probes=[dict(frame=zoom, converged=True)], advice=dict(entry=["B"]),
+                  decision_sec=7, request_sec=.2, decision_window_sec=14)
+    metrics.update(deployment_error=s.ZOOM_DEADLINE, searches=[search], preflight_rejections=[], deployment=deploy)
+    monkeypatch.setattr(s, "_remaining_seconds", lambda f: f.observations["seconds"])
+    if fault == "missing":
+        del controls[13]
+    if fault == "reset":
+        views[6]["observations"]["seconds"] = 30
+    if fault == "tap":
+        controls.insert(-3, dict(kind="tap", time=views[6]["time"]))
+    if fault == "unverified":
+        controls[13]["verified"] = False
+    if fault == "wrong_frame":
+        deploy["minimum_zoom"]["frame"] = scout
+    if fault == "clock":
+        deploy["expires"] = 129
+    if fault == "skew":
+        views[4]["observations"]["seconds"] = 29
+    if fault == "camera":
+        monkeypatch.setattr(s.battle, "_motion", lambda *a, **kw: kw.get("zoom", False))
+    if fault == "duplicate":
+        follow.write_bytes(Path(zoom).read_bytes())
+    if fault == "late":
+        controls[13]["monotonic"] = 125.5
+    if fault == "select":
+        deploy["boundary_candidates"] = []
+    if fault:
+        with pytest.raises(s.Refused):
+            s.scout_sequence(tmp_path, "run", metrics, views, controls)
+    else:
+        assert len(s.scout_sequence(tmp_path, "run", metrics, views, controls)) == 4
+
+
 @pytest.mark.parametrize("fault", ["", "extra", "point", "no_follow", "late", "reset", "time", "action",
                                    "cancelled", "changed", "no_zoom", "duplicate"])
 def test_discarded_reply_needs_a_complete_scout_sequence(tmp_path, monkeypatch, fault):

@@ -1,4 +1,4 @@
-"""Reconcile a failed wizard selection after an independently confirmed natural return."""
+"""Reconcile a failed zoom or wizard selection after an independently confirmed natural return."""
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -11,10 +11,21 @@ from .ground_review import GROUND_VETO, support_sequence
 from .hybrid_acceptance import _save
 from .queue_lock import run_lock
 from .scene import SceneSnapshot
+from .scout_review import ZOOM_DEADLINE, scout_sequence
 from .single_round import PRICE
 
 STAGE = "ground-reconcile"
 KIND = "returned_wizard_veto"
+ZOOM_KIND = "returned_zoom_deadline"
+
+
+def _zoom_return(m, initial, final):
+    deploy = m["deployment"]
+    _need(m["search_count"] == 1 and m["percentage"] == m["stars"] == 0
+          and final == dict(initial, gold=initial["gold"] - PRICE)
+          and deploy["actions"] == [] and deploy["completed"] is False and deploy["verified"] is False
+          and all(deploy[k] == 0 for k in ("attempted_placements", "issued_placements",
+                                           "deployed_units", "offensive_actions")))
 
 
 def _settled(metrics, views, tap):
@@ -92,13 +103,15 @@ def replay(root, run, *, pending):
     deploy = m["deployment"]
     initial, final = summary["initial"], summary["final"]
     calls = proof["hybrid_ai"]["records"]
+    zoom = trial["reason"] == ZOOM_DEADLINE
     _need(data["run_id"] == run and data["events_path"] == str(log) and data["mode"] == "live"
           and data["profile"] == "daily" and data["failures"] == 1 and not proof["errors"]
           and data["battles_completed"] == data["goals_completed"] == 0 and re.fullmatch("[a-f0-9]{64}", source)
           and summary["completed"] == ["launch"] and summary["core_complete"] is False
           and (launch["task"], launch["status"]) == ("launch", "succeeded")
           and (trial["task"], trial["status"]) == ("trial", "failed")
-          and trial["reason"] == m["deployment_error"] == GROUND_VETO and len(deploy["actions"]) == 4
+          and trial["reason"] == m["deployment_error"]
+          and (zoom or trial["reason"] == GROUND_VETO and len(deploy["actions"]) == 4)
           and m["receipt_kind"] == "battle" and m["strategy"] == "edrag_hybrid"
           and m["resources_before"] == initial and m["resources_after"] == final
           and m["returned_home"] is True and m["inventory_reconciled"] is True and m["rounds_completed"] == 1
@@ -110,8 +123,11 @@ def replay(root, run, *, pending):
           and [s["search_cost_gold"] for s in m["searches"]] == [PRICE]*count
           and m["search_cost_gold"] == m["confirmed_search_cost_gold"] == count*PRICE)
     campaign.verify_ledger(m, summary)
+    if zoom:
+        _zoom_return(m, initial, final)
+    placements = 0 if zoom else 13
     for i, call in enumerate(calls, 1):
-        campaign._scout_call([call], deploy, m, offensive_actions=13)
+        campaign._scout_call([call], deploy, m, offensive_actions=placements)
         _need(call["sequence"] == i and type(call["opponent"]) is int and call["opponent"] == 2-i)
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
     verify_frames(root/run, events)
@@ -126,19 +142,24 @@ def replay(root, run, *, pending):
           and events[-1]["kind"] == "task_result" and all(e["run"] == run for e in events)
           and all(a["time"] <= b["time"] for a, b in zip(events, events[1:]))
           and all(e["battle_id"] == m["battle_id"] for e in controls))
-    _settled(m, views[-5:-2], controls[-3])
+    # The first confirmed village can end a zero-deployment run. Both
+    # independent closing pairs remain mandatory even with one in-run home.
+    homes = 1 if zoom and views[-2]["scene"] == "settlement" else 2
+    _settled(m, views[-(3+homes):-homes], controls[-3])
     reference = campaign.reference_home().read_bytes()
-    for v in (views[0], *views[-2:]):
+    for v in (views[0], *views[-homes:]):
         frame = SceneSnapshot(v["scene"], v["confidence"], Path(v["frame"]), v["observations"])
         defense.home(frame, reference, initial if v is views[0] else final)
-    hashes = support_sequence(root, run, m, views, controls)
+    replay_sequence = scout_sequence if zoom else support_sequence
+    hashes = replay_sequence(root, run, m, views, controls)
     closing = _closing(folder, display, events[-1]["time"], reference, final, recognize=pending)
     _need(campaign.digest(report) == report_digest and campaign.digest(log) == events_digest)
-    return dict(kind=KIND, run=run, stage="short-1", passed=False, completed=False, source=source, origin=origin,
-                paid_searches=count, game_gold=PRICE*count, deployments=13, calls=count, gems_spent=0,
-                initial=initial, final=final, display=display, closing=closing, ground_frames=hashes,
+    return dict(kind=ZOOM_KIND if zoom else KIND, run=run, stage="short-1", passed=False, completed=False,
+                source=source, origin=origin, paid_searches=count, game_gold=PRICE*count, deployments=placements,
+                calls=count, gems_spent=0, initial=initial, final=final, display=display, closing=closing,
                 pending_sha256=marker, report_sha256=report_digest, events_sha256=events_digest,
-                return_frames=[campaign.digest(Path(v["frame"])) for v in views[-5:]])
+                return_frames=[campaign.digest(Path(v["frame"])) for v in views[-(3+homes):]],
+                **{"scout_frames" if zoom else "ground_frames": hashes})
 
 
 def archived(root, step, run):

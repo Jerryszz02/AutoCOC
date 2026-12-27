@@ -846,7 +846,7 @@ def _failed_scout(root, step, run):
     if review.get("kind") == "interrupted_defense":
         from .defense_review import archived
         return archived(root, step, run)
-    if review.get("kind") == "returned_wizard_veto":
+    if review.get("kind") in ("returned_wizard_veto", "returned_zoom_deadline"):
         from .returned_ground import archived
         return archived(root, step, run)
     proof = report["provenance"]
@@ -1290,6 +1290,14 @@ def read_samples(session, root, run, check_home):
     return details
 
 
+def _project_capture(config, free):
+    # A native uncompressed 2560x1440 PNG takes about 10.6 MiB. Keep the
+    # configured encoding on small volumes and in byte-limited sessions.
+    if free < 2*1024**3 or config.vision_agent.enabled:
+        return config
+    return replace(config, runtime=replace(config.runtime, png_compression_level=0))
+
+
 def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, allow_games=False,
         check_ledger=False, unpaid=None, replace_failed=None, close_detail=None, project_frames=False):
     from .daily import validate_routine_files
@@ -1333,6 +1341,8 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
     check = offline(config)
     if project_frames:
         check["project_frames_free_bytes"] = preflight_frames()
+        config = _project_capture(config, check["project_frames_free_bytes"])
+        check["project_png_compression"] = config.runtime.png_compression_level
     fingerprint = check["fingerprint"]
     if not live:
         if stage in STEPS:

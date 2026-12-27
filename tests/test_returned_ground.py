@@ -11,6 +11,30 @@ RUN = "20260508-112244-123456-11223344"
 PREVIOUS = "20260507-222122-321123-11223355"
 
 
+@pytest.mark.parametrize("fault", ["", "search", "gold", "gems", "percentage", "stars", "actions",
+                                   "attempted_placements", "issued_placements", "deployed_units",
+                                   "offensive_actions", "completed", "verified"])
+def test_zoom_must_return_empty_after_one_search(fault):
+    initial = dict(gold=3100, gems=10)
+    final = dict(gold=1300, gems=10)
+    deploy = dict(actions=[], completed=False, verified=False, attempted_placements=0, issued_placements=0,
+                  deployed_units=0, offensive_actions=0)
+    m = dict(deployment=deploy, search_count=1, percentage=0, stars=0)
+    if fault in final:
+        final[fault] -= 1
+    elif fault == "search":
+        m["search_count"] = 2
+    elif fault in m:
+        m[fault] = 1
+    elif fault:
+        deploy[fault] = [{}] if fault == "actions" else 1
+    if fault:
+        with pytest.raises(FlowError):
+            review._zoom_return(m, initial, final)
+    else:
+        review._zoom_return(m, initial, final)
+
+
 @pytest.mark.parametrize("fault", ["", "loss", "changed", "reward", "stars", "victory", "loot", "percent",
                                    "input", "time", "button", "repeat", "other"])
 def test_return_is_bound_to_the_verified_settlement(fault):
@@ -94,9 +118,11 @@ def test_archive_never_replaces_a_marker_or_releases_unrelated_work(tmp_path, fa
             review.archive(root, record)
 
 
-@pytest.mark.parametrize("fault", ["", "previous", "newer", "consumed", "claimed", "touch", "changed"])
+@pytest.mark.parametrize("fault", ["", "zoom", "wrong_type", "previous", "newer", "consumed", "claimed", "touch", "changed"])
 def test_archived_home_reload_requires_the_last_unconsumed_result(tmp_path, fault):
     root, folder, marker, record = prepared(tmp_path)
+    if fault in ("zoom", "wrong_type"):
+        record["kind"] = review.ZOOM_KIND if fault == "zoom" else "other"
     if fault == "previous":
         record["origin"]["previous"] = "../unrelated"
     if fault == "changed":
@@ -105,7 +131,7 @@ def test_archived_home_reload_requires_the_last_unconsumed_result(tmp_path, faul
     if fault in ("newer", "claimed", "consumed", "touch"):
         {"newer": root/"readonly-new.json", "claimed": root/f"replacement-{RUN}.json",
          "consumed": root/f"home-idle-{RUN}-intent.json", "touch": root/f"run-{RUN}.json"}[fault].touch()
-    if fault:
+    if fault not in ("", "zoom"):
         with pytest.raises(FlowError):
             home.available(root, RUN)
     else:

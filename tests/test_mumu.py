@@ -104,7 +104,10 @@ class MuMuRendererTests(unittest.TestCase):
             image = cv2.imread(str(path))
         rgba = np.array([(i * 13) % 256 for i in range(48)], dtype=np.uint8).reshape(3, 4, 4)
         np.testing.assert_array_equal(image, rgba[::-1, :, :3][:, :, ::-1])
-        self.assertEqual(encoder.call_args.args[2], [cv2.IMWRITE_PNG_COMPRESSION, 0])
+        expected = [cv2.IMWRITE_PNG_COMPRESSION, 0]
+        if hasattr(cv2, "IMWRITE_PNG_FILTER") and hasattr(cv2, "IMWRITE_PNG_FILTER_NONE"):
+            expected.extend([cv2.IMWRITE_PNG_FILTER, cv2.IMWRITE_PNG_FILTER_NONE])
+        self.assertEqual(encoder.call_args.args[2], expected)
         renderer.close()
 
     def test_invalid_compression_level_is_rejected_before_loading_sdk(self):
