@@ -1321,11 +1321,11 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
         if games or allow_scout or allow_games:
             raise REFUSED("侦察中断回村不可附带其他操作")
         return scout_return.run(path, reviewed, live=live, check_ledger=check_ledger)
-    if stage == "ground-reconcile":
+    if stage in ("ground-reconcile", "scout-reconcile"):
         from . import returned_ground
         if games or allow_scout or allow_games:
-            raise REFUSED("落点中断复核不可附带其他操作")
-        return returned_ground.run(path, reviewed, live=live, check_ledger=check_ledger)
+            raise REFUSED("中断复核不可附带其他操作")
+        return returned_ground.run(path, reviewed, live=live, check_ledger=check_ledger, stage=stage)
     if stage == "home-idle":
         from . import campaign_home_idle
         if games or allow_scout or allow_games:
@@ -1461,7 +1461,7 @@ def main(argv=None):
     from .defense_review import ARCHIVE
     parser = argparse.ArgumentParser(description="工具验收，每次最多一场，默认离线", allow_abbrev=False)
     parser.add_argument("stage", choices=("readonly", "board", "home-idle", "ground-reconcile", "scout-return",
-                                          "recover-idle", "chest-idle",
+                                          "scout-reconcile", "recover-idle", "chest-idle",
                                           "chest-continue", *chest_stages, *defense_stages, ARCHIVE, *STEPS))
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--live", action="store_true")
