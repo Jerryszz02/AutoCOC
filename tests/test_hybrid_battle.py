@@ -651,7 +651,7 @@ def test_camera_requires_positive_correspondence(monkeypatch):
         h._motion(a, b, zoom=True)
 
 
-@pytest.mark.parametrize("mode", ["success", "disabled", "uncertain"])
+@pytest.mark.parametrize("mode", ["success", "disabled", "uncertain", "opposite"])
 def test_combat_dispatch_and_cleanup(game, monkeypatch, mode):
     from autococ import deepseek_client, strategy_execution
     from autococ.config import BattleConfig
@@ -685,6 +685,11 @@ def test_combat_dispatch_and_cleanup(game, monkeypatch, mode):
     game.observe = lambda label, **k: settled[1] if label == "battle-settlement-reread" else original_observe(label)
     if mode == "uncertain":
         game.fault = "stuck"
+    if mode == "opposite":
+        game.ticket.answer = {"entry": ["B"], "threat": [], "reason": "chain"}
+        game.allow_scout_exit = False
+        events = []
+        game.event = lambda name, **kw: events.append((name, kw))
 
     def inventory(session, f, evidence):
         session.last_snapshot = f
@@ -709,6 +714,11 @@ def test_combat_dispatch_and_cleanup(game, monkeypatch, mode):
     assert result.metrics["inventory_reconciled"] and result.metrics["returned_home"]
     if mode == "success":
         assert result.status == "succeeded" and h.verified_hybrid_battle(result.metrics)
+    elif mode == "opposite":
+        assert result.status == "failed" and not game.placements
+        veto, = result.metrics["preflight_rejections"]
+        assert veto["recommended"] == ["B"] and veto["detected"] == ["A"]
+        assert ("battle_preflight_rejected", veto) in events
     else:
         assert result.status == "failed" and not h.verified_hybrid_battle(result.metrics)
         assert game.placements == [LINE[0]]

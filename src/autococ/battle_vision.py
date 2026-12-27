@@ -337,8 +337,18 @@ def selected_card_bbox(path, bbox, baseline_resolution=(1280, 720)):
                                 longest_missing_run <= 3 and
                                 right_support >= .90 and top_support >= .90 and
                                 bottom_support >= .90)
+        # On the other side a single bright pixel can span the full height.
+        # Require a solid column on the right and two on the opposite rim,
+        # with the expanded, raised geometry and both horizontal borders.
+        right_band = bright[top + 20 - 565:bottom - 10 - 565,
+                            selected_right - x0 - 1:selected_right - x0 + 2]
+        thin_continuous_right = (
+            right_band.shape == left_band.shape and right_band.shape[1] == 3 and len(right_band) >= 80
+            and top_support >= .90 and bottom_support >= .90
+            and selected_left < left and selected_right > right and selected_top <= top - 4
+            and np.any(np.all(right_band, axis=0)) and np.count_nonzero(np.all(left_band, axis=0)) >= 2)
         if ((left_support >= .38 or thin_continuous_left) and
-                right_support >= .50 and top_support >= .75 and bottom_support >= .65 and
+                (right_support >= .50 or thin_continuous_right) and top_support >= .75 and bottom_support >= .65 and
                 80 <= width <= 108 and 105 <= height <= 135 and
                 abs((selected_left + selected_right) / 2 - (left + right) / 2) <= 7):
             return scale_box((selected_left, selected_top, selected_right + 1, selected_bottom + 1),

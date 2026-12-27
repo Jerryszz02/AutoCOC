@@ -69,6 +69,42 @@ def test_late_clock_receipt_needs_exact_frame_and_local_verification(monkeypatch
             s._paired_read(audit, None, None, [frame])
 
 
+@pytest.mark.parametrize("fault", ["", "legacy", "first", "both", "usable", "unknown", "duplicate",
+                                   "mismatch", "missing", "unrecorded", "null", "changed", "partial"])
+def test_scout_veto_replays_the_actual_recommended_flanks(fault):
+    line = [[220+8*i, 370+6*i] for i in range(10)]
+    assert s.battle._valid_line("B", line)
+    rejected = dict(recommended=["A"], detected=["B"])
+    final = dict(advice=dict(entry=["A"]), boundary_candidates=["B"])
+    if fault in ("legacy", "unrecorded"):
+        rejected = {}
+    if fault in ("first", "unrecorded"):
+        final = None
+    if fault == "both":
+        final["advice"]["entry"] = rejected["recommended"] = ["A", "B"]
+    if fault == "usable":
+        final["advice"]["entry"] = rejected["recommended"] = ["B"]
+    if fault == "unknown":
+        final["advice"]["entry"] = rejected["recommended"] = ["C"]
+    if fault == "duplicate":
+        final["advice"]["entry"] = rejected["recommended"] = ["A", "A"]
+    if fault == "mismatch":
+        rejected["recommended"] = ["B"]
+    if fault == "missing":
+        del final["boundary_candidates"]
+    if fault == "null":
+        rejected["detected"] = None
+    if fault == "changed":
+        final["boundary_candidates"] = rejected["detected"] = []
+    if fault == "partial":
+        del rejected["recommended"]
+    if fault in ("", "legacy", "first"):
+        s._review_flanks({"B": line}, rejected, final)
+    else:
+        with pytest.raises(s.Refused):
+            s._review_flanks({"B": line}, rejected, final)
+
+
 def two_searches(tmp_path, monkeypatch, clock=False):
     folder = tmp_path/"run"/"frames"
     folder.mkdir(parents=True)
@@ -134,7 +170,8 @@ def two_searches(tmp_path, monkeypatch, clock=False):
             event("search_reserved", cost=1800, total=3600, remaining=0)
             tap("enemy_village", "next", next_frame)
     tap("settlement", "return_home")
-    metrics = dict(searches=searches, preflight_rejections=skipped, deployment=dict(evidence=names, retryable=not clock),
+    metrics = dict(searches=searches, preflight_rejections=skipped, deployment=dict(
+                       evidence=names, retryable=not clock, advice=dict(entry=["A"]), boundary_candidates=[]),
                    deployment_error=s.MISSING_CLOCK if clock else s.NO_LINE)
     monkeypatch.setattr(s.battle, "_motion", lambda *a, **kw: True)
     monkeypatch.setattr(s.battle, "_clear_view", lambda f: None)

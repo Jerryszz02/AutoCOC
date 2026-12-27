@@ -134,6 +134,29 @@ def test_selected_count_roi_obeys_nondefault_baseline_coordinates():
     assert reading["selected_header_evidence"]["selected_card_bbox"] == [760, 1178, 950, 1418]
 
 
+@pytest.mark.parametrize("mutation", ["", "broken", "weak_left", "weak_top", "flat", "no_right", "wrong_card"])
+def test_selected_one_pixel_right_outline_requires_full_height_and_opposite_rim(tmp_path, mutation):
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    # Tinted white exceeds the side-band threshold but not the contour threshold.
+    top = 593 if mutation == "flat" else 589
+    image[top-1:top+2, 12:107] = 210
+    image[708:711, 12:107] = 210
+    image[top:709, 12:14] = 210
+    image[top:709, 106] = 210
+    if mutation == "broken":
+        image[672, 106] = 0
+    if mutation == "weak_left":
+        image[670:675, 12] = 0
+    if mutation == "weak_top":
+        image[580:595, 40:55] = 0
+    if mutation == "no_right":
+        image[610:698, 106] = 0
+    path = tmp_path / "thin.png"
+    cv2.imencode(".png", image)[1].tofile(path)
+    box = (16, 595, 104, 711) if mutation != "wrong_card" else (110, 595, 198, 711)
+    assert (selected_card_bbox(path, box) is not None) == (not mutation)
+
+
 @pytest.mark.parametrize("mutation", ["extra_x10_prefix", "shifted_ink", "missing_side"])
 def test_selected_fallback_requires_entire_glyph_and_closed_border(tmp_path, mutation):
     first, second, _third = _rows()
