@@ -17,11 +17,12 @@ from .hybrid_samples_capture import _check_home
 from .scene import SceneSnapshot
 from .single_round import inventory
 
-IDLE, MENU, LOG = "defense-idle", "defense-menu", "defense-log"
-STAGES = (IDLE, MENU, LOG)
+IDLE, LATER, MENU, LOG = "defense-idle", "defense-later-idle", "defense-menu", "defense-log"
+STAGES = (IDLE, LATER, MENU, LOG)
 REASONS = {IDLE: "Reload verified idle interruption over home", MENU: "Open battle menu for defense history",
+           LATER: "Reload new idle interruption following independent village verification",
            LOG: "Open verified battle log scroll"}
-SCENES = {IDLE: "disconnected", MENU: "village", LOG: "search"}
+SCENES = {IDLE: "disconnected", LATER: "disconnected", MENU: "village", LOG: "search"}
 
 
 def events_for(directory, evidence, start):
@@ -67,14 +68,19 @@ def home(frame, reference, balances):
     return [x, y]
 
 
-def sample(folder, evidence, start, reference):
+def sample(folder, evidence, start, reference, *, recheck=None):
     """Bind both native captures and both independent ADB reads to the same account and inventory."""
-    path, = folder.glob("home-*/sample.json")
+    prefix = "recheck" if recheck else "home"
+    path, = folder.glob(f"{prefix}-*/sample.json")
     data = campaign.read(path)
     directory = path.parent
     events = events_for(directory, evidence, start)
     pairs, balances = data["readings"], data["inventory"]
-    _need(re.fullmatch("home-[0-9a-f]{32}", directory.name)
+    if recheck:
+        intent, log = recheck
+        _need(data["related_intent"] == campaign.digest(intent) and data["related_events"] == campaign.digest(log)
+              and balances == evidence["balances"])
+    _need(re.fullmatch(prefix+"-[0-9a-f]{32}", directory.name)
           and directory.name == data["session"] and data["run"] == evidence["run"]
           and data["pending"] == evidence["pending"] and campaign.digest(directory/"events.jsonl") == data["events"]
           and len(events) == 3 and len(pairs) == 2 and balances["gems"] == evidence["initial"]["gems"]
@@ -94,7 +100,10 @@ def sample(folder, evidence, start, reference):
               and frame.observations["resources"] == balances)
         for image in (adb, frame.screenshot_path):
             home(rec.recognize(image), reference, balances)
-    evidence.update(home=campaign.digest(path), balances=balances)
+    if recheck:
+        evidence["idle_recheck"] = campaign.digest(path)
+    else:
+        evidence.update(home=campaign.digest(path), balances=balances)
     return image_at(frame.screenshot_path), events[-1]["time"]
 
 
@@ -127,7 +136,7 @@ def scroll(frame, balances, reference=None):
 
 def point(frame, stage, evidence, refs):
     _need(stage in STAGES and frame.scene == SCENES[stage])
-    if stage == IDLE:
+    if stage in (IDLE, LATER):
         retry = recovery.reload_point(frame)
         image = image_at(frame.screenshot_path)
         match(image, refs["village"], ((120, 51, 240, 84), (1090, 17, 1225, 154), (1090, 164, 1225, 201),
@@ -160,9 +169,8 @@ def verify(folder, name, evidence, refs, start):
           and re.fullmatch(name+"-[a-f0-9]{32}", saved["session"]))
     directory = folder/saved["session"]
     events = events_for(directory, evidence, start)
-    _need(campaign.read(ack) == returned(directory, intent)
-          and [e["kind"] for e in events[1:]] == ["observation", "observation", "tap", "input_prepared",
-                                                  "input_returned"])
+    _need([e["kind"] for e in events[1:]] == ["observation", "observation", "tap", "input_prepared",
+                                              "input_returned"])
     frames = [native(directory, events[i], i, name) for i in (1, 2)]
     if name == MENU:
         # Re-run HOME on the originals so the template path is local to the reviewing checkout.
@@ -183,6 +191,13 @@ def verify(folder, name, evidence, refs, start):
           and result["simulated"] is False and all(
               (e["input_id"], e["operation"], e["display"], e["point"]) ==
               (1, "tap", evidence["display"][0], [v*2 for v in target]) for e in (prepared, result)))
+    if name == IDLE and not ack.exists() and not ack.is_symlink():
+        # A reload can replace the process before follow-up capture. Never invent an ack.
+        _need(not any(directory.glob("*.png")))
+        refs["village"], ended = sample(folder, evidence, result["time"], refs["account"],
+                                        recheck=(intent, directory/"events.jsonl"))
+        return ended
+    _need(campaign.read(ack) == returned(directory, intent, reload_only=name == LATER))
     evidence[name] = campaign.digest(ack)
     return result["time"]
 
@@ -205,8 +220,10 @@ def history(folder, evidence, reference, stage):
         present = [(folder/f"{name}-{k}.json").exists() for k in ("intent", "returned")]
         if STAGES.index(name) >= STAGES.index(stage):
             _need(not any(present))
-        elif name != IDLE or any(present):
+        elif name not in (IDLE, LATER) or any(present):
+            _need(name != LATER or "idle_recheck" in evidence)
             start = verify(folder, name, evidence, refs, start)
+    _need(stage != LATER or "idle_recheck" in evidence)
     return refs
 
 
@@ -217,12 +234,12 @@ class DefenseSession(recovery.ReconnectSession):
         recovery.GameSession.tap(self, snapshot, point, reason=reason)
 
 
-def returned(directory, intent):
+def returned(directory, intent, *, reload_only=False):
     after = []
-    for i in range(2):
+    for i in range(0 if reload_only else 2):
         for method in ("native", "adb"):
             path = directory/f"{method}-{i}.png"
-            _need(path.resolve() == path)
+            _need(path.resolve() == path and path.is_file())
             after.append(campaign.digest(path))
     return dict(intent=campaign.digest(intent), events=campaign.digest(directory/"events.jsonl"), after=after)
 
@@ -244,7 +261,9 @@ def inspect(session, root, evidence, stage, refs):
     session.target = target.copy()
     session.tap(frame, target, reason=REASONS[stage])
     _need(session.action_count == 1 and not session._uncertain_input)
-    for i in range(2):
+    # On an independently verified subsequent idle, stop at transport return.
+    # A new connection must independently identify the home before any further input.
+    for i in range(0 if stage == LATER else 2):
         time.sleep(1)
         session.check_device()
         session.capture.capture_screenshot_artifact(session.directory/f"native-{i}.png")
@@ -253,5 +272,5 @@ def inspect(session, root, evidence, stage, refs):
             stream.write(raw)
         session.check_device()
     _need(recovery.pending(root, run) == evidence["pending"])
-    _save(folder/f"{stage}-returned.json", returned(session.directory, path))
+    _save(folder/f"{stage}-returned.json", returned(session.directory, path, reload_only=stage == LATER))
     return dict(stage=stage, run=run, inputs=1, requests=0, pending=True)

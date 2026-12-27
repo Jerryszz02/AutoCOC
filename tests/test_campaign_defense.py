@@ -149,3 +149,45 @@ def test_cannot_tap_unrelated_target(stage):
         s.tap(s.last_snapshot, [195, 519], reason=d.REASONS[stage])
     with pytest.raises(FlowError):
         s.tap(s.last_snapshot, s.target, reason="Search")
+
+
+@pytest.mark.parametrize("case", ["returned", "unknown", "simulated", "wrong_point", "partial", "other", "bad_ack"])
+def test_missed_post_reload_capture_requires_exact_return_before_recheck(tmp_path, monkeypatch, case):
+    name = d.IDLE if case != "other" else d.LOG
+    run = name+"-"+"a"*32
+    directory = tmp_path/run
+    directory.mkdir()
+    path = tmp_path/f"{name}-intent.json"
+    evidence = dict(display=[3, "fixture"], recovery_source="b"*64)
+    pair = [dict(point=[380, 418], captured=i, sha256=str(i)) for i in (1, 2)]
+    c.prior._save(path, dict(session=run, evidence=evidence, frames=pair))
+    frames = [SceneSnapshot(d.SCENES[name], .95, directory/str(i), {}) for i in range(2)]
+    events = [dict(kind="session_connected"), dict(kind="observation"), dict(kind="observation"),
+              dict(kind="tap", frame=str(frames[1].screenshot_path), scene=d.SCENES[name], point=pair[1]["point"],
+                   reason=d.REASONS[name])]
+    for kind in ("input_prepared", "input_returned"):
+        events.append(dict(kind=kind, time=33, simulated=False, input_id=1, operation="tap", display=3, point=[760, 836]))
+    if case == "unknown":
+        events[-1]["kind"] = "input_unknown"
+    if case == "simulated":
+        events[-1]["simulated"] = True
+    if case == "wrong_point":
+        events[-1]["point"] = [0, 0]
+    if case == "partial":
+        (directory/"native-0.png").touch()
+    if case == "bad_ack":
+        c.prior._save(tmp_path/f"{name}-returned.json", {})
+    sample = Mock(return_value=("checked", 41))
+    monkeypatch.setattr(d, "sample", sample)
+    monkeypatch.setattr(d, "events_for", lambda *a: events)
+    monkeypatch.setattr(d, "native", lambda _dir, event, i, label: frames[i-1])
+    monkeypatch.setattr(d, "item", lambda frame, *_: pair[frames.index(frame)])
+    refs = dict(account=b"reference")
+    if case == "returned":
+        assert d.verify(tmp_path, name, evidence, refs, 1) == 41
+        sample.assert_called_once_with(tmp_path, evidence, 33, b"reference", recheck=(path, directory/"events.jsonl"))
+        assert refs["village"] == "checked" and not (tmp_path/f"{name}-returned.json").exists()
+    else:
+        with pytest.raises(FlowError):
+            d.verify(tmp_path, name, evidence, refs, 1)
+        sample.assert_not_called()
