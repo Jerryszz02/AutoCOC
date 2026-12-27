@@ -18,11 +18,12 @@ from .scene import SceneSnapshot
 from .single_round import inventory
 
 IDLE, LATER, MENU, LOG = "defense-idle", "defense-later-idle", "defense-menu", "defense-log"
-STAGES = (IDLE, LATER, MENU, LOG)
+LOG_IDLE = "defense-log-idle"
+STAGES = (IDLE, LATER, MENU, LOG, LOG_IDLE)
 REASONS = {IDLE: "Reload verified idle interruption over home", MENU: "Open battle menu for defense history",
            LATER: "Reload new idle interruption following independent village verification",
-           LOG: "Open verified battle log scroll"}
-SCENES = {IDLE: "disconnected", LATER: "disconnected", MENU: "village", LOG: "search"}
+           LOG: "Open verified battle log scroll", LOG_IDLE: "Reload verified idle interruption over defense history"}
+SCENES = {IDLE: "disconnected", LATER: "disconnected", MENU: "village", LOG: "search", LOG_IDLE: "disconnected"}
 
 
 def events_for(directory, evidence, start):
@@ -136,6 +137,13 @@ def scroll(frame, balances, reference=None):
 
 def point(frame, stage, evidence, refs):
     _need(stage in STAGES and frame.scene == SCENES[stage])
+    if stage == LOG_IDLE:
+        from .defense_review import LOG_AREAS
+        retry = recovery.reload_point(frame)
+        image = image_at(frame.screenshot_path)
+        match(image, refs["log"], LOG_AREAS, dim=True)
+        match(image, refs["dialog"], ((315, 280, 453, 326), (315, 327, 670, 365), (315, 390, 450, 450)))
+        return retry
     if stage in (IDLE, LATER):
         retry = recovery.reload_point(frame)
         image = image_at(frame.screenshot_path)
@@ -197,12 +205,13 @@ def verify(folder, name, evidence, refs, start):
         refs["village"], ended = sample(folder, evidence, result["time"], refs["account"],
                                         recheck=(intent, directory/"events.jsonl"))
         return ended
-    _need(campaign.read(ack) == returned(directory, intent, reload_only=name == LATER))
+    _need(campaign.read(ack) == returned(directory, intent, reload_only=name in (LATER, LOG_IDLE)))
     evidence[name] = campaign.digest(ack)
     return result["time"]
 
 
-def history(folder, evidence, reference, stage):
+def history(folder, evidence, reference, stage, *, completed=False):
+    _need(not completed or stage == LOG_IDLE)
     start = chest.completed_result(folder, evidence, reference)
     account = campaign.reference_home().read_bytes()
     village, start = sample(folder, evidence, start, account)
@@ -217,13 +226,17 @@ def history(folder, evidence, reference, stage):
     refs = dict(account=account, village=village, menu=baseline,
                 dialog=image_at(folder/prior["session"]/"frames"/"00002-idle.png"))
     for name in STAGES:
+        if name == stage == LOG_IDLE:
+            from .defense_review import defense_log
+            refs["log"], start = defense_log(folder, evidence, start)
         present = [(folder/f"{name}-{k}.json").exists() for k in ("intent", "returned")]
-        if STAGES.index(name) >= STAGES.index(stage):
+        if STAGES.index(name) >= STAGES.index(stage)+int(completed):
             _need(not any(present))
         elif name not in (IDLE, LATER) or any(present):
             _need(name != LATER or "idle_recheck" in evidence)
             start = verify(folder, name, evidence, refs, start)
     _need(stage != LATER or "idle_recheck" in evidence)
+    refs["last_input"] = start
     return refs
 
 
@@ -263,7 +276,7 @@ def inspect(session, root, evidence, stage, refs):
     _need(session.action_count == 1 and not session._uncertain_input)
     # On an independently verified subsequent idle, stop at transport return.
     # A new connection must independently identify the home before any further input.
-    for i in range(0 if stage == LATER else 2):
+    for i in range(0 if stage in (LATER, LOG_IDLE) else 2):
         time.sleep(1)
         session.check_device()
         session.capture.capture_screenshot_artifact(session.directory/f"native-{i}.png")
@@ -272,5 +285,5 @@ def inspect(session, root, evidence, stage, refs):
             stream.write(raw)
         session.check_device()
     _need(recovery.pending(root, run) == evidence["pending"])
-    _save(folder/f"{stage}-returned.json", returned(session.directory, path, reload_only=stage == LATER))
+    _save(folder/f"{stage}-returned.json", returned(session.directory, path, reload_only=stage in (LATER, LOG_IDLE)))
     return dict(stage=stage, run=run, inputs=1, requests=0, pending=True)

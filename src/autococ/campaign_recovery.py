@@ -252,8 +252,9 @@ def reconnect(session, root, evidence, reference, *, stage="idle"):
 
 
 def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
-    from . import campaign_chest, campaign_defense
-    defense = stage in campaign_defense.STAGES
+    from . import campaign_chest, campaign_defense, defense_review
+    archive = stage == defense_review.ARCHIVE
+    defense = archive or stage in campaign_defense.STAGES
     _need(defense or stage in ("recover-idle", "chest-idle", campaign_chest.RESULT, *campaign_chest.STAGES))
     _need(reviewed and re.fullmatch(RUN, reviewed) and live != check_ledger)
     root = campaign.directory()
@@ -271,7 +272,8 @@ def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
         evidence.update(pending=marker, recovery_source=checks["fingerprint"])
         reference = image_at(last)
         if defense:
-            previous = campaign_defense.history(folder, evidence, reference, stage)
+            previous = campaign_defense.history(folder, evidence, reference,
+                                               campaign_defense.LOG_IDLE if archive else stage, completed=archive)
         elif stage != "recover-idle":
             previous = campaign_chest.previous(folder, evidence, stage, reference)
         if not live:
@@ -288,6 +290,8 @@ def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
         try:
             session.reader = reader
             session.expected = evidence["display"]
+            if archive:
+                return defense_review.archive(session, root, evidence, previous)
             if defense:
                 return campaign_defense.inspect(session, root, evidence, stage, previous)
             if stage == "recover-idle":
