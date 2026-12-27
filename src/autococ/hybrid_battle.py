@@ -382,6 +382,76 @@ def retry_preview(session, scout, partial, evidence):
     return frame
 
 
+def _verify_scout_clock(session, frame, window):
+    """Only corroborate damaged scout digits inside an already verified window."""
+    import cv2
+    import numpy as np
+    from .battle_vision import _preparation_countdown_items, _preparation_seconds, _preparation_timer_aligned
+    from .images import read_frame
+
+    info = frame.observations
+    hud = info.get("battle") or {}
+    reader = getattr(getattr(getattr(session, "recognizer", None), "provider", None),
+                     "recognize_line_image", None)
+    if (frame.scene != "enemy_village" or not .8 <= frame.confidence <= 1 or hud.get("phase") != "scout"
+            or "countdown_seconds" in hud or "countdown_evidence" in hud or info.get("repeated_pixels")
+            or (info.get("cloud_cover") or {}).get("obscured") or not callable(reader)
+            or getattr(session, "client_version", None) != "19.32.21"
+            or tuple(info.get("source_resolution", ())) != (2560, 1440)
+            or tuple(info.get("baseline_resolution", ())) != (1280, 720)):
+        return
+    items = _preparation_countdown_items(frame, (1280, 720), 0)
+    if len(items) != 2:
+        return
+    label, timer = sorted(items, key=lambda row: row["bbox"][1])
+    l, t, r, b = label["bbox"]
+    weak = _preparation_seconds(timer["text"])
+    if (label["text"] != "开战倒计时" or label["confidence"] < .97
+            or not (575 <= l <= 590 and 8 <= t <= 16 and 670 <= r <= 690 and 35 <= b <= 45)
+            or not _preparation_timer_aligned(timer["bbox"], label["bbox"], (1280, 720))
+            or not (590 <= timer["bbox"][0] < timer["bbox"][2] <= 700
+                    and 30 <= timer["bbox"][1] < timer["bbox"][3] <= 90)
+            or not ((timer["text"] == "秒" and timer["confidence"] >= .97)
+                    or (weak and timer["text"] == f"{weak}秒" and .80 <= timer["confidence"] < .90))):
+        return
+    image = read_frame(frame.screenshot_path)
+    if image is None or image.shape != (1440, 2560, 3):
+        return
+    crop = image[66:166, 1060:1500]
+    white = (crop.min(axis=2) > 195).astype(np.uint8)*255
+    glyphs = [(int(x), int(y), int(w), int(h))
+              for x, y, w, h, area in cv2.connectedComponentsWithStats(white)[2][1:] if h >= 30 and area > 160]
+    if (len(glyphs) not in (2, 3) or any(not (135 < x and x+w < 290 and 12 <= y <= 30
+                                            and 36 <= h <= 62 and y+h < 90) for x, y, w, h in glyphs)):
+        return
+    left, top = min(x for x, *_ in glyphs), min(y for _, y, _, _ in glyphs)
+    right, bottom = max(x+w for x, _, w, _ in glyphs), max(y+h for _, y, _, h in glyphs)
+    values, scores = [], []
+    for view in (crop[top-6:bottom+6, left-6:right+6], white):
+        try:
+            rows = reader(view)
+        except (OCRError, OSError, ValueError, cv2.error):
+            return
+        if len(rows) != 1 or not .97 <= rows[0].confidence <= 1:
+            return
+        seconds = _preparation_seconds(rows[0].text)
+        if (not seconds or seconds > 30 or rows[0].text != f"{seconds}秒"
+                or len(rows[0].text) != len(glyphs) or weak is not None and seconds != weak):
+            return
+        values.append(seconds)
+        scores.append(rows[0].confidence)
+    at = info.get("observed_at_monotonic")
+    if (values[0] != values[1] or type(at) not in (int, float) or not math.isfinite(at)
+            or not window.captured < at < window.expires or seconds > window.seconds
+            or abs(at+seconds-window.expires) > 2):
+        return
+    proof = dict(frame=str(frame.screenshot_path), source="current_frame_ocr", label=label,
+                 timer=dict(text=f"{seconds}秒", confidence=min(scores), source="paired_scout_clock"),
+                 confidence=min(label["confidence"], *scores), scores=scores)
+    session.event("hybrid_scout_clock_verified", frame=proof["frame"], seconds=seconds, scores=scores)
+    hud.update(countdown_seconds=seconds, countdown_evidence=proof)
+
+
 def _verify_active_clock(session, frame):
     """Corroborate a missing or weak active clock from the current image only."""
     import cv2
@@ -521,6 +591,7 @@ class _Attack:
 
     def preview(self, label, ticket):
         image = self.observe(label)
+        _verify_scout_clock(self.session, self.frame, self.window)
         self.window.tighten(self.frame)
         self.receipt.update(expires=self.window.expires, decision_window_sec=self.window.deadline-self.start)
         _same_opponent(self.scout, self.frame)

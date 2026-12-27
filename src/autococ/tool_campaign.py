@@ -17,6 +17,7 @@ from .deepseek_client import RESERVE_CNY
 from .hybrid_battle import verified_hybrid_battle
 from .preflight import offline
 from .queue_lock import live_guard
+from .scout_review import MISSING_CLOCK, NO_LINE, scout_sequence
 from .routine_config import TaskSpec, GoalConfig, RoutineConfig
 from .single_round import (PRICE, ROOT, ROSTER, SingleRunner, RoundSession, inventory,
                            prepare_queue, verified_battle)
@@ -578,25 +579,30 @@ def _failed_scout(root, step, run):
     first_tap = trial["reason"] == "Active hybrid timer not verified"
     disputed = trial["reason"] == "Unconfirmed scout resource reading"
     heading = trial["reason"] == "Opponent changed"
+    sequence = trial["reason"] in (MISSING_CLOCK, NO_LINE)
+    count = metrics["search_count"] if sequence else 1
+    if type(count) is not int or count not in (1, 2):
+        raise REFUSED("搜敌次数不符")
+    charge = count * PRICE
     attempts = int(first_tap)
     verify_ledger(metrics, summary)
     if (report["run_id"] != run or report["events_path"] != str(log)
             or report["mode"] != "live" or report["profile"] != "daily"
             or report["failures"] != 1 or report["battles_completed"] != 0 or report["goals_completed"] != 0
-            or proof["errors"] or not isinstance(records, list) or len(records) > 1
+            or proof["errors"] or not isinstance(records, list) or len(records) > count
             or not re.fullmatch("[a-f0-9]{64}", proof["source_fingerprint_sha256"])
             or summary["core_complete"] is not False or summary["completed"] != ["launch"]
             or launch["task"] != "launch" or launch["status"] != "succeeded"
             or (trial["task"], trial["status"]) != ("trial", "failed")
-            or (not (first_tap or disputed or heading) and trial["reason"] != "Scout identity changed")
-            or ((first_tap or disputed or heading) and len(records) != 1)
+            or (not (first_tap or disputed or heading or sequence) and trial["reason"] != "Scout identity changed")
+            or ((first_tap or disputed or heading or sequence) and len(records) != count)
             or metrics["deployment_error"] != trial["reason"] or metrics["strategy"] != step["strategy"]
             or metrics["receipt_kind"] != "battle" or metrics["rounds_completed"] != 1
             or metrics["returned_home"] is not True or metrics["inventory_reconciled"] is not True
             or metrics["resources_before"] != initial or metrics["resources_after"] != final
-            or not first_tap and final != dict(initial, gold=initial["gold"]-PRICE)
-            or metrics["search_count"] != 1 or [s["search_cost_gold"] for s in metrics["searches"]] != [PRICE]
-            or metrics["search_cost_gold"] != PRICE or metrics["confirmed_search_cost_gold"] != PRICE
+            or not first_tap and final != dict(initial, gold=initial["gold"]-charge)
+            or metrics["search_count"] != count or [s["search_cost_gold"] for s in metrics["searches"]] != [PRICE]*count
+            or metrics["search_cost_gold"] != charge or metrics["confirmed_search_cost_gold"] != charge
             or metrics.get("battle_reward") or metrics.get("star_bonus")
             or any(metrics[k] != 0 for k in ("stars", "search_cost_elixir", "search_cost_dark_elixir"))
             or not 0 <= metrics["percentage"] < 50 or not first_tap and metrics["percentage"] != 0
@@ -608,9 +614,11 @@ def _failed_scout(root, step, run):
     extra = {"first_card": review["first_card"]} if first_tap else {}
     if heading:
         extra["heading"] = review["heading"]
+    if sequence:
+        extra["scout_frames"] = review["scout_frames"]
     if (read(pending) != dict(run=run, action="battle")
-            or review != dict(run=run, stage=step["stage"], passed=False, paid_searches=1,
-                              game_gold=PRICE, gems_spent=0, deployments=attempts, calls=len(records), completed=False,
+            or review != dict(run=run, stage=step["stage"], passed=False, paid_searches=count,
+                              game_gold=charge, gems_spent=0, deployments=attempts, calls=len(records), completed=False,
                               initial=initial, final=final, home=home, pending_sha256=digest(pending),
                               events_sha256=digest(log), report_sha256=digest(path), **extra)
             or len(home) != 2 or home[0]["sha256"] == home[1]["sha256"]):
@@ -626,6 +634,27 @@ def _failed_scout(root, step, run):
     controls = [e for e in events if e["kind"] not in {
         "observation", "single_checkpoint", "task_result", "session_connected",
         "battle_candidate", "scout_camera_readiness"}]
+    if (events[0]["kind"] != "session_connected" or events[0]["client_version"] != "19.32.21"
+            or events[0]["transport"] != "mumu_native" or events[-1]["kind"] != "task_result"
+            or any(e["run"] != run for e in events) or any(a["time"] > b["time"] for a, b in zip(events, events[1:]))
+            or any(e["battle_id"] != metrics["battle_id"] for e in controls)
+            or views[-1]["scene"] != "village" or views[-1]["observations"]["village_type"] != "home"
+            or not any(v["scene"] == "enemy_village" for v in views)):
+        raise REFUSED("侦察失败会话证据不符")
+    result = dict(failed=run, source=proof["source_fingerprint_sha256"], receipt=digest(receipt),
+                  ended=events[-1]["time"], searches=count, gold=charge, retained_cny=step["cny"])
+    if sequence:
+        for record in records:
+            _scout_call([record], deploy, metrics)
+        if ([r["sequence"] for r in records] != list(range(1, count+1))
+                # The client records searches_left, including zero on the last scout.
+                or any(type(r["opponent"]) is not int or r["opponent"] != 2-i
+                       for i, r in enumerate(records, 1))
+                or not 0 <= deploy["decision_sec"] < deploy["decision_window_sec"]
+                or not deploy["advice"]["entry"] or not set(deploy["advice"]["entry"]) <= {"A", "B"}
+                or review["scout_frames"] != scout_sequence(root, run, metrics, views, controls)):
+            raise REFUSED("选边、侦察或换对手凭据不符")
+        return dict(result, no_lines=trial["reason"] == NO_LINE)
     kinds = ["tap", "input_prepared", "input_returned"]
     expected = kinds*2 + ["search_reserved"] + kinds
     buttons = [("village", "Recognized attack"), ("search", "Recognized find_match_regular"),
@@ -642,14 +671,8 @@ def _failed_scout(root, step, run):
         buttons.append(("enemy_village", "Place hybrid electro_dragon"))
     expected += kinds
     buttons.append(("settlement", "Recognized return_home"))
-    if (events[0]["kind"] != "session_connected" or events[0]["client_version"] != "19.32.21"
-            or events[0]["transport"] != "mumu_native" or events[-1]["kind"] != "task_result"
-            or any(e["run"] != run for e in events) or any(a["time"] > b["time"] for a, b in zip(events, events[1:]))
-            or [e["kind"] for e in controls] != expected
-            or controls[6]["cost"] != PRICE or any(e["battle_id"] != metrics["battle_id"] for e in controls)
-            or [(e["scene"], e["reason"].split(":")[0]) for e in taps] != buttons
-            or views[-1]["scene"] != "village" or views[-1]["observations"]["village_type"] != "home"
-            or not any(v["scene"] == "enemy_village" for v in views)):
+    if ([e["kind"] for e in controls] != expected or controls[6]["cost"] != PRICE
+            or [(e["scene"], e["reason"].split(":")[0]) for e in taps] != buttons):
         raise REFUSED("侦察失败动作序列不符")
     if records:
         prepared, returned = controls[10:12]
@@ -694,8 +717,7 @@ def _failed_scout(root, step, run):
             raise REFUSED("点击和回执不符")
     if first_tap and review["first_card"] != _first_card_receipt(root, run, deploy, controls, views, zoom_frame):
         raise REFUSED("首次投放后兵数未核清")
-    return dict(failed=run, source=proof["source_fingerprint_sha256"], receipt=digest(receipt),
-                ended=events[-1]["time"], searches=1, gold=PRICE, retained_cny=step["cny"])
+    return result
 
 
 def _replacement(root, step, run, reviewed, fingerprint):
@@ -704,7 +726,8 @@ def _replacement(root, step, run, reviewed, fingerprint):
     folder = root/f"readonly-{reviewed}"
     log = folder/"events.jsonl"
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
-    if (not re.fullmatch("[a-f0-9]{64}", fingerprint) or failed["source"] == fingerprint
+    if (not re.fullmatch("[a-f0-9]{64}", fingerprint)
+            or (failed["source"] == fingerprint and not failed.get("no_lines"))
             or [e["kind"] for e in events] != ["session_connected", "observation", "observation"]
             or events[0]["time"] <= failed["ended"] or events[0]["client_version"] != "19.32.21"
             or events[0]["transport"] != "mumu_native" or any(e["run"] != folder.name for e in events)
