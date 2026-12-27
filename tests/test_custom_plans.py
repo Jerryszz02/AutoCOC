@@ -444,3 +444,42 @@ def test_split_dark_balance_requires_independent_complete_reads(tmp_path, fault)
     else:
         assert result[0]["dark_elixir"]["value"] == 345001 and result[1] == [rows[2]]
         reader._native_amount.assert_called_once_with(tmp_path/"hud.png", 272, 2440, hud=True)
+
+
+@pytest.mark.parametrize("fault", ["", "weak_native", "native_conflict", "row_conflict", "weak_fixed",
+                                   "fixed_conflict", "fixed_box", "missing", "extra", "second_weak"])
+def test_split_dark_and_weak_gold_need_a_matching_fixed_line(tmp_path, fault):
+    from unittest.mock import Mock
+    from autococ.vision import OCRText, ScreenshotRecognizer
+    from autococ.home_evidence import RESOURCE_ROIS
+
+    provider = Mock()
+    reader = ScreenshotRecognizer(provider=provider)
+    reader.client_version = "19.32.21"
+    gold, elixir, dark, gems = RESOURCE_ROIS.values()
+    original = [OCRText("1234567", .92, gold), OCRText("1200000", .99, elixir),
+                OCRText("345", .98, (1140, 122, 1178, 148)), OCRText("001", .99, (1171, 122, 1220, 150)),
+                OCRText("100", .99, gems)]
+    if fault == "second_weak":
+        original[1] = replace(original[1], confidence=.92)
+    native_dark = OCRText("345001", .99, dark)
+    native_gold = OCRText("1234568" if fault == "native_conflict" else "1234567",
+                          .89 if fault == "weak_native" else .91, gold)
+    reader._native_amount = Mock(side_effect=lambda p, center, right, hud: {
+        75: (native_gold, {}), 272: (native_dark, {})}.get(center))
+    crop = [replace(original[0], text="1234568" if fault == "row_conflict" else "1234567"),
+            original[1], native_dark, original[-1]]
+    provider.recognize.return_value = [replace(row, bbox=tuple(v*2 for v in row.bbox)) for row in crop]
+    region = tuple(v*2 for v in gold)
+    fixed = OCRText("1234568" if fault == "fixed_conflict" else "1234567",
+                    .94 if fault == "weak_fixed" else .99, gold if fault == "fixed_box" else region)
+    provider.recognize_line.return_value = [] if fault == "missing" else [fixed]*(2 if fault == "extra" else 1)
+    path = tmp_path/"hud.png"
+    result = reader._recheck_home_hud(path, original, (2560, 1440))
+    if fault:
+        assert result is None
+    else:
+        assert result[0]["gold"]["value"] == 1234567
+        assert result[0]["gold"]["line_verification"]["roi_native"] == list(region)
+        assert result[0]["dark_elixir"]["value"] == 345001
+        provider.recognize_line.assert_called_once_with(path, region)
