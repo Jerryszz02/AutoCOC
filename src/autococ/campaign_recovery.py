@@ -239,7 +239,9 @@ def reconnect(session, root, evidence, reference):
     return dict(stage="recover-idle", run=run, reloaded_once=True, pending=True, inputs=1)
 
 
-def run(path, reviewed, *, live, check_ledger):
+def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
+    from . import campaign_chest
+    _need(stage in ("recover-idle", *campaign_chest.STAGES))
     _need(reviewed and re.fullmatch(RUN, reviewed) and live != check_ledger)
     root = campaign.directory()
     config, _ = campaign.prior._config(path, "board", live=live, allow_redacted=False)
@@ -250,17 +252,25 @@ def run(path, reviewed, *, live, check_ledger):
     with run_lock():
         marker = pending(root, reviewed)
         folder = root/f"review-{reviewed}"
-        _need(not any((folder/name).exists() for name in ("idle-intent.json", "idle-returned.json")))
+        if stage == "recover-idle":
+            _need(not any((folder/name).exists() for name in ("idle-intent.json", "idle-returned.json")))
         evidence, last = battle_proof(root, reviewed)
         evidence.update(pending=marker, recovery_source=checks["fingerprint"])
+        reference = image_at(last)
+        if stage != "recover-idle":
+            previous = campaign_chest.previous(folder, evidence, stage, reference)
         if not live:
-            return dict(stage="recover-idle", mode="dry-run", pending=True, device=False,
+            return dict(stage=stage, mode="dry-run", pending=True, device=False,
                         inputs=0, requests=0, checks=dict(blockers=[]))
         reader = _Reader(config)
-        session = ReconnectSession.connect(config, reader.adb, reader.serial, folder/f"idle-{uuid4().hex}", launch=False)
+        kind = ReconnectSession if stage == "recover-idle" else campaign_chest.ChestSession
+        label = "idle" if stage == "recover-idle" else stage
+        session = kind.connect(config, reader.adb, reader.serial, folder/f"{label}-{uuid4().hex}", launch=False)
         try:
             session.reader = reader
             session.expected = evidence["display"]
-            return reconnect(session, root, evidence, image_at(last))
+            if stage == "recover-idle":
+                return reconnect(session, root, evidence, reference)
+            return campaign_chest.strike(session, root, evidence, stage, previous)
         finally:
             session.close()
