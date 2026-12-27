@@ -7,6 +7,7 @@ unlocked unit in the current village. Templates are deliberately opt-in.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -122,7 +123,7 @@ def _manifest_version_verified(manifest: dict, client_version: str | None) -> bo
     return True
 
 
-def _entry_verified(entry: dict, path: Path, client_version: str | None) -> bool:
+def _entry_verified(entry: dict, path: Path, client_version: str | None, *, payload: bytes | None = None) -> bool:
     """Bind new-client identity samples to their declared version and bytes."""
     if client_version not in {"18.647.5", "19.32.21"}:
         return True
@@ -131,7 +132,7 @@ def _entry_verified(entry: dict, path: Path, client_version: str | None) -> bool
             or entry["version_code"] != (190032022 if client_version == "19.32.21" else 180647006)):
         return False
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest() == entry.get("template_sha256")
+        return hashlib.sha256(path.read_bytes() if payload is None else payload).hexdigest() == entry.get("template_sha256")
     except OSError:
         return False
 
@@ -152,6 +153,27 @@ def coverage(root: Path = CATALOG_ROOT, *, client_version: str | None = None) ->
             result[unit_id]["templates"] += 1
             result[unit_id]["recognition"] = "sampled"
     return result
+
+
+def _portrait_score(crop, encoded, scales):
+    template = cv2.imdecode(np.frombuffer(encoded, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if template is None or min(template.shape[:2]) < 12:
+        return -1.
+    best = -1.
+    for scale in scales:
+        sample = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+        if sample.shape[0] > crop.shape[0] or sample.shape[1] > crop.shape[1]:
+            continue
+        score = float(cv2.matchTemplate(crop, sample, cv2.TM_CCOEFF_NORMED).max())
+        if math.isfinite(score):
+            best = max(best, score)
+    return best
+
+
+@lru_cache(maxsize=192)
+def _portrait_cached(pixels: bytes, shape: tuple, encoded: bytes, scales: tuple) -> float:
+    """Reuse only the scalar comparison of identical bytes, never a slot or its count."""
+    return _portrait_score(np.frombuffer(pixels, dtype=np.uint8).reshape(shape), encoded, scales)
 
 
 def recognize_card_identity(
@@ -180,6 +202,15 @@ def recognize_card_identity(
         return result
     entries = manifest["templates"]
     candidates: list[tuple[float, str, str]] = []
+    # Sampled portraits exclude the quantity header and any pet icon.
+    crop_top = top + (3 if kind == "hero" else 22)
+    crop = image[max(crop_top, 0):min(bottom - 6, image.shape[0]),
+                 max(left + 5, 0):min(right - 5, image.shape[1])]
+    if not crop.size:
+        return result
+    battle_card = client_version == "19.32.21" and surface == "battle"
+    pixels = (crop.tobytes() if battle_card and crop.dtype == np.uint8 and crop.nbytes <= 65536 else None)
+    scales = (.9, 1., 1.1, .95, 1.05) if battle_card and kind == "troop" else (.9, 1., 1.1)
     for entry in entries:
         unit_id = entry.get("unit_id")
         unit = UNIT_BY_ID.get(unit_id)
@@ -189,30 +220,18 @@ def recognize_card_identity(
         if not isinstance(relative, str):
             continue
         template_path = (root / relative).resolve()
-        if (not template_path.is_relative_to(root.resolve()) or not template_path.is_file()
-                or not _entry_verified(entry, template_path, client_version)):
+        if not template_path.is_relative_to(root.resolve()) or not template_path.is_file():
             continue
-        template = cv2.imdecode(np.fromfile(template_path, dtype=np.uint8), cv2.IMREAD_COLOR)
-        if template is None or min(template.shape[:2]) < 12:
+        try:
+            encoded = template_path.read_bytes()
+        except OSError:
             continue
-        # Sampled card portraits exclude the quantity header and any pet icon.
-        crop_top = top + (3 if kind == "hero" else 22)
-        crop = image[max(crop_top, 0):min(bottom - 6, image.shape[0]),
-                     max(left + 5, 0):min(right - 5, image.shape[1])]
-        if crop.size == 0:
+        if not _entry_verified(entry, template_path, client_version, payload=encoded):
             continue
-        best = -1.0
-        scales = (.9, 1., 1.1)
-        if kind == "troop" and client_version == "19.32.21" and surface == "battle":
-            scales = (*scales, .95, 1.05)
-        for scale in scales:
-            sample = cv2.resize(template, None, fx=scale, fy=scale,
-                                interpolation=cv2.INTER_LINEAR)
-            if sample.shape[0] > crop.shape[0] or sample.shape[1] > crop.shape[1]:
-                continue
-            score = float(cv2.matchTemplate(crop, sample, cv2.TM_CCOEFF_NORMED).max())
-            if math.isfinite(score):
-                best = max(best, score)
+        if pixels is not None and len(encoded) <= 65536:
+            best = _portrait_cached(pixels, crop.shape, encoded, scales)
+        else:
+            best = _portrait_score(crop, encoded, scales)
         if best >= 0:
             candidates.append((best, unit_id, str(template_path)))
     candidates.sort(reverse=True)
