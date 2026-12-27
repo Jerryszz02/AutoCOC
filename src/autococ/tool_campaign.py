@@ -1316,6 +1316,11 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
         raise REFUSED("未付费首场继续只用于该阶段的核账或实机")
     if check_ledger and live:
         raise REFUSED("台账预检不可与实机同时使用")
+    if stage == "scout-return":
+        from . import scout_return
+        if games or allow_scout or allow_games:
+            raise REFUSED("侦察中断回村不可附带其他操作")
+        return scout_return.run(path, reviewed, live=live, check_ledger=check_ledger)
     if stage == "ground-reconcile":
         from . import returned_ground
         if games or allow_scout or allow_games:
@@ -1455,7 +1460,8 @@ def main(argv=None):
     from .campaign_defense import STAGES as defense_stages
     from .defense_review import ARCHIVE
     parser = argparse.ArgumentParser(description="工具验收，每次最多一场，默认离线", allow_abbrev=False)
-    parser.add_argument("stage", choices=("readonly", "board", "home-idle", "ground-reconcile", "recover-idle", "chest-idle",
+    parser.add_argument("stage", choices=("readonly", "board", "home-idle", "ground-reconcile", "scout-return",
+                                          "recover-idle", "chest-idle",
                                           "chest-continue", *chest_stages, *defense_stages, ARCHIVE, *STEPS))
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--live", action="store_true")
