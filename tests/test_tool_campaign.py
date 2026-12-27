@@ -536,6 +536,72 @@ def test_only_confirmed_zoom_and_card_selection_can_precede_scout_failure(config
             c.check_history(root, plan, NEXT, AI, FIXED, Decimal(".80"), replace_failed=PAID)
 
 
+@pytest.mark.parametrize("fault", ["", "input", "search", "model", "recovery", "launch", "user_stop",
+                                   "pending", "account", "inventory", "repeated", "hash", "display", "new_gold"])
+def test_home_guard_needs_proof_of_no_control_and_new_matching_sample(config, monkeypatch, fault):
+    root = c.directory()
+    frames = root/PAID/"frames"
+    folder = root/f"review-{PAID}"
+    frames.mkdir(parents=True)
+    folder.mkdir()
+    step = c.slice_for("short-1")
+    initial = dict(gold=7700, elixir=70, dark_elixir=5, gems=6)
+    reason = "游戏进程或前台显示绑定变化" if fault != "user_stop" else "stop"
+    connected = dict(kind="session_connected", transport="mumu_native", client_version="19.32.21",
+                     logical_display_id=3, physical_display_id=8, launch_issued=fault == "launch",
+                     launch_requested=False, reused_foreground=False)
+    views = []
+    for i in range(1, 8):
+        p = frames/f"{i:05}-home.png"
+        p.write_bytes(bytes([1 if fault == "repeated" else i]))
+        state = dict(initial, gold=1) if fault == "inventory" and i == 4 else initial
+        views.append(dict(kind="observation", frame=str(p), scene="village", confidence=.99, observations=dict(
+            village_type="home", resources=state, account_in_use=fault == "account")))
+    launch = dict(kind="single_checkpoint", task="launch", state="confirmed", balances=initial)
+    battle = dict(kind="single_checkpoint", task="battle", state="started", completed=["launch"])
+    rows = [connected, *views[:2], launch, dict(kind="task_result"), *views[2:6], battle, views[-1],
+            dict(kind="acceptance_stop", reason=reason), dict(kind="task_result")]
+    if fault == "input":
+        rows.insert(-2, dict(kind="input_prepared"))
+    log = root/PAID/"events.jsonl"
+    log.write_text("".join(json.dumps(dict(e, time=i, run=PAID))+"\n" for i, e in enumerate(rows)))
+    metrics = dict(search_count=int(fault == "search"), searches=[], search_cost_gold=0, confirmed_search_cost_gold=0,
+                   search_cost_elixir=0, search_cost_dark_elixir=0, deployment=None, settlement_observed=None,
+                   inventory_reconciled=False, preflight_rejections=[], resources_before=initial, receipt_kind="battle",
+                   strategy=step["strategy"])
+    summary = dict(core_complete=False, completed=["launch"], initial=initial, final=None, net=None,
+                   recovery_stats=dict(requests=int(fault == "recovery")))
+    proof = dict(single_round=summary, hybrid_ai=dict(records=[{}] if fault == "model" else []),
+                 errors={}, source_fingerprint_sha256=SOURCE)
+    report = root/f"run-{PAID}.json"
+    c.prior._save(report, dict(run_id=PAID, events_path=str(log), mode="live", profile="daily", failures=1,
+        battles_completed=0, goals_completed=0, provenance=proof, task_results=[
+            dict(task="launch", status="succeeded"), dict(task="trial", status="failed", reason=reason, metrics=metrics)]))
+    c.prior._save(folder/"summary.json", dict(run=PAID, calls=[], returned_inputs=[], unknown_inputs=[], unpaired=[],
+                  report_sha256=c.digest(report), events_sha256="x" if fault == "hash" else c.digest(log)))
+    if fault == "pending":
+        c.prior._save(folder/"single-pending.json", {})
+    monkeypatch.setattr(c, "inventory", lambda snap: snap.observations["resources"])
+    monkeypatch.setattr(c, "reference_home", lambda: None)
+    monkeypatch.setattr(c, "account", lambda *a: None)
+    write_readonly(root, NEXT, SOURCE)
+    fresh = root/f"readonly-{NEXT}"
+    current = [dict(connected, logical_display_id=7 if fault == "display" else 3)]
+    for i in (1, 2):
+        balance = dict(initial, gold=1) if fault == "new_gold" and i == 2 else initial
+        current.append(dict(kind="observation", scene="village", confidence=.99,
+                            frame=str(fresh/f"frames/{i:05}-readonly.png"),
+                            observations=dict(village_type="home", resources=balance)))
+    (fresh/"events.jsonl").write_text("".join(json.dumps(dict(e, time=90+i, run=fresh.name))+"\n"
+                                             for i, e in enumerate(current)))
+    if not fault:
+        prior = c._replacement(root, step, PAID, NEXT, SOURCE)["prior"]
+        assert prior["gold"] == prior["searches"] == 0 and prior["retained_cny"] == step["cny"]
+    else:
+        with pytest.raises(c.REFUSED):
+            c._replacement(root, step, PAID, NEXT, SOURCE)
+
+
 @pytest.mark.parametrize("exhausted", [True, False])
 def test_only_two_verified_unusable_lines_allow_same_build_review(config, monkeypatch, exhausted):
     root = c.directory()
