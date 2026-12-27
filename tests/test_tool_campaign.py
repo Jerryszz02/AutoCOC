@@ -63,7 +63,7 @@ def test_preview_never_contacts_device_or_reserves(config, step, monkeypatch):
         assert cfg.routine.tasks[0].resource_filter.min_total == 300000
 
 
-def write_readonly(root, token):
+def write_readonly(root, token, source=SOURCE):
     folder = root/f"readonly-{token}/frames"
     folder.mkdir(parents=True)
     samples = []
@@ -75,7 +75,7 @@ def write_readonly(root, token):
         samples.append(dict(adb=c.digest(adb), native=c.digest(native)))
     sample = root/f"sample-{token}.json"
     c.prior._save(sample, dict(version="19.32.21", samples=samples))
-    c.prior._save(root/f"readonly-{token}.json", dict(run=token, passed=True, source=SOURCE,
+    c.prior._save(root/f"readonly-{token}.json", dict(run=token, passed=True, source=source,
                                                     evidence=c.digest(sample)))
 
 
@@ -396,3 +396,159 @@ def test_synthetic_failed_stage_cannot_be_run_again(config, monkeypatch, continu
         assert c.digest(root/"short-1.result.json") == original
         assert c.read(root/"short-1.continuation.json")["unpaid"] == FAILED
         assert c.read(root/"short-1.continued.json") == dict(stage="short-1", passed=False, run="failed")
+
+
+PAID = "20261225-030303-000000-12345678"
+NEXT = "d"*32
+FIXED = "c"*64
+
+
+def paid_scout(root, fault=""):
+    unpaid_menu(root)
+    step = c.slice_for("short-1")
+    save = c.prior._save
+    save(root/"short-1.continuation.json", c._unpaid_proof(root, FAILED, FRESH, SOURCE))
+    save(root/"short-1.continued.json", dict(stage="short-1", passed=False, run=PAID))
+    folder = root/PAID
+    folder.mkdir()
+    report, log = root/f"run-{PAID}.json", folder/"events.jsonl"
+    review = root/f"review-{PAID}"
+    review.mkdir()
+    pending = review/"single-pending.json"
+    save(pending, dict(run=PAID, action="battle"))
+    before = dict(gold=70000, elixir=500, dark_elixir=70, gems=3)
+    after = dict(before, gold=68200, gems=2 if fault == "gems" else 3)
+    net = {k: after[k]-v for k, v in before.items()}
+    summary = dict(core_complete=False, completed=["launch"], initial=before, final=after, net=net)
+    deploy = dict(completed=False, attempted_placements=int(fault == "placed"), issued_placements=0,
+                  deployed_units=0, actions=[])
+    amounts = dict(gold=0, elixir=0, dark_elixir=0)
+    reason = "Scout identity changed" if fault != "reason" else "Unknown"
+    metrics = dict(receipt_kind="battle", rounds_completed=1, returned_home=True, inventory_reconciled=True,
+                   battle_id="one", search_count=1, searches=[dict(search_cost_gold=1800)], search_cost_gold=1800,
+                   confirmed_search_cost_gold=1800, search_cost_elixir=0, search_cost_dark_elixir=0, stars=0,
+                   percentage=0, deployment=deploy, deployment_error=reason, strategy=step["strategy"],
+                   resources_before=before, resources_after=after, inventory_delta=net,
+                   settlement_observed=dict(loot=amounts, bonus=amounts))
+    for prefix in ("battle_credited_", "chest_credited_", "overflow_"):
+        metrics.update({prefix+k: 0 for k in amounts})
+    proof = dict(errors={}, source_fingerprint_sha256=SOURCE, single_round=summary,
+                 hybrid_ai=dict(records=[{}] if fault == "model" else []))
+    tasks = [dict(task="launch", status="succeeded"), dict(task="trial", status="failed", reason=reason, metrics=metrics)]
+    save(report, dict(run_id=PAID, events_path=str(log), mode="live", profile="daily", failures=1,
+                      goals_completed=0, battles_completed=0, provenance=proof, task_results=tasks))
+    connected = dict(kind="session_connected", client_version="19.32.21", transport="mumu_native")
+    rows = [connected]
+    for i, (scene, reason) in enumerate([("village", "attack"), ("search", "find_match_regular"),
+                                        ("training", "attack"), ("settlement", "return_home")], 1):
+        if i == 3:
+            rows.append(dict(kind="search_reserved", cost=1800))
+        if i == 4:
+            rows.append(dict(kind="observation", scene="enemy_village", frame="scout"))
+        sig = dict(input_id=i, operation="tap", point=[20, 40])
+        rows.extend([dict(kind="observation", scene=scene, frame=str(i)),
+                     dict(kind="tap", scene=scene, frame=str(i), reason="Recognized "+reason+": x", point=[10, 20]),
+                     dict(kind="input_prepared", **sig), dict(kind="input_returned", simulated=False, **sig)])
+    if fault == "unknown":
+        rows[-1]["kind"] = "input_unknown"
+    if fault == "mismatch":
+        rows[-1]["point"] = [20, 41]
+    rows.extend([dict(kind="observation", scene="village", frame="home", observations=dict(village_type="home")),
+                 dict(kind="task_result")])
+
+    def events(path, start, items):
+        path.write_text("".join(json.dumps(dict(row, run=path.parent.name, time=start+i, battle_id="one"))+"\n"
+                                for i, row in enumerate(items)))
+
+    events(log, 50, rows)
+    home = []
+    for i in (1, 2):
+        image = review/f"return-{i}-123.png"
+        image.write_bytes(bytes([i]))
+        home.append(dict(file=image.name, sha256=c.digest(image)))
+    save(review/"receipt.json", dict(run=PAID, stage="short-1", passed=False, completed=False,
+         paid_searches=1, game_gold=1800, gems_spent=0, deployments=0, calls=0, report_sha256=c.digest(report),
+         events_sha256=c.digest(log), pending_sha256=c.digest(pending), initial=before, final=after, home=home))
+    if fault == "changed":
+        image.write_bytes(b"changed")
+    if fault == "pending":
+        pending.write_bytes(b"{}")
+    write_readonly(root, NEXT, source=FIXED)
+    fresh = root/f"readonly-{NEXT}"
+    events(fresh/"events.jsonl", 42 if fault == "stale" else 100, [connected]+[
+        dict(kind="observation", frame=str(fresh/f"frames/{i:05}-readonly.png"), scene="village",
+             observations=dict(village_type="home")) for i in (1, 2)])
+    return step
+
+
+@pytest.mark.parametrize("fault", ["gems", "placed", "model", "reason", "unknown", "mismatch", "changed",
+                                   "pending", "stale"])
+def test_reject_incomplete_paid_review(config, fault):
+    root = c.directory()
+    plan = paid_scout(root, fault)
+    with pytest.raises(c.REFUSED):
+        c.check_history(root, plan, NEXT, AI, FIXED, Decimal(".80"), replace_failed=PAID)
+
+
+def test_paid_review_retains_every_reservation_and_is_single_use(config, monkeypatch):
+    root = c.directory()
+    plan = paid_scout(root)
+    originals = {p: c.digest(p) for p in root.glob("short-1.*.json")}
+    def check(stage="short-1", reviewed=NEXT, failed=PAID, ai=AI, source=FIXED):
+        return c.check_history(root, c.slice_for(stage), reviewed, ai, source, Decimal(".80"), replace_failed=failed)
+
+    assert check() == Decimal("1.10")
+    for args in (dict(failed=None), dict(failed=FAILED), dict(stage="short-2"), dict(source=SOURCE),
+                 dict(reviewed=FRESH), dict(ai=replace(AI, max_cost_cny=1.09))):
+        with pytest.raises(c.REFUSED):
+            check(**args)
+    claim = root/f"replacement-{PAID}.json"
+    c.prior._save(claim, c._replacement(root, plan, PAID, NEXT, FIXED))
+    with pytest.raises(c.REFUSED):
+        check()
+    receipt = dict(passed=True, stage="short-1", run="new", source=FIXED)
+    c.prior._save(root/f"retested-{PAID}.json", receipt)
+    monkeypatch.setattr(c, "audit", lambda *args: receipt)
+    assert check("short-2", "new", None) == Decimal("1.20")
+    assert all(c.digest(p) == sha for p, sha in originals.items())
+    with pytest.raises(c.REFUSED):
+        check()
+    (root/f"review-{PAID}/receipt.json").write_bytes(b"{}")
+    with pytest.raises((c.REFUSED, KeyError)):
+        check("short-2", "new", None)
+
+
+def test_paid_review_live_dispatch_once_only(config, monkeypatch):
+    root = c.directory()
+    paid_scout(root)
+    monkeypatch.setattr(c, "historical", lambda _: Decimal(".80"))
+    monkeypatch.setattr(c.prior, "_key", lambda *a, **kw: None)
+    monkeypatch.setattr(c, "offline", lambda _: dict(fingerprint=FIXED, blockers=[]))
+    def launch(self, routine):
+        assert (root/f"replacement-{PAID}.json").exists() and (root/"active.lock").exists()
+        return SimpleNamespace(run_id="new", failures=1)
+
+    monkeypatch.setattr(c.TrialRunner, "run_routine", launch)
+    opts = dict(reviewed=NEXT, replace_failed=PAID)
+    assert c.run("short-1", config, check_ledger=True, **opts)["history"]["including_next_cny"] == "1.10"
+    assert not list(root.glob("replacement-*.json"))
+    c.run("short-1", config, live=True, allow_scout=True, **opts)
+    assert c.read(root/f"retested-{PAID}.json")["passed"] is False
+    with pytest.raises(c.REFUSED):
+        c.run("short-1", config, live=True, allow_scout=True, **opts)
+
+
+def test_thirty_yuan_limit_includes_old_reservations_and_respects_lower_config(config, monkeypatch):
+    root = c.directory()
+    write_readonly(root, FRESH)
+    monkeypatch.setattr(c, "RESERVE_CNY", Decimal("14.60"))
+    def total(limit):
+        return c.check_history(root, c.slice_for("short-1"), FRESH, replace(AI, max_cost_cny=limit),
+                               SOURCE, Decimal(".80"))
+
+    assert total(30) == Decimal("30.00")
+    with pytest.raises(c.REFUSED):
+        total(29.99)
+    monkeypatch.setattr(c, "RESERVE_CNY", Decimal("14.61"))
+    with pytest.raises(c.REFUSED):
+        total(100)
