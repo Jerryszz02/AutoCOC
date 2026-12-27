@@ -178,8 +178,11 @@ def test_version_mismatch_blocks_launch(tmp_path, monkeypatch):
 def test_connection_failure_has_local_report(tmp_path, monkeypatch):
     import json
     import logging
+    from pathlib import Path
     from autococ import cli
     from autococ.errors import DeviceConnectionError
+    # The simulated device must never consult the operator's real pending action.
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(cli, "load_config", lambda _: live_config(tmp_path))
     monkeypatch.setattr(cli, "setup_logging", lambda *a: logging.getLogger("connection-test"))
 
