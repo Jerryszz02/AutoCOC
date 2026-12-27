@@ -50,7 +50,8 @@ class VillageTypeTests(unittest.TestCase):
         self.assertEqual(unknown["type"], "unknown")
 
     def test_new_home_anchor_does_not_identify_builder_base(self):
-        result = recognize_village_type(self.fixtures / "builder_base_anchor_20260926.png")
+        result = recognize_village_type(self.fixtures / "builder_base_anchor_20260926.png",
+                                        client_version="19.32.21")
         self.assertEqual(result["type"], "builder_base")
         self.assertLess(result["scores"]["home"], .92)
 

@@ -12,6 +12,7 @@
 | 任务定义和调度 | `routine_config.py`、`flow.py`、`daily.py` | `run_routine` 处理日常队列，`run_profile` 保留旧方案。`--once` 对每个对战任务分别生效 |
 | 连接和输入 | `device.py`、`adb.py`、`mumu.py`、`session.py` | 绑定目标设备和显示器。物理截图显示器与逻辑输入显示器要对应。超时不能自动换通道重发 |
 | 图像读取 | `vision.py`、`battle_vision.py`、`ocr.py`、`home_evidence.py` | 本机 OpenCV 和 RapidOCR。只使用当前画面实际读到的数值。过期、低置信、被遮挡时拒绝点击 |
+| 主村进攻图标 | `home_evidence.CURRENT_ICON_FILES`、`vision.recognize_village_type` | 19.32.21 可显示普通图标或绿勾清单。模板文件名记录初次采集版本，适用版本按允许列表核对。识别和导航证据共用这份列表 |
 | 收集和部落 | `village.py`、`social.py`、`donation.py` | 聊天页没有请求、请求界面未支持、执行后无法核实是三件不同的事 |
 | 配兵与搜敌 | `combat.py`、`army_navigation.py`、`army_manifest.py`、`unit_catalog.py` | `train` 调用 `inspect_army`。军队页识别不代表战场兵卡已校准，战前还会检查打法和军队 |
 | 投放与结算 | `strategies.py`、`strategy_config.py`、`strategy_execution.py`、`deployment.py`、`settlement.py`、`resource_capacity.py` | 区分内置策略与 TOML 动作，分开核实部署数量、胜负、回村和资源变化 |
