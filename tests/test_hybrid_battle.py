@@ -37,6 +37,64 @@ def frame(label, at, seconds, active=False):
                        "source": "current_frame_ocr", "frame": str(path), "confidence": .99}}})
 
 
+@pytest.mark.parametrize("fault", [
+    "", "active", "changed", "number", "different", "weak", "another", "moved", "edge",
+    "blank", "lost_pixel", "faint_stroke", "wrong_size", "stale", "missing_loot", "different_loot", "map",
+])
+def test_header_ocr_dropout_requires_identical_glyphs_and_map(monkeypatch, fault):
+    from autococ import images
+    a, b = frame("base", 100, 25), frame("second", 104, 20, active=fault == "active")
+    for view, text in [(a, "castle7"), (b, "casle7")]:
+        view.observations.update(source_resolution=[2560, 1440], baseline_resolution=[1280, 720],
+                                 ocr=[dict(text=text, bbox=[80, 14, 204, 46], confidence=.94)])
+        view.observations["resources"]["dark_elixir"] = 331
+    row = b.observations["ocr"][0]
+    if fault == "changed":
+        row["text"] = "cattle7"
+    if fault == "number":
+        row["text"] = "castle"
+    if fault == "different":
+        row["text"] = "other7"
+    if fault == "weak":
+        row["confidence"] = .88
+    if fault == "another":
+        b.observations["ocr"].append(dict(row))
+    if fault == "moved":
+        row["bbox"][0] -= 6
+    if fault == "edge":
+        row["bbox"][0] = 84
+    if fault == "stale":
+        b.observations["repeated_pixels"] = True
+    if fault == "missing_loot":
+        del b.observations["resources"]["dark_elixir"]
+    if fault == "different_loot":
+        b.observations["resources"]["gold"] += 1
+    base = np.zeros((1440, 2560, 3), np.uint8)
+    if fault != "blank":
+        for i in range(7):
+            base[44:78, 166+30*i:183+30*i] = 255
+    current = base.copy()
+    if fault == "lost_pixel":
+        current[48, 170] = 254
+    if fault == "faint_stroke":
+        current[50:63, 190:193] = 236
+    if fault == "wrong_size":
+        current = current[:720]
+    monkeypatch.setattr(images, "read_frame", lambda path: base if path == a.screenshot_path else current)
+
+    def motion(*args, **kwargs):
+        if fault == "map":
+            raise FlowError("wrong map")
+        return False  # A verified change of zoom, not yet converged.
+
+    monkeypatch.setattr(h, "_motion", motion)
+    if fault in {"", "active"}:
+        h._same_opponent(a, b, active=fault == "active")
+    else:
+        with pytest.raises(FlowError):
+            h._same_opponent(a, b)
+
+
 class Ticket:
     ready = 102.
     delay = 0.

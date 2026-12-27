@@ -147,13 +147,62 @@ def _preview(frame):
     return _capture(frame), seconds
 
 
+def _same_name_pixels(scout, frame, first, second):
+    """Verify a single dropped Latin letter against the entire fixed name strip."""
+    import cv2
+    import numpy as np
+    from .images import read_frame
+
+    short, long = sorted((first, second), key=len)
+    if (len(short) < 4 or len(long) != len(short)+1 or len(long) > 32
+            or not any("a" <= char <= "z" and long[:i]+long[i+1:] == short
+                       for i, char in enumerate(long))):
+        return False
+    masks, boxes = [], []
+    for view in (scout, frame):
+        info = view.observations
+        if (view.scene not in {"enemy_village", "battle"} or info.get("repeated_pixels")
+                or (info.get("cloud_cover") or {}).get("obscured")
+                or tuple(info.get("source_resolution", ())) != (2560, 1440)
+                or tuple(info.get("baseline_resolution", ())) != (1280, 720)):
+            return False
+        rows = [row for row in info.get("ocr", []) if row.get("bbox")
+                and 40 <= row["bbox"][0] < 360 and 0 <= sum(row["bbox"][1::2]) <= 80
+                and .85 <= row.get("confidence", 0) <= 1]
+        if len(rows) != 1 or rows[0]["confidence"] < .90:
+            return False
+        box = rows[0]["bbox"]
+        l, t, r, b = box
+        if (not 70 <= l < r <= 360 or not 6 <= t < b <= 48 or not 20 <= b-t <= 38
+                or boxes and any(abs(a-z) > 4 for a, z in zip(boxes[0], box))):
+            return False
+        boxes.append(box)
+        image = read_frame(view.screenshot_path)
+        if image is None or image.shape != (1440, 2560, 3):
+            return False
+        # Compare a fixed strip including the ends outside both OCR boxes.
+        # A changed bright stroke, cropped row or blank strip is a hard veto.
+        brightness = image[12:96, 140:720].min(axis=2)
+        y, x = np.where(brightness == 255)
+        if (len(x) < 1000 or x.min() <= 0 or x.max() >= 579 or y.max()-y.min() < 20
+                or x.min()+140 < 2*l or x.max()+140 >= 2*r or y.min()+12 < 2*t or y.max()+12 >= 2*b):
+            return False
+        masks.append(brightness)
+    a, b = masks
+    return (np.array_equal(a == 255, b == 255)
+            and int(cv2.absdiff(a, b)[np.maximum(a, b) >= 230].max()) <= 8)
+
+
 def _same_opponent(scout, frame, *, active=False):
     from .combat import _candidate_identity
 
     resources, names = _candidate_identity(scout)
     current, headings = _candidate_identity(frame)
     if names and headings and names != headings:
-        raise FlowError("Opponent changed")
+        if (not active and (resources != current or any(type(v) is not int or v < 0 for v in current))
+                or not _same_name_pixels(scout, frame, names[0], headings[0])):
+            raise FlowError("Opponent changed")
+        _motion(scout, frame, zoom=True)
     if not active and (any(f.observations.get("resource_source") != "enemy_available" for f in (scout, frame))
                        or any(type(v) is not int or v < 0 for v in resources[:2] + current[:2])
                        or resources[:2] != current[:2]
