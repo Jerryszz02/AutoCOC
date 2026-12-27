@@ -22,6 +22,7 @@ NO_LINE = "No continuous hybrid sweep on a recommended flank"
 MODEL_SKIP = "Hybrid scout skipped by model"
 HEADER_CHANGED = "Opponent changed"
 AMOUNT_DISPUTE = "Unconfirmed scout resource reading"
+GROUND_VETO = "Planned deployment ground no longer clear"
 
 
 def require(condition):
@@ -294,16 +295,26 @@ def _amount_prefix(audit):
 
 def scout_sequence(root, run, metrics, views, controls):
     """Consume every control once. Only verified line vetoes and skips allow a switch."""
+    return _sequence(root, run, metrics, views, controls, opening=False)
+
+
+def ground_opening(root, run, metrics, views, controls):
+    """Leave the remaining receipts to the ground reviewer after the last selection."""
+    require(metrics["deployment_error"] == GROUND_VETO)
+    return _sequence(root, run, metrics, views, controls, opening=True)
+
+
+def _sequence(root, run, metrics, views, controls, *, opening):
     searches = metrics["searches"]
     deployment = metrics["deployment"]
     clock = metrics["deployment_error"] == MISSING_CLOCK
     heading = metrics["deployment_error"] == HEADER_CHANGED
     disputed = metrics["deployment_error"] == AMOUNT_DISPUTE
-    expired = not (clock or heading or disputed) and len(searches) == 1
-    require(metrics["deployment_error"] in {MISSING_CLOCK, NO_LINE, MODEL_SKIP, HEADER_CHANGED, AMOUNT_DISPUTE}
+    expired = not (clock or heading or disputed or opening) and len(searches) == 1
+    require((opening or metrics["deployment_error"] in {MISSING_CLOCK, NO_LINE, MODEL_SKIP, HEADER_CHANGED, AMOUNT_DISPUTE})
             and len(searches) in (1, 2))
     require(bool(metrics.get("preflight_retry_error")) == expired)
-    require(len(metrics["preflight_rejections"]) == len(searches)-int(clock or heading or disputed))
+    require(len(metrics["preflight_rejections"]) == len(searches)-int(clock or heading or disputed or opening))
     audit = Evidence(frame_directory(root/run), views, controls)
     audit.tap("village", "attack")
     audit.tap("search", "find_match_regular")
@@ -317,7 +328,11 @@ def scout_sequence(root, run, metrics, views, controls):
         rejected = search.get("preflight_rejection")
         skipped = (rejected or {}).get("reason") == MODEL_SKIP
         require(search["candidate"] == i and search["search_cost_gold"] == PRICE)
-        if failed_heading:
+        attacking = opening and i == len(searches)
+        if attacking:
+            require(not rejected and not deployment.get("retryable"))
+            names = deployment["evidence"][:3+len(deployment["zoom_probes"])]
+        elif failed_heading:
             require(not rejected and not deployment.get("retryable") and "boundary_candidates" not in deployment
                     and "line" not in deployment and "direction" not in deployment)
             names = deployment["evidence"]
@@ -399,6 +414,10 @@ def scout_sequence(root, run, metrics, views, controls):
         _paired_read(audit, first, scout, zoom+[edge])
         battle._same_opponent(scout, edge)
         require(battle._motion(before, edge) and selected_card_bbox(edge.screenshot_path, card["bbox"]) is not None)
+        if attacking:
+            require(deployment["zoom_probes"] == probes and deployment["minimum_zoom"] == dict(
+                frame=zoom_names[-1], gesture_count=len(zoom_names), verified=True))
+            return audit, scout, before, edge
         if failed_heading:
             from .combat import _candidate_identity
             # The post-selection comparison already succeeded above. Ensure
@@ -426,6 +445,7 @@ def scout_sequence(root, run, metrics, views, controls):
             require(deployment["retryable"] is True and deployment["evidence"] == names)
             if expired:
                 _expired_switch(audit, metrics, veto, first, scout, zoom, edge)
+    require(not opening)
     audit.tap("settlement", "return_home")
     require(not audit.controls)
     return audit.hashes

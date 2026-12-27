@@ -578,6 +578,157 @@ def test_recheck_at_funnel_timeout_never_extends_original_deadline(game, monkeyp
     assert game.labels.count("hybrid-ground-reread") == 1 and game.ticket.requests == 1
 
 
+@pytest.mark.parametrize("fault", ["", "input", "uncertain", "missing", "expired", "unrelated", "ridge"])
+def test_reuse_only_after_two_acknowledged_wizards(game, monkeypatch, fault):
+    original = game.tap
+    game._input_attempt_generation = 0
+    def tap(f, point, *, reason):
+        original(f, point, reason=reason)
+        game.action_count += 1
+        game._input_attempt_generation += 1
+        if reason == "Select hybrid archer":
+            if fault == "input":
+                game._input_attempt_generation += 1
+            if fault == "uncertain":
+                game._uncertain_input = True
+            if fault == "missing":
+                game.action_count -= 1
+    game.tap = tap
+    def validate(image, points):
+        if len(game.placements) == 15 or fault == "unrelated" and len(game.placements) == 13:
+            if fault == "ridge" and game.labels[-1] == "hybrid-ground-reread":
+                raise FlowError("ridge")
+            raise h.ObscuredGrass("busy")
+    calls = []
+    def verify(frames, points, direction):
+        calls.append(points)
+        if fault == "expired":
+            h.time.sleep(12)
+        return dict(frames=[str(f.screenshot_path) for f in frames], points=points)
+    monkeypatch.setattr(h, "validate_ground", validate)
+    monkeypatch.setattr(h, "verify_support_ground", verify)
+    if fault:
+        with pytest.raises(DeploymentError):
+            game.run()
+        assert len(game.placements) == (13 if fault == "unrelated" else 15)
+        assert len(calls) == int(fault == "expired")
+    else:
+        result = metrics(game)
+        d = result["deployment"]
+        assert h.verified_hybrid_battle(result) and len(game.placements) == 17
+        assert calls == [game.placements[-4:-2]] == [game.placements[-2:]]
+        assert d["support_ground"]["frames"] == d["evidence"][-5:-1]
+    assert game.ticket.requests == 1 and game.labels.count("hybrid-ground-reread") <= 1
+
+
+@pytest.mark.parametrize("fault", ["", "mirrored", "clock", "stale", "static", "blocked", "anchor",
+                                   "grass", "ridge", "shift", "weak", "repeated", "unverified", "original"])
+def test_support_pair_requires_movement_and_a_stationary_grass_strip(monkeypatch, fault):
+    from autococ import support_ground as sg
+    side = "B" if fault == "mirrored" else "A"
+    sign = 1 if side == "B" else -1
+    points = [[260, 420], [284, 438]] if sign == 1 else [LINE[3], LINE[6]]
+    frames = [frame(f"pair{i}", 2.*i, 150-2*i, True) for i in range(4)]
+    ground = np.full((720, 1280, 3), [50, 165, 90], np.uint8)
+    images = [ground.copy() for _ in frames]
+    for x, y in points:
+        for i, color in enumerate(([200, 100, 50], [120, 90, 110], [180, 60, 160]), 1):
+            images[i][y-3:y+4, x-3:x+4] = color
+    x, y = points[0]
+    if fault == "clock":
+        frames[-1].observations["battle"]["countdown_seconds"] -= 5
+    if fault == "stale":
+        frames[0].observations["observed_at_monotonic"] -= 10
+    if fault == "static":
+        images[-1] = images[-2]
+    if fault == "blocked":
+        images[-1][y-4:y+5, x-4:x+5] = 0
+    if fault == "anchor":
+        images[-1][y+sign*22-4:y+sign*22+5, x-21:x-12] = (80, 195, 110)
+    if fault == "grass":
+        images[2][y+sign*13-4:y+sign*13+5, x-14:x-5] = 0
+    if fault == "ridge":
+        front = np.full(720, 600)
+        front[y] = x+13
+        monkeypatch.setattr(maps, "_western_line_frontier", lambda r: front)
+    if fault == "repeated":
+        frames[2].observations["repeated_pixels"] = True
+    if fault == "unverified":
+        frames[1].observations["battle"]["countdown_evidence"]["confidence"] = .7
+    if fault == "original":
+        images[0][y-4:y+5, x-4:x+5] = 0
+    movement = dict(matched_points=100, inliers=94 if fault == "weak" else 98, stationary=True,
+                    affine=[[1, 0, 2 if fault == "shift" else 0], [0, 1, 0]])
+    monkeypatch.setattr(sg, "measure_camera_motion", lambda *a, **kw: movement)
+    monkeypatch.setattr(sg, "image_at", dict(zip([f.screenshot_path for f in frames], images)).__getitem__)
+    if fault in ("", "mirrored"):
+        proof = sg.verify_support_ground(frames, points, side)
+        assert proof["points"] == points and proof["offsets"] == [[0, 0]]*4
+    else:
+        with pytest.raises(FlowError):
+            sg.verify_support_ground(frames, points, side)
+
+
+@pytest.mark.parametrize("fault", ["", "missing", "shifted", "interleaved", "event", "lost", "extra"])
+def test_completed_pair_is_recomputed_from_the_four_images(game, monkeypatch, tmp_path, fault):
+    from autococ import ground_review as g
+    from autococ.scout_review import Refused
+    d = metrics(game)["deployment"]
+    w, a = d["actions"][-2:]
+    paths = [w["before_frame"], w["after_frame"], "selected.png", a["before_frame"]]
+    d["evidence"].insert(d["evidence"].index(paths[-1]), paths[2])
+    proof = dict(frames=paths, points=a["points"], offsets=[[0, 0]]*4)
+    d["support_ground"] = deepcopy(proof)
+    events = []
+    def shot(path):
+        events.append(dict(kind="observation", frame=path))
+    def tap(path, point):
+        events.extend([dict(kind="tap", frame=path, point=point), dict(kind="input_returned")])
+    shot(paths[0])
+    for p in w["points"]:
+        tap(paths[0], p)
+    shot(paths[1])
+    cards = frame("z", 1, 10).observations["battle"]["slots"]
+    tap(paths[1], cards[3]["point"])
+    shot(paths[2])
+    events.append(dict(kind="hybrid_ground_reread", batch=6, frame=paths[2]))
+    shot(paths[3])
+    if fault != "missing":
+        events.append(dict(kind="hybrid_support_ground_verified", **deepcopy(proof)))
+    if fault == "event":
+        events[-1]["offsets"] = []
+    if fault == "interleaved":
+        shot("extra.png")
+    if fault == "extra":
+        events.append(dict(kind="input_returned"))
+    for p in a["points"]:
+        tap(paths[3], p)
+    shot(a["after_frame"])
+    if fault == "shifted":
+        events[-3]["point"] = [100, 100]
+    if fault == "lost":
+        del d["support_ground"]
+    monkeypatch.setattr(g.Evidence, "scout", lambda self, p: game.scout)
+    def snapshot(self, p, scene):
+        shot = frame(Path(p).stem, 1, 100, True)
+        self.views[p]["observations"] = shot.observations
+        return shot
+    monkeypatch.setattr(g.Evidence, "snapshot", snapshot)
+    monkeypatch.setattr(g, "ScreenshotRecognizer", lambda *args: game.recognizer)
+    monkeypatch.setattr(h, "_same_opponent", lambda *a, **k: None)
+    monkeypatch.setattr(h, "_confirm_card", lambda *a, **k: None)
+    monkeypatch.setattr(h, "image_at", lambda p: p)
+    monkeypatch.setattr(g, "_obscured", lambda *a: None)
+    monkeypatch.setattr(h, "verify_support_ground", lambda frames, pts, side: dict(
+        frames=[str(f.screenshot_path) for f in frames], points=pts, offsets=[[0, 0]]*4))
+    if fault:
+        with pytest.raises(Refused):
+            g.check_support(tmp_path, "run", d, events)
+    else:
+        g.check_support(tmp_path, "run", d, events)
+        assert not any("observations" in e for e in events)
+
+
 def test_ridge_veto_takes_precedence_over_earlier_grass_occlusion(monkeypatch):
     frontier = np.full(720, 500)
     monkeypatch.setattr(maps, "_western_line_frontier", lambda ridge: frontier)
