@@ -22,9 +22,9 @@ def available(root, reviewed):
           and not any((root/f"{STAGE}-{reviewed}-{suffix}.json").exists() for suffix in ("intent", "returned")))
     path = root/f"readonly-{reviewed}.json"
     if returned:
-        from .returned_ground import KIND, ZOOM_KIND
+        from .returned_ground import KINDS
         record = campaign.read(root/f"review-{reviewed}/receipt.json")
-        _need(record.get("kind") in (KIND, ZOOM_KIND) and record["run"] == reviewed
+        _need(record.get("kind") in KINDS and record["run"] == reviewed
               and re.fullmatch(campaign.RUN, record["origin"]["previous"])
               and not (root/f"replacement-{reviewed}.json").exists())
         path = root/f"retested-{record['origin']['previous']}.json"

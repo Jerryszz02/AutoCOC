@@ -1,4 +1,4 @@
-"""Reconcile a failed zoom or wizard selection after an independently confirmed natural return."""
+"""Reconcile a failed zoom or support deployment after an independently confirmed natural return."""
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -17,6 +17,27 @@ from .single_round import PRICE
 STAGE = "ground-reconcile"
 KIND = "returned_wizard_veto"
 ZOOM_KIND = "returned_zoom_deadline"
+SUPPORT_KIND = "returned_support_veto"
+KINDS = (KIND, ZOOM_KIND, SUPPORT_KIND)
+
+
+def _transition(view, reference, balances):
+    """Corroborate an unclassified return frame without making it actionable."""
+    from .home_evidence import RESOURCE_ROIS
+    from .vision import parse_resource_number
+
+    data = view["observations"]
+    _need(view["scene"] == "unknown" and view["confidence"] == 0 and data["buttons"] == []
+          and data["source_resolution"] == [2560, 1440] and data["baseline_resolution"] == [1280, 720]
+          and not any(data.get(k) for k in ("repeated_pixels", "star_bonus", "event_panel", "account_in_use",
+                                            "battle", "battle_reward", "battle_reward_claim", "surrender_dialog"))
+          and not re.search("验证|登录|维护|奖励|充值|购买|领取|宝箱|确认|放弃|重连|重试|其他设备",
+                            "".join("".join(t["text"].split()) for t in data["ocr"])))
+    for name, (left, top, right, bottom) in RESOURCE_ROIS.items():
+        rows = [t for t in data["ocr"] if t.get("bbox") and .9 <= t["confidence"] <= 1
+                and left <= t["bbox"][0] < t["bbox"][2] <= right and top <= t["bbox"][1] < t["bbox"][3] <= bottom]
+        _need(len(rows) == 1 and parse_resource_number(rows[0]["text"]) == balances[name])
+    recovery._check_home(reference, Path(view["frame"]).read_bytes())
 
 
 def _zoom_return(m, initial, final):
@@ -104,6 +125,7 @@ def replay(root, run, *, pending):
     initial, final = summary["initial"], summary["final"]
     calls = proof["hybrid_ai"]["records"]
     zoom = trial["reason"] == ZOOM_DEADLINE
+    support = trial["reason"] == GROUND_VETO and len(deploy["actions"]) == 5
     _need(data["run_id"] == run and data["events_path"] == str(log) and data["mode"] == "live"
           and data["profile"] == "daily" and data["failures"] == 1 and not proof["errors"]
           and data["battles_completed"] == data["goals_completed"] == 0 and re.fullmatch("[a-f0-9]{64}", source)
@@ -111,7 +133,7 @@ def replay(root, run, *, pending):
           and (launch["task"], launch["status"]) == ("launch", "succeeded")
           and (trial["task"], trial["status"]) == ("trial", "failed")
           and trial["reason"] == m["deployment_error"]
-          and (zoom or trial["reason"] == GROUND_VETO and len(deploy["actions"]) == 4)
+          and (zoom or support or trial["reason"] == GROUND_VETO and len(deploy["actions"]) == 4)
           and m["receipt_kind"] == "battle" and m["strategy"] == "edrag_hybrid"
           and m["resources_before"] == initial and m["resources_after"] == final
           and m["returned_home"] is True and m["inventory_reconciled"] is True and m["rounds_completed"] == 1
@@ -125,7 +147,8 @@ def replay(root, run, *, pending):
     campaign.verify_ledger(m, summary)
     if zoom:
         _zoom_return(m, initial, final)
-    placements = 0 if zoom else 13
+    placements = 0 if zoom else 15 if support else 13
+    _need(all(deploy[k] == placements for k in ("attempted_placements", "issued_placements", "deployed_units")))
     for i, call in enumerate(calls, 1):
         campaign._scout_call([call], deploy, m, offensive_actions=placements)
         _need(call["sequence"] == i and type(call["opponent"]) is int and call["opponent"] == 2-i)
@@ -142,23 +165,28 @@ def replay(root, run, *, pending):
           and events[-1]["kind"] == "task_result" and all(e["run"] == run for e in events)
           and all(a["time"] <= b["time"] for a, b in zip(events, events[1:]))
           and all(e["battle_id"] == m["battle_id"] for e in controls))
-    # The first confirmed village can end a zero-deployment run. Both
-    # independent closing pairs remain mandatory even with one in-run home.
-    homes = 1 if zoom and views[-2]["scene"] == "settlement" else 2
-    _settled(m, views[-(3+homes):-homes], controls[-3])
+    # A transition is never a verified village. Both independent closing
+    # pairs remain mandatory even when there is only one in-run home.
+    tail = 1 if zoom and views[-2]["scene"] == "settlement" else 2
+    _settled(m, views[-(3+tail):-tail], controls[-3])
     reference = campaign.reference_home().read_bytes()
-    for v in (views[0], *views[-homes:]):
+    homes = views[-tail:]
+    if support and homes[0]["scene"] == "unknown":
+        _transition(homes[0], reference, final)
+        homes = homes[1:]
+    for v in (views[0], *homes):
         frame = SceneSnapshot(v["scene"], v["confidence"], Path(v["frame"]), v["observations"])
         defense.home(frame, reference, initial if v is views[0] else final)
     replay_sequence = scout_sequence if zoom else support_sequence
     hashes = replay_sequence(root, run, m, views, controls)
     closing = _closing(folder, display, events[-1]["time"], reference, final, recognize=pending)
     _need(campaign.digest(report) == report_digest and campaign.digest(log) == events_digest)
-    return dict(kind=ZOOM_KIND if zoom else KIND, run=run, stage="short-1", passed=False, completed=False,
+    kind = ZOOM_KIND if zoom else SUPPORT_KIND if support else KIND
+    return dict(kind=kind, run=run, stage="short-1", passed=False, completed=False,
                 source=source, origin=origin, paid_searches=count, game_gold=PRICE*count, deployments=placements,
                 calls=count, gems_spent=0, initial=initial, final=final, display=display, closing=closing,
                 pending_sha256=marker, report_sha256=report_digest, events_sha256=events_digest,
-                return_frames=[campaign.digest(Path(v["frame"])) for v in views[-(3+homes):]],
+                return_frames=[campaign.digest(Path(v["frame"])) for v in views[-(3+tail):]],
                 **{"scout_frames" if zoom else "ground_frames": hashes})
 
 

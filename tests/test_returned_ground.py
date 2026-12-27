@@ -11,6 +11,43 @@ RUN = "20260508-112244-123456-11223344"
 PREVIOUS = "20260507-222122-321123-11223355"
 
 
+@pytest.mark.parametrize("fault", ["", "claim", "login", "button", "duplicate", "missing", "cost",
+                                   "repeat", "scene", "weak", "display", "account"])
+def test_transition_is_only_a_noninteractive_cross_check(tmp_path, monkeypatch, fault):
+    from autococ.home_evidence import RESOURCE_ROIS
+    rows = [dict(text=str(i+100), confidence=.94, bbox=roi) for i, roi in enumerate(RESOURCE_ROIS.values())]
+    balances = dict(zip(RESOURCE_ROIS, range(100, 104)))
+    obs = dict(ocr=rows, source_resolution=[2560, 1440], baseline_resolution=[1280, 720], buttons=[])
+    path = tmp_path/"transit.png"
+    path.write_bytes(b"wrong" if fault == "account" else b"home")
+    view = dict(frame=str(path), scene="village" if fault == "scene" else "unknown", confidence=0, observations=obs)
+    if fault == "claim":
+        obs["battle_reward_claim"] = True
+    if fault == "login":
+        rows.append(dict(text="登录 验证"))
+    if fault == "button":
+        obs["buttons"].append(dict(name="attack"))
+    if fault == "duplicate":
+        rows.append(rows[0])
+    if fault == "missing":
+        rows.pop()
+    if fault == "cost":
+        balances["gems"] -= 1
+    if fault == "repeat":
+        obs["repeated_pixels"] = True
+    if fault == "weak":
+        rows[0]["confidence"] = .89
+    if fault == "display":
+        obs["source_resolution"] = [1280, 720]
+    monkeypatch.setattr(review.recovery, "_check_home", lambda expected, got: review._need(expected == got))
+    if fault:
+        with pytest.raises(FlowError):
+            review._transition(view, b"home", balances)
+    else:
+        assert review._transition(view, b"home", balances) is None
+        assert view["scene"] == "unknown" and obs["buttons"] == []
+
+
 @pytest.mark.parametrize("fault", ["", "search", "gold", "gems", "percentage", "stars", "actions",
                                    "attempted_placements", "issued_placements", "deployed_units",
                                    "offensive_actions", "completed", "verified"])
@@ -118,9 +155,11 @@ def test_archive_never_replaces_a_marker_or_releases_unrelated_work(tmp_path, fa
             review.archive(root, record)
 
 
-@pytest.mark.parametrize("fault", ["", "zoom", "wrong_type", "previous", "newer", "consumed", "claimed", "touch", "changed"])
+@pytest.mark.parametrize("fault", ["", "zoom", "support", "wrong_type", "previous", "newer", "consumed", "claimed", "touch", "changed"])
 def test_archived_home_reload_requires_the_last_unconsumed_result(tmp_path, fault):
     root, folder, marker, record = prepared(tmp_path)
+    if fault == "support":
+        record["kind"] = review.SUPPORT_KIND
     if fault in ("zoom", "wrong_type"):
         record["kind"] = review.ZOOM_KIND if fault == "zoom" else "other"
     if fault == "previous":
@@ -131,7 +170,7 @@ def test_archived_home_reload_requires_the_last_unconsumed_result(tmp_path, faul
     if fault in ("newer", "claimed", "consumed", "touch"):
         {"newer": root/"readonly-new.json", "claimed": root/f"replacement-{RUN}.json",
          "consumed": root/f"home-idle-{RUN}-intent.json", "touch": root/f"run-{RUN}.json"}[fault].touch()
-    if fault not in ("", "zoom"):
+    if fault not in ("", "zoom", "support"):
         with pytest.raises(FlowError):
             home.available(root, RUN)
     else:

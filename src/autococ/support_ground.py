@@ -92,6 +92,36 @@ def _neighborhood(group):
     return [(x+i, y+j) for x, y in group for i in range(-1, 2) for j in range(-1, 2)]
 
 
+def _returned_camera(reference, images, offsets, hidden, visible, sign):
+    """After a one-pixel shake, compare the final terrain at the original coordinates."""
+    _need(offsets[-1] == (0, 0) and all(offset != (0, 0) for offset in offsets[1:3])
+          and images[-2][2][hidden[1], hidden[0]] < 220)
+    base = reference[0]
+    _need(np.array_equal(_patch(base, *visible), _patch(images[-1][0], *visible)))
+    j, i = np.mgrid[0:33, 0:33]
+    band = (i*i+j*j >= 16**2) & (i*i+j*j <= 32**2)
+    for x, y in (hidden, visible):
+        colors = base[y+sign*j, x-i]
+        centers = []
+        exact = band.copy()
+        for (image, grass, smooth), (dx, dy) in zip([reference, *images], [(0, 0), *offsets]):
+            u, v = x+dx, y+dy
+            _need(all(smooth[v+sign*round(.8*k), u-round(.6*k)] >= 220 for k in range(8, 29)))
+            delta = cv2.absdiff(image[v+sign*j, u-i], colors).max(axis=2)
+            exterior = band & (grass[v+sign*j, u-i] > 0)
+            _need(20*exterior.sum() >= 19*band.sum() and 3*(exterior & (delta <= 8)).sum() >= 2*band.sum())
+            if (dx, dy) == (0, 0):
+                exact &= exterior & (delta == 0)
+            centers.append(_patch(image, u, v))
+            if (x, y) == hidden and len(centers) >= 3:
+                _need(_patch(grass, u, v).mean() >= 50 and centers[-1].std(axis=(0, 1)).mean() >= 12
+                      and _changes(centers[-1], centers[0], 32) >= 41
+                      and _changes(centers[-1], centers[-2], 32) >= 41)
+        _need(20*exact.sum() >= 19*band.sum())
+        if (x, y) == hidden:
+            _need(_changes(centers[2], centers[-1], 32) >= 41)
+
+
 def _witness(frames, points, direction, size):
     _need(len(frames) == size and direction in ("A", "B") and len(points) == 2 and points[0] != points[1]
           and all(180 <= x <= 440 and 125 <= y <= 480 for x, y in points))
@@ -186,5 +216,9 @@ def verify_support_ground(frames, points, direction, *, boundary=None):
         validate_ground(image, _neighborhood(visible))
     validate_ground(images[0][0], _neighborhood(hidden))
     reference = _reference(boundary, frames, points)
-    _sector(reference, images, offsets, x, y, sign)
+    try:
+        _sector(reference, images, offsets, x, y, sign)
+    except ObscuredGrass:
+        _returned_camera(reference, images, offsets, (x, y), visible[0], sign)
+        proof["camera_returned"] = True
     return dict(proof, boundary=str(boundary.screenshot_path), obscured=[x, y])

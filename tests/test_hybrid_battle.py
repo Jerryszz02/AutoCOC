@@ -777,6 +777,65 @@ def test_single_obstruction_needs_stationary_prebattle_terrain(monkeypatch, faul
             sg.verify_support_ground(frames, points, side, boundary=None if fault == "no_reference" else edge)
 
 
+@pytest.mark.parametrize("case", ["ok", "upper", "drift", "still", "missing", "visible", "exterior",
+                                  "shifted", "grass", "static", "reappears", "both", "ridge", "late"])
+def test_support_when_camera_returns_needs_original_pixels_and_moving_cover(monkeypatch, case):
+    from autococ import support_ground as sg
+    side = "A" if case == "upper" else "B"
+    sign = -1 if side == "A" else 1
+    points = [[265, 236], [289, 218]] if side == "A" else [[265, 420], [289, 438]]
+    edge = frame("edge", 1, 10)
+    frames = [frame(f"return{i}", 10.+i*4, 154-i*4, True) for i in range(4)]
+    if case == "late":
+        frames[-1] = frame("late", 25., 139, True)
+    shifts = [(0, 0), (0, 0), (1, 1), (1, -1), (0, 0)]
+    if case == "drift":
+        shifts[-1] = (1, 0)
+    if case == "still":
+        shifts[2] = (0, 0)
+    ground = np.full((720, 1280, 3), [50, 165, 90], np.uint8)
+    images = [ground.copy() for _ in shifts]
+    a, b = points[0]
+    x, y = points[1]
+    # The wizard covers the horizontal strip but not the exterior diagonal.
+    images[2][y-2:y+3, x-13:x-7] = 0
+    for i, color in enumerate(([200, 100, 50], [120, 90, 110], [180, 60, 160]), 2):
+        images[i][y-3:y+4, x-3:x+4] = color
+    if case == "missing":
+        images[3][y-3:y+4, x-3:x+4] = ground[y-3:y+4, x-3:x+4]
+    if case == "visible":
+        images[-1][b, a] += 1
+    if case == "exterior":
+        images[-1][y-4:y+5, x-29:x-20] += 1
+    if case == "shifted":
+        images[3][y-32:y+33, x-32:x-6] = [80, 175, 100]
+    if case == "grass":
+        images[3][y+sign*23-4:y+sign*23+5, x-21:x-10] = 0
+    if case == "static":
+        images[4] = images[3].copy()
+    if case == "reappears":
+        images[4] = images[2].copy()
+    if case == "both":
+        images[4][b-3:b+4, a-3:a+4] = 0
+    if case == "ridge":
+        front = np.full(720, 600)
+        front[y] = x+13
+        monkeypatch.setattr(maps, "_western_line_frontier", lambda r: front)
+    paths = [f.screenshot_path for f in [edge, *frames]]
+    motion = dict(zip(paths, shifts))
+    monkeypatch.setattr(sg, "_offset", lambda first, other, points: motion[other])
+    registered = {p: np.roll(image, (dy, dx), axis=(0, 1))
+                  for p, image, (dx, dy) in zip(paths, images, shifts)}
+    monkeypatch.setattr(sg, "image_at", registered.__getitem__)
+    if case in ("ok", "upper"):
+        proof = sg.verify_support_ground(frames, points, side, boundary=edge)
+        assert proof["camera_returned"] is True and proof["points"] == points
+        assert proof["obscured"] == points[1] and proof["offsets"][-1] == [0, 0]
+    else:
+        with pytest.raises(FlowError):
+            sg.verify_support_ground(frames, points, side, boundary=edge)
+
+
 @pytest.mark.parametrize("fault", ["", "A", "ridge", "clock", "stale", "static", "edge", "spent",
                                    "both", "blocked", "exterior", "moved", "repeat", "flat", "no_change"])
 def test_wizard_requires_clear_history_and_registered_grass(monkeypatch, fault):
