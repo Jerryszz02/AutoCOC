@@ -8,9 +8,9 @@ import re
 import time
 
 from .clan_games_scene import (
-    TITLE, SCREEN, STATES, center, exact, field, norm, read_panel, rows, seconds,
+    TITLE, SCREEN, STATES, center, exact, field, intersects, norm, ratio, read_panel, rows, seconds,
 )
-from .errors import FlowError
+from .errors import FlowError, OCRError
 from .home_evidence import home_navigation_verified
 from .images import read_frame
 
@@ -168,6 +168,81 @@ def confirm_display_timer(frame, provider):
     return replace(frame, observations=data)
 
 
+def confirm_board_counters(frame, provider):
+    """Re-read weak counters on the non-actionable, uncalibrated icon board only."""
+    from .clan_games_scene import observed_board
+    import cv2
+    import numpy as np
+
+    data = frame.observations
+    if (frame.scene not in {"unknown", "goal_panel"}
+            or tuple(data.get("baseline_resolution", ())) != SCREEN[2:]
+            or tuple(data.get("source_resolution", ())) != (2560, 1440)
+            or not callable(getattr(provider, "recognize_line_image", None))
+            or not exact(frame, "部落竞赛", (135, 15, 360, 122))
+            or not exact(frame, "您的积分", (135, 607, 365, 680))):
+        return frame
+    entries = data["ocr"]
+    updates = {}
+    source = None
+    for roi, labels in [((135, 530, 365, 607), {"剩余时间：", "剩余时间:"}),
+                        ((135, 607, 365, 680), {"您的积分"})]:
+        hits = [(i, row) for i, row in enumerate(entries) if intersects(row["bbox"], roi)]
+        if len(hits) != 2:
+            return frame
+        (_, label), (i, value) = sorted(hits, key=lambda pair: pair[1]["bbox"][1])
+        if norm(label["text"]) not in labels or not .95 <= label["confidence"] <= 1:
+            return frame
+        if .95 <= value["confidence"] <= 1:
+            continue
+        l, t, r, b = value["bbox"]
+        old = norm(value["text"])
+        personal = "您的积分" in labels
+        if (not .85 <= value["confidence"] < .95
+                or not (roi[0] <= l < r <= roi[2] and roi[1] <= t < b <= roi[3])
+                or not (50 <= r-l <= 215 and 15 <= b-t <= 54)
+                or (personal and not re.fullmatch(r"[0-9,]+/[0-9,]+", old))):
+            return frame
+        if source is None:
+            source = read_frame(frame.screenshot_path)
+            if source is None or source.shape != (1440, 2560, 3):
+                return frame
+        patch = source[round(2*t):round(2*b), round(2*l):round(2*r)]
+        white = np.where(patch.min(axis=2) > 195, 255, 0).astype(np.uint8)
+        if not .04 <= np.mean(white > 0) <= .75:
+            return frame
+        try:
+            color = provider.recognize_line_image(patch)
+            binary = provider.recognize_line_image(white)
+            if (len(color) != 1 or len(binary) != 1
+                    or not all(.98 <= item.confidence <= 1 for item in (color[0], binary[0]))):
+                return frame
+            text = norm(color[0].text)
+            if text != norm(binary[0].text):
+                return frame
+            if personal:
+                parsed = ratio(text, "")
+                try:
+                    previous = ratio(old, "")
+                except FlowError:
+                    previous = None
+                # Never break a tie between two plausible numeric readings.
+                if previous is not None and parsed != previous:
+                    return frame
+            elif text != old or seconds(text) <= 0:
+                return frame
+        except (OCRError, FlowError, cv2.error, OSError, ValueError):
+            return frame
+        updates[i] = dict(value, text=text, confidence=min(color[0].confidence, binary[0].confidence))
+    if not updates:
+        return frame
+    candidate = replace(frame, observations=dict(data, ocr=[updates.get(i, original)
+                                                            for i, original in enumerate(entries)]))
+    # This fallback must never create a challenge or enable an action.
+    reading = observed_board(candidate)
+    return candidate if reading and reading.page == "board" and not reading.cards and not reading.challenge else frame
+
+
 def home(frame):
     return home_navigation_verified(frame) and frame.observations.get("village_type") == "home"
 
@@ -215,10 +290,16 @@ class Navigator:
                     or any(type(x) not in (int, float) or not math.isfinite(x) for x in box)
                     or BLOCKED.search(norm(row["text"])) and not _passive_banner(frame, norm(row["text"]), box)):
                 raise FlowError("Unsafe games screen")
-        checked = confirm_display_timer(frame, getattr(getattr(self.session, "recognizer", None), "provider", None))
+        provider = getattr(getattr(self.session, "recognizer", None), "provider", None)
+        checked = confirm_display_timer(frame, provider)
         if checked is not frame:
             self.session.event("games_timer_verified", frame=str(frame.screenshot_path))
             self.session.last_snapshot = checked
+        elif self.profile is None and getattr(self.session, "client_version", None) == "19.32.21":
+            checked = confirm_board_counters(frame, provider)
+            if checked is not frame:
+                self.session.event("games_counters_verified", frame=str(frame.screenshot_path))
+                self.session.last_snapshot = checked
         return checked
 
     def wait(self, label, predicate):
@@ -248,6 +329,7 @@ class Navigator:
                     checked = open_control(fresh)
                     if math.dist(point, checked) <= 3:
                         self.session.tap(self.anchored(fresh), checked, reason="View Clan Games")
+                        time.sleep(.65)
                         return self.wait("panel", panel)
                     point = checked
                 raise FlowError("Clan Games section moved during verification")
@@ -266,6 +348,9 @@ class Navigator:
         if not home(current):
             raise FlowError("Unconfirmed main village before games")
         self.session.tap(current, calendar_point(self.session, current), reason="Open event list")
+        # The initial zoom moves the passive gem banner outside its verified
+        # bounds. Let the panel settle before checking it, never relax BLOCKED.
+        time.sleep(.65)
         return self.find_games(self.wait("list", event_list))
 
     def read(self, frame):

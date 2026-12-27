@@ -1191,6 +1191,8 @@ def _search_price(snapshot: SceneSnapshot) -> int:
 
 def _candidate_identity(snapshot: SceneSnapshot) -> tuple:
     values = snapshot.observations.get("resources", {})
+    if _unverified_scout_amount(snapshot):
+        raise FlowError("Unconfirmed scout resource reading")
     if not isinstance(values, dict):
         raise FlowError("Candidate resources are unreadable")
     headings = set()
@@ -1205,6 +1207,12 @@ def _candidate_identity(snapshot: SceneSnapshot) -> tuple:
             if name:
                 headings.add(name)
     return tuple(values.get(resource) for resource in RESOURCES), tuple(headings) if len(headings) == 1 else ()
+
+
+def _unverified_scout_amount(snapshot: SceneSnapshot) -> bool:
+    evidence = snapshot.observations.get("resource_evidence") or {}
+    return any(isinstance(row, dict) and row.get("source") == "unverified_scout_amount"
+               for row in evidence.values())
 
 
 def _candidate_changed(previous: SceneSnapshot, current: SceneSnapshot) -> bool:
@@ -1228,7 +1236,8 @@ def _next_candidate(session: GameSession, previous: SceneSnapshot | None = None)
             raise FlowError("Next target did not become distinguishable from the previous candidate")
         snapshot = session.wait_for({"enemy_village"}, timeout_sec=remaining, label="battle-candidate")
         _require_scene(snapshot, {"enemy_village"})
-        if independent_filter and (previous is None or _candidate_changed(previous, snapshot)):
+        if independent_filter and (previous is None or _unverified_scout_amount(snapshot)
+                                   or _candidate_changed(previous, snapshot)):
             stable = _wait_for_clear_scout(session, snapshot, deadline)
             # Only enabled thresholds decide which resources must be readable.
             # A newly read field alone does not prove a paid target transition.
@@ -1237,7 +1246,7 @@ def _next_candidate(session: GameSession, previous: SceneSnapshot | None = None)
         values = snapshot.observations.get("resources", {})
         readable = (isinstance(values, dict) and snapshot.observations.get("resource_source") == "enemy_available"
                     and all(type(values.get(name)) is int and values[name] >= 0 for name in ("gold", "elixir")))
-        if readable and (previous is None or _candidate_changed(previous, snapshot)):
+        if readable and not _unverified_scout_amount(snapshot) and (previous is None or _candidate_changed(previous, snapshot)):
             snapshot = _wait_for_clear_scout(session, snapshot, deadline)
             values = snapshot.observations.get("resources", {})
             if (snapshot.observations.get("resource_source") == "enemy_available" and isinstance(values, dict)
@@ -1253,14 +1262,21 @@ def _wait_for_clear_scout(session: GameSession, snapshot: SceneSnapshot, deadlin
 
     previous_clear = None
     toolbar_rereads = 0
+    amount_rereads = 0
     while True:
         session.check_deadline()
         if time.monotonic() >= deadline:
             raise FlowError("Scout camera deadline exceeded before a clear stable map")
         _require_scene(snapshot, {"enemy_village"})
         cloud = measure_cloud_cover(snapshot.screenshot_path)
+        disputed = _unverified_scout_amount(snapshot)
+        if disputed and not cloud["obscured"]:
+            if amount_rereads >= 2:
+                raise FlowError("Unconfirmed scout resource reading")
+            amount_rereads += 1
+            session.event("scout_amount_reread", attempt=amount_rereads, frame=str(snapshot.screenshot_path))
         motion = None
-        if not cloud["obscured"] and previous_clear is not None:
+        if not cloud["obscured"] and not disputed and previous_clear is not None:
             motion = measure_camera_motion(previous_clear.screenshot_path, snapshot.screenshot_path)
         ready = motion is not None and motion["stationary"] is True
         session.event("scout_camera_readiness", frame=str(snapshot.screenshot_path), cloud=cloud,
@@ -1284,7 +1300,7 @@ def _wait_for_clear_scout(session: GameSession, snapshot: SceneSnapshot, deadlin
             if getattr(getattr(session.config, "battle", None), "strategy", None) == "edrag_hybrid":
                 session.hybrid_previous_scout = previous_clear
             return snapshot
-        previous_clear = None if cloud["obscured"] else snapshot
+        previous_clear = None if cloud["obscured"] or disputed else snapshot
         time.sleep(min(session.config.runtime.poll_interval_sec, 1, max(0, deadline-time.monotonic())))
         remaining = deadline-time.monotonic()
         if remaining <= 0:

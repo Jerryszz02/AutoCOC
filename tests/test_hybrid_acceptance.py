@@ -569,6 +569,44 @@ def test_ordinary_search_footer_never_authorizes_a_claim(config, monkeypatch):
     assert len(clicks) == 1
 
 
+@pytest.mark.parametrize("fault", ["none", "version", "point", "duplicate", "low", "claim", "extra",
+                                    "button", "payment", "received", "invalid_time", "board", "mode"])
+def test_passive_chest_clock_is_local_to_regular_menu(config, monkeypatch, fault):
+    timer = dict(text="13小时 58分钟后刷新2个新宝箱", bbox=[808, 580, 1079, 606], confidence=.999)
+    data = dict(mode="regular", buttons=[{"name": "find_match_regular", "point": [180, 210], "text": "find"},
+                                         {"name": "edit_army", "point": [340, 215], "text": "edit"}],
+                ocr=[dict(text="胜利之星奖励", bbox=[239, 658, 340, 682]),
+                     dict(text="下次奖励倒计时：15小时3分钟"), timer])
+    if fault == "claim":
+        timer["text"] += "领取"
+    elif fault == "low":
+        timer["confidence"] = .96
+    elif fault == "point":
+        timer["bbox"] = [305, 180, 600, 215]
+    elif fault == "duplicate":
+        data["ocr"].append(timer.copy())
+    elif fault == "extra":
+        data["buttons"].append({"name": "open", "text": "打开"})
+    elif fault == "payment":
+        data["ocr"].append({"text": "购买"})
+    elif fault == "button":
+        data["buttons"][0]["text"] = timer["text"]
+    elif fault == "received":
+        data["ocr"].append({"text": "已收到宝箱"})
+    elif fault == "invalid_time":
+        timer["text"] = "14小时60分钟后刷新2个新宝箱"
+    elif fault == "mode":
+        data["mode"] = "other"
+    session, calls = session_for(config, monkeypatch, "search", data, board=fault == "board")
+    session.client_version = "unknown" if fault == "version" else "19.32.21"
+    if fault == "none":
+        assert session.observe().scene == "search"
+    else:
+        with pytest.raises(gate.Refused):
+            session.observe()
+    assert not calls
+
+
 @pytest.mark.parametrize("stage", ["short-1", "old-01", "new-01"])
 @pytest.mark.parametrize("fault", ["none", "calls", "money", "pending", "duplicate", "strategy", "wrong_battle",
                                    "out_of_order", "wrong_point"])

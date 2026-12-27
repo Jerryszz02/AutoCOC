@@ -719,7 +719,7 @@ class ScreenshotRecognizer:
             observations["resource_evidence"] = settlement["evidence"]["loot"]
             observations["resource_source"] = "settlement_gained"
         elif scene in {SCENE_ENEMY_VILLAGE, SCENE_BATTLE} and battle_details:
-            resources, evidence = self._enemy_resources(path, texts, resolution)
+            resources, evidence = self._enemy_resources(path, texts, resolution, scout=scene == SCENE_ENEMY_VILLAGE)
             observations["resources"] = resources
             observations["resource_evidence"] = evidence
             observations["resource_source"] = "enemy_available" if scene == SCENE_ENEMY_VILLAGE else "enemy_remaining"
@@ -1397,12 +1397,15 @@ class ScreenshotRecognizer:
                 "input_white_fraction": white_fraction, "coordinate_resolution": [1280, 720]}
 
     def _enemy_resources(
-        self, path: Path, texts: list[OCRText], resolution: tuple[int, int],
+        self, path: Path, texts: list[OCRText], resolution: tuple[int, int], *, scout: bool = False,
     ) -> tuple[dict[str, int | None], dict[str, object]]:
         import cv2
         import numpy as np
 
-        image = cv2.resize(read_frame(path, cv2.IMREAD_COLOR), (1280, 720), interpolation=cv2.INTER_AREA)
+        native = read_frame(path, cv2.IMREAD_COLOR)
+        image = cv2.resize(native, (1280, 720), interpolation=cv2.INTER_AREA)
+        verify_native = (scout and self.client_version == "19.32.21" and resolution == (2560, 1440)
+                         and native.shape == (1440, 2560, 3))
         values: dict[str, int | None] = {"gold": None, "elixir": None, "dark_elixir": None, "gems": None}
         evidence: dict[str, object] = {}
         # These offsets follow the actual icon crops, including the smaller dark
@@ -1446,6 +1449,7 @@ class ScreenshotRecognizer:
                     "confidence": float(score), "template": str(template_path)}
             roi = (left + offsets[0], top + offsets[1], left + offsets[2], top + offsets[3])
             candidates = []
+            adjacent = []
             for item in texts:
                 if item.bbox is None or parse_resource_number(item.text) is None:
                     continue
@@ -1457,7 +1461,15 @@ class ScreenshotRecognizer:
                         and roi[0] - 3 <= l < r <= roi[2] and 20 <= b - t <= 34
                         and abs((t + b) / 2 - (top + center_offset)) <= 4):
                     candidates.append(item)
+                elif (verify_native and self.ocr_config.confidence_threshold <= item.confidence <= 1
+                      and roi[0]-6 <= l < r <= roi[2] and 20 <= b-t <= 34
+                      and abs((t+b)/2 - (top+center_offset)) <= 6):
+                    adjacent.append(item)
             source = "full_ocr"
+            # A slightly shifted box may nominate a region, never an amount.
+            # Confirm every such row, even with a high original confidence.
+            if not candidates and adjacent:
+                candidates, source = adjacent, "adjacent_row"
             if not candidates:
                 read_line = getattr(self.provider, "recognize_line", None)
                 if read_line is not None:
@@ -1471,14 +1483,72 @@ class ScreenshotRecognizer:
             # neither magnitude nor OCR confidence determines which is the loot.
             if len(candidates) == 1:
                 item = candidates[0]
-                if source == "full_ocr":
+                detail = {}
+                if source != "line_roi":
                     box = scale_box(item.bbox, from_resolution=self.baseline_resolution, to_resolution=(1280, 720))
                     if box[0] > roi[0] + 10:
                         continue
+                else:
+                    box = (roi[0], roi[1]-2, roi[2], roi[3]+5)
+                if verify_native and (source != "full_ocr" or item.confidence < .95):
+                    detail["original"] = dict(asdict(item), source=source)
+                    confirmed = self._confirm_scout_amount(native, box, item, trim=source == "line_roi")
+                    if confirmed is None:
+                        # A disputed dark-elixir value must not become a
+                        # missing optional amount and bypass opponent checks.
+                        evidence[name] = dict(detail, source="unverified_scout_amount", resource_icon=icon)
+                        continue
+                    item, reads = confirmed
+                    source = "native_scout_amount"
+                    detail["native_reads"] = reads
                 values[name] = parse_resource_number(item.text)
-                evidence[name] = {**asdict(item), "source": source, "resource_icon": icon,
+                evidence[name] = {**asdict(item), **detail, "source": source, "resource_icon": icon,
                                   "line_roi_at_1280x720": roi}
         return values, evidence
+
+    def _confirm_scout_amount(self, image, box, original, *, trim=False):
+        """Resolve a weak, icon-anchored scout amount before filtering or comparing targets."""
+        import cv2
+        import numpy as np
+
+        read = getattr(self.provider, "recognize_line_image", None)
+        if not callable(read):
+            return None
+        l, t, r, b = (2*n for n in box)
+        patch = image[t:b, l:r]
+        white = (patch.min(axis=2) > 195).astype(np.uint8) * 255
+        glyphs = sorted((int(x), int(y), int(w), int(h))
+                        for x, y, w, h, area in cv2.connectedComponentsWithStats(white)[2][1:]
+                        if h >= 20 and area >= 100)
+        if (not 1 <= len(glyphs) <= 9 or len(glyphs) != len(re.sub(r"\D", "", original.text))
+                or glyphs[0][0] > (24 if trim else 36)
+                or any(not (0 < x and x+w < r-l and 0 < y and y+h < b-t and 7 <= w <= 34 and 24 <= h <= 36)
+                       for x, y, w, h in glyphs)
+                or any(not 0 <= x-a-w <= 25 or abs(y-z) > 5
+                       for (a, z, w, _), (x, y, _, _) in zip(glyphs, glyphs[1:]))):
+            return None
+        if trim:
+            x, _, w, _ = glyphs[-1]
+            patch, white = patch[:, :x+w+12], white[:, :x+w+12]
+        reads = []
+        for view in (patch, white):
+            try:
+                rows = read(view)
+            except (OCRError, cv2.error, OSError, ValueError):
+                return None
+            if len(rows) != 1 or not max(.90, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1:
+                return None
+            raw = rows[0].text.strip()
+            if not re.fullmatch(r"(?:0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:[ ,.，][0-9]{3})+)", raw):
+                return None
+            digits = re.sub(r"\D", "", raw)
+            if len(digits) != len(glyphs) or reads and reads[0]["digits"] != digits:
+                return None
+            reads.append(dict(digits=digits, confidence=rows[0].confidence))
+        confidence = min(row["confidence"] for row in reads)
+        if int(digits) != parse_resource_number(original.text) and (original.confidence >= .90 or confidence < .98):
+            return None
+        return OCRText(digits, confidence, original.bbox), reads
 
     def _native_amount(self, path, center, right, *, hud=False):
         """Count bright glyphs next to a verified HUD/loot icon before line OCR."""

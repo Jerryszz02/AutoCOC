@@ -108,6 +108,75 @@ class EnemyResourceTests(unittest.TestCase):
         self.assertEqual(evidence["gold"]["source"], "line_roi")
         self.assertEqual(evidence["gold"]["bbox"], (60, 96, 224, 122))
 
+    def weak_scout(self, name="dark_elixir", *, glyph_count=5, confidence=.77, scout=True):
+        self.write_hud(resolution=(2560, 1440))
+        self.recognizer.client_version = "19.32.21"
+        y = {"gold": 98, "elixir": 136, "dark_elixir": 172}[name]
+        image = cv2.imread(str(self.path))
+        for i in range(glyph_count):
+            start = 132 + 28*i
+            image[2*y+13:2*y+43, start:start+19] = 255
+        cv2.imwrite(str(self.path), image)
+        row = OCRText("120 04", confidence, (61, y, 141, y+30))
+        return self.recognizer._enemy_resources(self.path, [row], (2560, 1440), scout=scout)
+
+    def test_scout_checks_color_and_glyphs_for_each_weak_amount(self):
+        for name in ("gold", "elixir", "dark_elixir"):
+            with self.subTest(resource=name):
+                read = self.provider.recognize_line_image
+                read.reset_mock()
+                read.side_effect = [[OCRText("12304", .999)], [OCRText("12 304", .992)]]
+                values, evidence = self.weak_scout(name)
+                self.assertEqual(values[name], 12304)
+                self.assertEqual(evidence[name]["source"], "native_scout_amount")
+                self.assertEqual(evidence[name]["original"]["text"], "120 04")
+                self.assertEqual([args.args[0].ndim for args in read.call_args_list], [3, 2])
+                self.assertEqual(len(evidence[name]["native_reads"]), 2)
+
+    def test_uncorroborated_amount_cannot_be_used_as_scout_identity(self):
+        for a, b, options in [
+            (OCRText("12304", .999), OCRText("12305", .999), {}),
+            (OCRText("12304", .979), OCRText("12304", .999), {}),
+            (OCRText("12304", .999), OCRText("12304", .999), dict(confidence=.93)),
+            (OCRText("12304", .999), OCRText("12304", .999), dict(glyph_count=4)),
+            (OCRText("1230", .999), OCRText("1230", .999), {}),
+            (OCRText("123:04", .999), OCRText("123:04", .999), {}),
+            (OCRText("12304", float("nan")), OCRText("12304", .999), {}),
+        ]:
+            with self.subTest(a=a, b=b, **options):
+                self.provider.recognize_line_image.side_effect = [[a], [b]]
+                values, evidence = self.weak_scout(**options)
+                self.assertIsNone(values["dark_elixir"])
+                self.assertEqual(evidence["dark_elixir"]["source"], "unverified_scout_amount")
+
+    def test_active_battles_and_strong_reads_never_correct_from_the_crop(self):
+        for options in [dict(scout=False), dict(confidence=.99)]:
+            values, evidence = self.weak_scout(**options)
+            self.assertEqual(values["dark_elixir"], 12004)
+            self.assertEqual(evidence["dark_elixir"]["source"], "full_ocr")
+        self.provider.recognize_line_image.assert_not_called()
+
+    def test_adjacent_row_needs_both_local_reads_even_if_original_is_strong(self):
+        self.weak_scout(confidence=.99)
+        row = OCRText("12304", .999, (56, 172, 141, 202))
+        for second in ("12304", "12309"):
+            with self.subTest(second=second):
+                self.provider.recognize_line_image.side_effect = [[OCRText("12304", .99)], [OCRText(second, .99)]]
+                values, evidence = self.recognizer._enemy_resources(self.path, [row], (2560, 1440), scout=True)
+                self.assertEqual(values["dark_elixir"], 12304 if second == "12304" else None)
+                self.assertEqual(evidence["dark_elixir"]["original"]["source"], "adjacent_row")
+
+    def test_line_fallback_cannot_append_a_background_digit(self):
+        self.weak_scout(confidence=.99)
+        for amount in ("12304", "123046"):
+            with self.subTest(amount=amount):
+                self.provider.recognize_line.side_effect = lambda _, box: (
+                    [OCRText(amount, .999, box)] if box[1] == 344 else [])
+                self.provider.recognize_line_image.side_effect = [[OCRText("12304", .99)], [OCRText("12 304", .99)]]
+                values, evidence = self.recognizer._enemy_resources(self.path, [], (2560, 1440), scout=True)
+                self.assertEqual(values["dark_elixir"], 12304 if amount == "12304" else None)
+                self.assertEqual(evidence["dark_elixir"]["original"]["source"], "line_roi")
+
     def test_inspected_live_frame_and_recorded_ocr_regression(self):
         run = ROOT / "reports/20260923-012829-323923-b0c8cf92"
         path = run / "frames/00010-battle-candidate.png"

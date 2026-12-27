@@ -79,6 +79,119 @@ def write_readonly(root, token):
                                                     evidence=c.digest(sample)))
 
 
+FAILED = "20261225-010101-000000-12345678"
+FRESH = "f" * 32
+
+
+def unpaid_menu(root, fault=""):
+    write_readonly(root, FRESH)
+    old = root/FAILED
+    (old/"frames").mkdir(parents=True)
+    start, end = old/"frames/home.png", old/"frames/menu.png"
+    start.write_bytes(b"home")
+    if fault != "missing":
+        end.write_bytes(b"menu")
+    inventory = dict(gold=70000, elixir=500, dark_elixir=70, gems=3)
+    reason = "奖励、弹窗或异常画面，停止验收"
+    metrics = dict(receipt_kind="battle", search_count=0, searches=[], search_cost_gold=0, search_cost_elixir=0,
+                   confirmed_search_cost_gold=0, search_cost_dark_elixir=0, resources_before=inventory,
+                   strategy="edrag_hybrid", deployment=None, settlement_observed=None)
+    if fault == "paid":
+        metrics["confirmed_search_cost_gold"] = 1800
+    if fault == "receipt":
+        metrics["searches"].append({"search": 1})
+    origin = SOURCE if fault == "same" else "b"*64
+    summary = dict(core_complete=False, completed=["launch"], initial=inventory, final=None)
+    p = dict(errors=[], hybrid_ai=dict(records=[{}] if fault == "model" else []),
+             source_fingerprint_sha256=origin, single_round=summary)
+    tasks = [dict(task="launch", status="succeeded"), dict(task="trial", status="failed", reason=reason, metrics=metrics)]
+    c.prior._save(root/f"run-{FAILED}.json", dict(run_id=FAILED, events_path=str(old/"events.jsonl"),
+                  mode="live", profile="daily", failures=1, goals_completed=0, battles_completed=0,
+                  provenance=p, task_results=tasks))
+    c.prior._save(root/"short-1.reserved.json", c.slice_for("short-1"))
+    c.prior._save(root/"short-1.result.json", dict(stage="short-1", passed=False, run=FAILED))
+    point = [82, 628]
+    button = dict(name="attack", point=point)
+    village = dict(resources=inventory, buttons=[button], village_type="home")
+    menu = dict(mode="regular", search_cost_gold=1900 if fault == "price" else 1800,
+                buttons=[dict(name="find_match_regular"), dict(name="edit_army")],
+                ocr=[dict(text="12小时10分钟后刷新2个新宝箱", bbox=[800, 570, 1100, 603], confidence=.99),
+                     dict(text="胜利之星奖励")])
+    if fault == "extra":
+        menu["buttons"].append(dict(name="claim"))
+    if fault == "popup":
+        menu["ocr"].append(dict(text="领取奖励"))
+    transport = dict(operation="tap", input_id=1, point=[164, 1256])
+    events = [dict(kind="session_connected", client_version="19.32.22" if fault == "version" else "19.32.21",
+                   transport="mumu_native"), dict(kind="single_checkpoint"), dict(kind="task_result"),
+              dict(kind="single_checkpoint"),
+              dict(kind="observation", frame=str(start), scene="village", observations=village),
+              dict(kind="tap", scene="village", frame=str(start), point=point, reason="Recognized attack: 图标"),
+              dict(kind="input_prepared", **transport), dict(kind="input_returned", simulated=False, **transport),
+              dict(kind="observation", frame=str(end), scene="search", confidence=.9, observations=menu),
+              dict(kind="acceptance_stop", reason=reason), dict(kind="task_result")]
+    if fault == "input":
+        events.insert(8, dict(kind="swipe"))
+    if fault == "unknown":
+        events[7]["kind"] = "input_unknown"
+    if fault == "point":
+        events[7]["point"] = [500, 700]
+    def log(folder, start_time, rows):
+        (folder/"events.jsonl").write_text("".join(json.dumps(dict(e, time=i+start_time, run=folder.name))+"\n"
+                                                  for i, e in enumerate(rows)), encoding="utf-8")
+    log(old, 1, events)
+    folder = root/f"readonly-{FRESH}"
+    current = [dict(kind="session_connected", client_version="19.32.21")]
+    for i in range(1, 3):
+        values = inventory if i == 1 or fault != "balance" else dict(inventory, gold=68200)
+        current.append(dict(kind="observation", frame=str(folder/f"frames/{i:05}-readonly.png"), scene="village",
+                            observations=dict(village_type="home", resources=values)))
+    log(folder, 0 if fault == "stale" else 30, current)
+    return root
+
+
+@pytest.mark.parametrize("fault", ["balance", "paid", "receipt", "input", "unknown", "point", "popup", "model",
+                                   "price", "version", "same", "stale", "extra", "missing"])
+def test_reject_uncertain_or_spent_menu(config, fault):
+    root = unpaid_menu(c.directory(), fault)
+    with pytest.raises(c.REFUSED):
+        c.check_history(root, c.slice_for("short-1"), FRESH, AI, SOURCE, Decimal(".80"), FAILED)
+    assert not (root/"short-1.continuation.json").exists()
+
+
+def test_one_explicit_continuation_without_refund(config, monkeypatch):
+    root = unpaid_menu(c.directory())
+    first, second = c.slice_for("short-1"), c.slice_for("short-2")
+    before = [c.digest(path) for path in sorted(root.glob("short-1.*"))]
+
+    def check(plan=first, reviewed=FRESH, unpaid=FAILED, ai=AI):
+        return c.check_history(root, plan, reviewed, ai, SOURCE, Decimal(".80"), unpaid)
+
+    assert check() == Decimal("1.00")
+    for opts in [dict(unpaid=None), dict(unpaid="bad"), dict(plan=second), dict(ai=replace(AI, max_cost_cny=.95))]:
+        with pytest.raises(c.REFUSED):
+            check(**opts)
+    c.prior._save(root/"short-1.continuation.json", c._unpaid_proof(root, FAILED, FRESH, SOURCE))
+    with pytest.raises(c.REFUSED):
+        check()
+    with pytest.raises(c.REFUSED):
+        check(second, "ok", None)
+    receipt = dict(passed=True, source=SOURCE, run="ok", stage="short-1")
+    c.prior._save(root/"short-1.continued.json", receipt)
+    monkeypatch.setattr(c, "audit", lambda *args: receipt)
+    assert check(second, "ok", None) == Decimal("1.10")
+    assert before == [c.digest(root/f"short-1.{kind}.json") for kind in ("reserved", "result")]
+    (root/FAILED/"frames/home.png").write_bytes(b"changed")
+    with pytest.raises(c.REFUSED):
+        check(second, "ok", None)
+
+
+@pytest.mark.parametrize("stage", ["readonly", "board", "short-2", "old-01"])
+def test_continuation_is_never_another_stage(config, stage):
+    with pytest.raises(c.REFUSED):
+        c.run(stage, config, check_ledger=True, unpaid=FAILED)
+
+
 def test_order_history_and_total_cost_are_rechecked(config, monkeypatch):
     root = c.directory()
     root.mkdir(parents=True)
@@ -253,24 +366,33 @@ def test_crash_marker_is_not_a_stale_os_lock(config):
         pytest.fail("interrupted trial bypassed")
 
 
-def test_synthetic_failed_stage_cannot_be_run_again(config, monkeypatch):
+@pytest.mark.parametrize("continued", [False, True])
+def test_synthetic_failed_stage_cannot_be_run_again(config, monkeypatch, continued):
     root = c.directory()
     root.mkdir(parents=True)
     cfg, _ = c.prepare(config, "short-1", "", True)
     monkeypatch.setattr(c, "historical", lambda _: Decimal(".80"))
     monkeypatch.setattr(c.prior, "_key", lambda *_a, **_kw: None)
     monkeypatch.setattr(c, "offline", lambda cfg: dict(fingerprint=SOURCE, blockers=[]))
-    token = "a"*32
-    write_readonly(root, token)
+    if continued:
+        unpaid_menu(root)
+        original = c.digest(root/"short-1.result.json")
+    else:
+        write_readonly(root, FRESH)
     runs = []
     def failed(self, routine):
         runs.append(routine)
         return SimpleNamespace(run_id="failed", failures=1)
     monkeypatch.setattr(c.TrialRunner, "run_routine", failed)
     def invoke():
-        return c.run("short-1", config, reviewed=token, live=True, allow_scout=True)
+        return c.run("short-1", config, reviewed=FRESH, live=True, allow_scout=True,
+                     unpaid=FAILED if continued else None)
     assert invoke()["passed"] is False
     with pytest.raises(c.REFUSED):
         invoke()
     assert len(runs) == 1 and c.read(root/"short-1.reserved.json") == c.slice_for("short-1")
     assert not (root/"active.lock").exists()
+    if continued:
+        assert c.digest(root/"short-1.result.json") == original
+        assert c.read(root/"short-1.continuation.json")["unpaid"] == FAILED
+        assert c.read(root/"short-1.continued.json") == dict(stage="short-1", passed=False, run="failed")

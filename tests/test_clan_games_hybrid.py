@@ -265,6 +265,19 @@ def test_passive_header_does_not_allow_payment_or_misplaced_banner(replay, monke
     assert replay.actions == ["Open event list"]
 
 
+def test_initial_event_zoom_settles_before_the_first_list_capture(replay, monkeypatch):
+    settled = []
+    ready = listing()
+    moving = _first_events() + [entry("1宝石哥布林研究工人", [180, 346, 357, 372])]
+    monkeypatch.setattr(nav.time, "sleep", lambda sec: settled.append((tuple(replay.actions), sec)))
+    monkeypatch.setitem(Replay.observe.__globals__, "listing",
+                        lambda: ready if any(a == ("Open event list",) and s >= .5
+                                             for a, s in settled) else moving)
+    assert replay.run("read_only")["reason"] == "board_read"
+    assert replay.actions.count("Open event list") == 1
+    assert replay.actions.count("View Clan Games") == 1
+
+
 def test_scroll_stops_on_unchanged_listing(replay, monkeypatch):
     first, swipes = _first_events(), []
     monkeypatch.setitem(Replay.observe.__globals__, "listing", lambda: first)
