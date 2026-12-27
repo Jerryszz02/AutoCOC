@@ -354,6 +354,86 @@ def test_active_timer_restored_before_next_batch(game):
     assert game.labels.count("hybrid-support-check") == 3
 
 
+@pytest.mark.parametrize("phase", ["selected", "consumption"])
+def test_shifted_card_is_observed_again_without_repeating_input(game, monkeypatch, phase):
+    shifted = False
+
+    def motion(before, after, **kwargs):
+        nonlocal shifted
+        if not shifted and game.labels[-1] == "hybrid-" + phase:
+            shifted = True
+            raise h._TransientShift("shifted")
+        return True
+
+    monkeypatch.setattr(h, "_motion", motion)
+    result = metrics(game)
+    assert h.verified_hybrid_battle(result)
+    assert game.labels.count("hybrid-" + phase + "-reread") == 1
+    assert len(game.placements) == 17 and game.selections == [unit for unit, _ in h.ROSTER]
+    assert game.ticket.requests == 1
+
+
+@pytest.mark.parametrize("fault", ["none", "missing", "conflict", "changed", "repeated", "wrong",
+                                    "stop", "late", "uncertain", "intervening", "attempt", "unknown"])
+def test_selected_card_reread_needs_new_full_evidence(game, monkeypatch, fault):
+    def interfere(label, f):
+        hud = f.observations["battle"]
+        if label == "hybrid-selected":
+            hud["countdown_seconds"] = None
+            if fault == "conflict":
+                hud["slots"][1]["count"] = 2
+        if label != "hybrid-selected-reread":
+            return
+        if fault == "missing":
+            hud["countdown_seconds"] = None
+        if fault == "changed":
+            hud["slots"][1]["count"] = 2
+        if fault == "repeated":
+            f.observations["repeated_pixels"] = True
+        if fault == "wrong":
+            hud["phase"] = "scout"
+        if fault == "intervening":
+            game.action_count += 1
+        if fault == "attempt":
+            game._input_attempt_generation = 1
+        if fault == "unknown":
+            game._uncertain_input = True
+        if fault == "stop":
+            game.stopped = True
+        if fault == "late":
+            h.time.sleep(200)
+
+    game.override = interfere
+    if fault == "uncertain":
+        def moving(*args, **kw):
+            if game.labels[-1] == "hybrid-selected":
+                raise FlowError("uncertain map")
+            return True
+        monkeypatch.setattr(h, "_motion", moving)
+    if fault == "none":
+        assert h.verified_hybrid_battle(metrics(game))
+        assert game.labels.count("hybrid-selected-reread") == 3
+        assert len(game.placements) == 17
+        return
+    with pytest.raises(StopRequested if fault == "stop" else DeploymentError):
+        game.run()
+    assert game.labels.count("hybrid-selected-reread") == int(fault not in {"conflict", "uncertain"})
+    assert len(game.placements) == 10 and game.selections == ["electro_dragon", "healer"]
+
+
+@pytest.mark.parametrize("delta,inliers,error", [(3.1, 95, h._TransientShift), (3.1, 75, FlowError),
+                                                 (4.0, 95, FlowError), (20., 95, FlowError)])
+def test_only_small_well_tracked_active_shifts_can_be_reread(monkeypatch, delta, inliers, error):
+    fit = {"matched_points": 100, "inliers": inliers, "stationary": True,
+           "affine": [[1., 0., delta], [0., 1., 0.]]}
+    monkeypatch.setattr(h, "measure_camera_motion", lambda *a, **k: fit)
+    start = frame("scout", 96., 24)
+    for active in (True, False):
+        with pytest.raises(FlowError) as ex:
+            h._motion(start, frame("new", 120., 140, active=active))
+        assert type(ex.value) is (error if active else FlowError)
+
+
 def test_no_late_next_or_scout_exit(game):
     game.click = lambda *args: pytest.fail("expired preview click")
     game.wait_for = lambda *a, **k: frame("active", 101., 180, True)

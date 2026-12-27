@@ -44,6 +44,16 @@ $h = Join-Path $HOME '.autococ\hybrid-acceptance-20261225'
 - `tool_compare.py` 检查缺例、重复、源摘要和变换参数，输出 `index.html` 和 `summary.json`。网页链接只在本机有效。首目录为基线，其余为同版本重复运行。`repeat_differences` 不含耗时差异。
 - `tool_review.py` 对一份本机日常报告生成动作时间线和核账摘要。检查 `input_prepared`、`input_returned`、`input_unknown` 与观察帧、选卡、缩放、每批消耗和回村结果。传输返回只表示设备调用已返回。`returned_inputs` 列出正常返回的编号，`unknown_inputs` 列出设备调用异常的编号，`unpaired` 列出准备后缺少结果事件的编号。只要有异常、缺少结果或没有返回记录，`transport` 就是 `unknown`。旧报告缺失的发出状态不可据后续画面补写。`first_failure` 是首个失败任务下标，具体原因需回看原任务、事件和对应帧。
 
+## 用已有画面一次排查多个环节
+
+```powershell
+.\.venv\Scripts\python.exe scripts/tool_chain.py --manifest reports/hybrid-samples/manifest.json --out reports/chain-01 --active
+```
+
+只看部分场次可加 `--cases 3 8`，编号从 1 开始。使用尚不存在的输出目录。脚本检查原图摘要，在 `checks.jsonl` 分别记录缩放、对手、兵栏、计时、落点和可选的历史选卡及消耗检查，`summary.json` 汇总次数。缺图或前置条件缺失会单独标明。即使某个检查失败，仍会独立检查其余可用证据。旧四批样本无法证明六批投放中的中间兵数，也不能作为实机通关凭据。
+
+战斗中，选卡后暂时缺少倒计时，或选卡、投放后地图发生高匹配度的小幅位移时，最多额外观察一次。原画面必须能核实兵数。新画面仍需通过地图、对手、时间和兵栏检查，期间不得出现新输入或未知回执。原时限不延长，不补点，不重发模型请求。
+
 ## 本机回归结果
 
 | 输入 | 原失败版本或主线 | 本次 |
