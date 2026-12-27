@@ -271,6 +271,52 @@ def test_scout_clock_corroboration_never_extends_window(monkeypatch, fault):
         assert hud == saved and not events
 
 
+@pytest.mark.parametrize("fault", ["", "label", "missing", "other", "geometry", "drift", "moved", "gap",
+                                   "count", "digits", "single", "first", "gray", "white", "weak", "epoch"])
+def test_missing_timer_box_needs_three_matching_current_reads(monkeypatch, fault):
+    from autococ import images
+    from autococ.ocr import OCRText
+    f = frame("clock", 107., 13)
+    hud = f.observations["battle"]
+    hud.pop("countdown_evidence")
+    hud.pop("countdown_seconds")
+    label = dict(text="开战倒计时", bbox=[582, 12, 681, 39], confidence=.98 if fault == "label" else .999)
+    f.observations.update(source_resolution=[2560, 1440], baseline_resolution=[1280, 720], ocr=[label])
+    if fault == "missing":
+        f.observations["ocr"] = []
+    if fault == "other":
+        f.observations["ocr"].append(dict(label, text="12秒"))
+    if fault == "geometry":
+        label["bbox"][0] = 540
+    if fault == "epoch":
+        f.observations["observed_at_monotonic"] = 98.
+    image = np.zeros((1440, 2560, 3), np.uint8)
+    for i in range(2 if fault == "count" else 3):
+        x = (1196 if fault == "moved" else 1230) + i*(38 if fault == "gap" else 26)
+        image[87:137, x:x+20] = 255
+    monkeypatch.setattr(images, "read_frame", lambda path: image)
+    events, reads = [], []
+    def recognize(view):
+        name = ("first", "gray", "white")[len(reads)]
+        reads.append(view.ndim)
+        text = {"digits": "13", "single": "9秒", name: "12秒"}.get(fault, "13秒")
+        return [OCRText(text, .96 if fault == "weak" and name == "gray" else .99)]
+    session = SimpleNamespace(recognizer=SimpleNamespace(provider=SimpleNamespace(recognize_line_image=recognize)),
+                              client_version="19.32.21", event=lambda name, **kw: events.append(kw))
+    window = h.Window(118.5 if fault == "drift" else 119.5, 114.5, 100., 20)
+    before = deepcopy(hud)
+    h._verify_scout_clock(session, f, window)
+    if fault:
+        assert hud == before and not events
+    else:
+        assert reads == [3, 2, 2] and events == [dict(frame=str(f.screenshot_path), seconds=13, scores=[.99]*3)]
+        assert h._remaining_seconds(f) == 13
+        assert hud["countdown_evidence"]["timer"]["source"] == "triple_scout_clock"
+        monkeypatch.setattr(h.time, "monotonic", lambda: 110.)
+        window.tighten(f)
+        assert (window.expires, window.deadline) == (119.5, 114.5)
+
+
 class Ticket:
     ready = 102.
     delay = 0.

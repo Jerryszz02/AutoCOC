@@ -6,6 +6,20 @@ import pytest
 from autococ import scout_review as s
 
 
+def test_clock_replay_never_changes_the_input_event(tmp_path, monkeypatch):
+    path = tmp_path/"zoom.png"
+    path.write_bytes(b"original")
+    view = dict(frame=str(path), time=1, scene="enemy_village", confidence=.98,
+                observations=dict(battle=dict(phase="scout")))
+    monkeypatch.setattr(s.battle, "_clear_view", lambda _: None)
+    monkeypatch.setattr(s.battle, "_roster", lambda _: [])
+    for _ in range(3):
+        snap = s.Evidence(tmp_path, [view], []).scout(str(path))
+        assert "countdown_seconds" not in snap.observations["battle"]
+        snap.observations["battle"]["countdown_seconds"] = 13
+    assert view["observations"] == dict(battle=dict(phase="scout"))
+
+
 @pytest.mark.parametrize("fault", ["", "early", "missing", "reset", "tap", "unverified", "wrong_frame",
                                    "clock", "skew", "camera", "duplicate", "late", "select"])
 def test_zoom_deadline_needs_the_untapped_last_zoom_and_a_fresh_clock(tmp_path, monkeypatch, fault):
