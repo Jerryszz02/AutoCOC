@@ -148,9 +148,10 @@ def _preview(frame):
 
 
 def _same_name_pixels(scout, frame, first, second):
-    """Verify one dropped letter or an isolated weak scout substitution from the complete strip."""
+    """Corroborate a single scout OCR discrepancy against the complete name strip."""
     import cv2
     import numpy as np
+    import unicodedata
     from .images import read_frame
 
     short, long = sorted((first, second), key=len)
@@ -159,12 +160,18 @@ def _same_name_pixels(scout, frame, first, second):
                   and len(changes) == 1 and all(c.isalpha() for c in changes[0])
                   and changes[0][0].isascii() != changes[0][1].isascii()
                   and (first.isascii() or second.isascii()))
-    if not substitute and (len(short) < 4 or len(long) != len(short)+1 or len(long) > 32
+    punctuation = (scout.scene == frame.scene == "enemy_village"
+                   and 4 <= len(short) < 32 and len(long) == len(short)+1
+                   and short.isalnum() and long.isascii()
+                   and any(long[:i] + long[i+1:] == short and unicodedata.category(long[i]) == "Po"
+                           for i in (0, len(long)-1)))
+    if not (substitute or punctuation) and (len(short) < 4 or len(long) != len(short)+1 or len(long) > 32
             or not any("a" <= char <= "z" and long[:i]+long[i+1:] == short
                        for i, char in enumerate(long))):
         return False
     masks, boxes, scores = [], [], []
-    start, threshold = (116, 248) if substitute else (140, 255)
+    start = 116 if substitute or punctuation else 140
+    threshold = 248 if substitute else 255
     for view in (scout, frame):
         info = view.observations
         if (view.scene not in {"enemy_village", "battle"} or info.get("repeated_pixels")
@@ -175,7 +182,7 @@ def _same_name_pixels(scout, frame, first, second):
         rows = [row for row in info.get("ocr", []) if row.get("bbox")
                 and 40 <= row["bbox"][0] < 360 and 0 <= sum(row["bbox"][1::2]) <= 80
                 and .85 <= row.get("confidence", 0) <= 1]
-        if len(rows) != 1 or not substitute and rows[0]["confidence"] < .90:
+        if len(rows) != 1 or not (substitute or punctuation) and rows[0]["confidence"] < .90:
             return False
         scores.append(rows[0]["confidence"])
         box = rows[0]["bbox"]
@@ -194,14 +201,27 @@ def _same_name_pixels(scout, frame, first, second):
         if (len(x) < 1000 or x.min() <= 0 or x.max() >= brightness.shape[1]-1 or y.max()-y.min() < 20
                 or x.min()+start < 2*l or x.max()+start >= 2*r or y.min()+12 < 2*t or y.max()+12 >= 2*b):
             return False
-        if substitute:
+        if substitute or punctuation:
             ink = (brightness >= threshold).astype(np.uint8)
             components = [row for row in cv2.connectedComponentsWithStats(ink)[2][1:] if row[4] >= 70]
-            if (len(components) != len(first) or any(row[3] < 20 for row in components)
-                    or sum(int(row[4]) for row in components) != len(x)):
+            if len(components) != len(short) or any(row[3] < 20 for row in components):
                 return False
+            if substitute and sum(int(row[4]) for row in components) != len(x):
+                return False
+            if punctuation:
+                # Dots over letters can be detached. A real leading or trailing
+                # mark, however small, cannot be part of the alphanumeric run.
+                left = min(c[0] for c in components)
+                right = max(c[0]+c[2] for c in components)
+                if (left < 4 or right+4 > brightness.shape[1] or x.min() < left or x.max() >= right
+                        or np.any(brightness[:, :left-3] >= 230)
+                        or np.any(brightness[:, right+3:] >= 230)):
+                    return False
         masks.append(brightness)
     a, b = masks
+    if punctuation:
+        return (max(scores) >= .90 and np.array_equal(a == 255, b == 255)
+                and int(cv2.absdiff(a, b)[np.maximum(a, b) >= 230].max()) <= 3)
     if substitute:
         return (min(scores) < .90 and max(scores) >= .96
                 and np.array_equal(a >= threshold, b >= threshold)

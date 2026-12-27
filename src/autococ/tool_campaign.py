@@ -19,7 +19,7 @@ from .ground_review import GROUND_VETO, ground_sequence
 from .hybrid_battle import verified_hybrid_battle
 from .preflight import offline
 from .queue_lock import live_guard
-from .scout_review import MISSING_CLOCK, MODEL_SKIP, NO_LINE, scout_sequence
+from .scout_review import HEADER_CHANGED, MISSING_CLOCK, MODEL_SKIP, NO_LINE, scout_sequence
 from .routine_config import TaskSpec, GoalConfig, RoutineConfig
 from .single_round import (PRICE, ROOT, ROSTER, SingleRunner, RoundSession, inventory,
                            prepare_queue, verified_battle)
@@ -657,8 +657,9 @@ def _failed_scout(root, step, run):
     first_tap = trial["reason"] == "Active hybrid timer not verified"
     ground = trial["reason"] == GROUND_VETO
     disputed = trial["reason"] == "Unconfirmed scout resource reading"
-    heading = trial["reason"] == "Opponent changed"
-    sequence = trial["reason"] in (MISSING_CLOCK, NO_LINE, MODEL_SKIP)
+    heading = trial["reason"] == HEADER_CHANGED and "minimum_zoom" not in deploy
+    sequence = trial["reason"] in (MISSING_CLOCK, NO_LINE, MODEL_SKIP) or (
+        trial["reason"] == HEADER_CHANGED and not heading)
     count = metrics["search_count"] if sequence else 1
     if type(count) is not int or count not in (1, 2):
         raise REFUSED("搜敌次数不符")
