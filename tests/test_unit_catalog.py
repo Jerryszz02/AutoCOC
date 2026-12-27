@@ -17,6 +17,47 @@ from autococ.vision import ScreenshotRecognizer
 
 
 class UnitCatalogTests(unittest.TestCase):
+    def test_battle_portrait_cache_checks_pixels_template_and_version_each_time(self):
+        from autococ import unit_catalog as catalog
+        cached = catalog._portrait_cached
+        cached.cache_clear()
+        self.addCleanup(cached.cache_clear)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root/"face.png"
+            rng = np.random.default_rng(714)
+            image = rng.integers(0, 256, size=(126, 90, 3), dtype=np.uint8)
+            path.write_bytes(cv2.imencode(".png", image[40:76, 20:60])[1].tobytes())
+            entry = dict(unit_id="electro_dragon", client_version="19.32.21", version_code=190032022,
+                         template_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), surface="battle", path=path.name)
+            manifest = dict(client="19.32.21", version_code=190032022, templates=[entry])
+
+            def read(threshold=.94):
+                with patch.object(catalog, "template_manifest", return_value=manifest):
+                    return recognize_card_identity(image, (0, 0, 90, 126), "troop", root=root,
+                                                   threshold=threshold, client_version="19.32.21")
+
+            first = read()
+            self.assertEqual(first["unit_id"], "electro_dragon")
+            first["evidence"].clear()
+            image[:20] = 0  # A changed count header is outside the matched portrait.
+            self.assertTrue(read()["evidence"])
+            self.assertIsNone(read(1.01)["unit_id"])
+            self.assertEqual(cached.cache_info().hits, 2)
+            image[30, 10, 1] ^= 1
+            read()
+            self.assertEqual(cached.cache_info().misses, 2)
+            entry["version_code"] += 1
+            self.assertIsNone(read()["unit_id"])
+            entry["version_code"] -= 1
+            path.write_bytes(cv2.imencode(".png", 255-image[40:76, 20:60])[1].tobytes())
+            self.assertIsNone(read()["unit_id"])
+            self.assertEqual(cached.cache_info().hits, 2)
+            entry["template_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertIsNone(read()["unit_id"])
+            self.assertEqual(cached.cache_info().misses, 3)
+            self.assertEqual(cached.cache_info().maxsize, 192)
+
     def test_18_647_5_identity_samples_reject_wrong_entry_version_code_or_hash(self):
         root = Path(__file__).parents[1]
         path = root / "tests/fixtures/army_current_18_647_5_initial.png"
