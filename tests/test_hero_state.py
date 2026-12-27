@@ -1,3 +1,4 @@
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -8,8 +9,13 @@ import json
 import cv2
 import numpy as np
 
-from autococ.hero_state import (_current_warden_gray_card_topology, _match,
+from autococ.hero_state import (TEMPLATES, _current_warden_gray_card_topology, _match,
                                 locate_current_deployed_hero_card, recognize_hero_state)
+
+
+# The September samples are the source for the 18.600.7 phase templates.
+read_legacy_hero = partial(recognize_hero_state, client_version="18.600.7")
+read_legacy_warden = partial(read_legacy_hero, unit_id="grand_warden")
 
 
 class HeroStateTests(unittest.TestCase):
@@ -499,6 +505,8 @@ class HeroStateTests(unittest.TestCase):
         self.assertIsNone(state["evidence"]["health_bar"])
         ready = state["evidence"]["ability_ready"]
         self.assertEqual(ready["phase_portrait"]["phase"], "ready")
+        self.assertEqual(ready["low_hp"]["frame_span"], [508, 572, 583, 583])
+        self.assertEqual(ready["low_hp"]["fill_bbox"], [510, 574, 513, 581])
         self.assertGreaterEqual(ready["phase_portrait"]["confidence"], .9)
         self.assertGreaterEqual(ready["active_equipment"]["confidence"], .9)
         self.assertGreaterEqual(ready["card_book_glow"]["confidence"], .9)
@@ -529,7 +537,10 @@ class HeroStateTests(unittest.TestCase):
 
     def test_low_health_ready_fails_when_any_independent_anchor_is_destroyed(self) -> None:
         original = cv2.imdecode(np.fromfile(self.low_health_fixture("ready"), dtype=np.uint8), cv2.IMREAD_COLOR)
-        regions = {"phase_portrait": (545, 598, 581, 627),
+        regions = {"hp_top": (509, 572, 582, 573), "hp_bottom": (509, 582, 582, 583),
+                   "hp_left": (508, 574, 510, 581), "hp_right": (581, 574, 583, 581),
+                   "hp_fill": (510, 574, 513, 581),
+                   "phase_portrait": (545, 598, 581, 627),
                    "active_equipment": (507, 532, 541, 563),
                    "card_book_glow": (520, 651, 580, 677)}
         with TemporaryDirectory() as directory:
@@ -657,15 +668,15 @@ class HeroStateTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "changed.png"
             cv2.imencode(".png", image)[1].tofile(path)
-            return recognize_hero_state(path, self.slot)
+            return read_legacy_warden(path, self.slot)
 
     def baseline_image(self) -> np.ndarray:
         return cv2.resize(cv2.imdecode(np.fromfile(self.fixture(4), dtype=np.uint8), cv2.IMREAD_COLOR),
                           (1280, 720), interpolation=cv2.INTER_AREA)
 
     def test_white_selection_is_separate_from_deployment_and_ability(self) -> None:
-        before = recognize_hero_state(self.fixture(1), self.slot)
-        selected = recognize_hero_state(self.fixture(2), self.slot)
+        before = read_legacy_warden(self.fixture(1), self.slot)
+        selected = read_legacy_warden(self.fixture(2), self.slot)
         self.assertFalse(before["selected"])
         self.assertTrue(selected["selected"])
         self.assertEqual(selected["state"], "selected")
@@ -675,10 +686,19 @@ class HeroStateTests(unittest.TestCase):
             self.assertIsNone(result["ability_used"])
             self.assertIsNone(result["defeated"])
 
+    def test_legacy_ready_frame_requires_both_version_and_identity(self) -> None:
+        path = self.fixture(4)
+        for kwargs in ({}, {"unit_id": "grand_warden"}, {"client_version": "18.600.7"}):
+            with self.subTest(kwargs=kwargs):
+                result = recognize_hero_state(path, self.slot, **kwargs)
+                self.assertEqual(result["evidence"]["reason"], "current_frame_hero_identity_unverified")
+                self.assertIsNone(result["deployed"])
+                self.assertIsNone(result["ability_ready"])
+
     def test_both_stable_deployed_frames_have_health_and_warden_ready_evidence(self) -> None:
         for number in (3, 4):
             with self.subTest(frame=number):
-                result = recognize_hero_state(self.fixture(number), self.slot)
+                result = read_legacy_warden(self.fixture(number), self.slot)
                 self.assertTrue(result["deployed"])
                 self.assertTrue(result["ability_ready"])
                 self.assertFalse(result["selected"])
@@ -693,29 +713,34 @@ class HeroStateTests(unittest.TestCase):
         path = self.root / "reports/20260923-021847-763016-3632dc81/frames/00015-deploy-support-selected.png"
         if not path.is_file():
             self.skipTest("Optional older selected-hero negative is absent")
-        result = recognize_hero_state(path, self.slot)
+        result = read_legacy_warden(path, self.slot)
         self.assertTrue(result["selected"])
         self.assertIsNone(result["deployed"])
         self.assertIsNone(result["ability_ready"])
 
-    def test_intermediate_selection_animation_is_identified_without_deployment(self) -> None:
+    def test_intermediate_selection_pet_cannot_replace_missing_portrait(self) -> None:
         path = self.root / "reports/20260924-003409-344711-0e4a3e7a/frames/00024-deploy-support-selected.png"
         if not path.is_file():
             self.skipTest("Optional intermediate selected-hero fixture is absent")
-        result = recognize_hero_state(path, [502, 595, 590, 711])
-        self.assertTrue(result["selected"])
-        self.assertEqual(result["evidence"]["pet_anchor"]["scale"], 1.05)
+        image = cv2.resize(cv2.imread(str(path)), (1280, 720), interpolation=cv2.INTER_AREA)
+        pet = _match(image, TEMPLATES / "battle_hero_pet_0.png", (487, 560, 552, 650),
+                     (1.0, 1.05, 1.1), mask_kind="pet")
+        self.assertEqual(pet["scale"], 1.05)
+        result = read_legacy_warden(path, [502, 595, 590, 711])
+        self.assertEqual(result["evidence"]["reason"], "current_frame_hero_identity_unverified")
+        self.assertIsNone(result["selected"])
         self.assertIsNone(result["deployed"])
         self.assertIsNone(result["ability_ready"])
 
     def test_deployed_pet_icons_over_map_background_still_require_health(self) -> None:
         folder = self.root / "reports/20260924-004347-675110-2e2b80bd/frames"
-        for number, slot in ((31, [599, 595, 687, 711]), (35, [696, 595, 784, 711])):
+        for number, hero, slot in ((31, "barbarian_king", [599, 595, 687, 711]),
+                                   (35, "minion_prince", [696, 595, 784, 711])):
             with self.subTest(frame=number):
                 paths = list(folder.glob(f"{number:05d}-*.png"))
                 if not paths:
                     self.skipTest("Optional varied-background hero fixture is absent")
-                result = recognize_hero_state(paths[0], slot)
+                result = read_legacy_hero(paths[0], slot, unit_id=hero)
                 self.assertTrue(result["deployed"])
                 self.assertEqual(result["evidence"]["pet_anchor"]["comparison"], "opaque_pet_foreground")
                 self.assertIsNot(result["ability_used"], True)
@@ -723,8 +748,8 @@ class HeroStateTests(unittest.TestCase):
                 image[567:585, slot[0]:slot[2]] = (25, 25, 25)
                 with TemporaryDirectory() as directory:
                     path = Path(directory) / "missing-health.png"
-                    cv2.imwrite(str(path), image)
-                    self.assertIsNone(recognize_hero_state(path, slot)["deployed"])
+                    cv2.imencode(".png", image)[1].tofile(path)
+                    self.assertIsNone(read_legacy_hero(path, slot, unit_id=hero)["deployed"])
 
     def test_green_patch_without_dark_hp_frame_is_not_deployment(self) -> None:
         image = self.baseline_image()
@@ -747,12 +772,12 @@ class HeroStateTests(unittest.TestCase):
         folder = self.root / "reports/live-20260922/warden-activate-023930/frames"
         if not folder.is_dir():
             self.skipTest("Optional controlled ability-use fixture is absent")
-        before = recognize_hero_state(folder / "00001-before.png", self.slot)
+        before = read_legacy_warden(folder / "00001-before.png", self.slot)
         self.assertTrue(before["ability_ready"])
         self.assertFalse(before["ability_used"])
         for number in (3, 4):
             with self.subTest(frame=number):
-                result = recognize_hero_state(folder / f"{number:05d}-after-ability.png", self.slot)
+                result = read_legacy_warden(folder / f"{number:05d}-after-ability.png", self.slot)
                 self.assertEqual(result["state"], "ability_used")
                 self.assertTrue(result["deployed"])
                 self.assertTrue(result["ability_used"])
@@ -765,7 +790,7 @@ class HeroStateTests(unittest.TestCase):
         path = self.root / "reports/live-20260922/warden-activate-023930/frames/00002-after-ability.png"
         if not path.is_file():
             self.skipTest("Optional ability-flash fixture is absent")
-        result = recognize_hero_state(path, self.slot)
+        result = read_legacy_warden(path, self.slot)
         self.assertIsNone(result["ability_ready"])
         self.assertIsNone(result["ability_used"])
         self.assertIsNone(result["defeated"])
@@ -785,16 +810,27 @@ class HeroStateTests(unittest.TestCase):
 
     def test_active_book_alone_without_warden_card_glow_is_not_ready(self) -> None:
         image = self.baseline_image()
-        image[631:680, 603:685] = (70, 60, 80)
+        # Leave the phase portrait (through row 645) intact.
+        image[646:680, 603:685] = (70, 60, 80)
         result = self.changed(image)
         self.assertTrue(result["deployed"])
         self.assertIsNone(result["ability_ready"])
 
     def test_other_heroes_do_not_inherit_warden_ability_state(self) -> None:
-        for slot in ([696, 595, 784, 711], [792, 595, 881, 711], [889, 595, 978, 711]):
+        for hero, slot in (("barbarian_king", [696, 595, 784, 711]),
+                           ("minion_prince", [792, 595, 881, 711]),
+                           ("archer_queen", [889, 595, 978, 711])):
             with self.subTest(slot=slot):
-                result = recognize_hero_state(self.fixture(4), slot)
-                self.assertIn("pet_anchor", result["evidence"])
+                result = read_legacy_hero(self.fixture(4), slot, unit_id=hero)
+                if hero == "barbarian_king":
+                    # This animation still shows the pet, without a verified portrait.
+                    pet = _match(self.baseline_image(), TEMPLATES / "battle_hero_pet_1.png",
+                                 (681, 560, 746, 650), (1.0, 1.05, 1.1), mask_kind="pet")
+                    self.assertIsNotNone(pet)
+                    self.assertEqual(result["evidence"]["reason"], "current_frame_hero_identity_unverified")
+                    self.assertIsNone(result["deployed"])
+                else:
+                    self.assertIn("pet_anchor", result["evidence"])
                 self.assertIsNone(result["ability_ready"])
                 self.assertIsNone(result["ability_used"])
 
@@ -805,7 +841,7 @@ class HeroStateTests(unittest.TestCase):
                 paths = list(folder.glob(f"{number:05d}-*.png"))
                 if not paths:
                     self.skipTest("Optional Warden glow-animation fixture is absent")
-                result = recognize_hero_state(paths[0], [502, 595, 591, 711])
+                result = read_legacy_warden(paths[0], [502, 595, 591, 711])
                 self.assertTrue(result["deployed"])
                 self.assertTrue(result["ability_ready"])
                 self.assertFalse(result["ability_used"])
@@ -816,12 +852,12 @@ class HeroStateTests(unittest.TestCase):
         result = self.changed(np.zeros((720, 1280, 3), dtype=np.uint8))
         self.assertEqual(result["state"], "unknown")
         self.assertIsNone(result["deployed"])
-        result = recognize_hero_state(self.fixture(4), [500, 300, 700, 500])
+        result = read_legacy_warden(self.fixture(4), [500, 300, 700, 500])
         self.assertEqual(result["state"], "unknown")
         self.assertIsNone(result["deployed"])
 
     def test_source_and_coordinate_scaling_preserve_state(self) -> None:
-        result = recognize_hero_state(self.fixture(4), [1198, 1190, 1376, 1422], baseline_resolution=(2560, 1440))
+        result = read_legacy_warden(self.fixture(4), [1198, 1190, 1376, 1422], baseline_resolution=(2560, 1440))
         self.assertTrue(result["ability_ready"])
         resized = self.changed(self.baseline_image())
         self.assertTrue(resized["ability_ready"])
@@ -840,13 +876,14 @@ class SampledHeroAbilityTests(unittest.TestCase):
         return paths[0]
 
     def read(self, number, left, image=None):
+        hero, = [name for name, x, _, _ in self.cases if x == left]
         slot = [left, 595, left + 89, 711]
         if image is None:
-            return recognize_hero_state(self.fixture(number), slot)
+            return read_legacy_hero(self.fixture(number), slot, unit_id=hero)
         with TemporaryDirectory() as directory:
             path = Path(directory) / "changed.png"
-            cv2.imwrite(str(path), image)
-            return recognize_hero_state(path, slot)
+            cv2.imencode(".png", image)[1].tofile(path)
+            return read_legacy_hero(path, slot, unit_id=hero)
 
     def image(self, number):
         return cv2.resize(cv2.imread(str(self.fixture(number))), (1280, 720), interpolation=cv2.INTER_AREA)
@@ -904,7 +941,11 @@ class SampledHeroAbilityTests(unittest.TestCase):
                     image = self.image(number)
                     image[y0:y1, left + x0:left + x1] = 25
                     state = self.read(number, left, image)
-                    self.assertTrue(state["deployed"])
+                    if name.endswith("portrait"):
+                        self.assertEqual(state["evidence"]["reason"], "current_frame_hero_identity_unverified")
+                        self.assertIsNone(state["deployed"])
+                    else:
+                        self.assertTrue(state["deployed"])
                     self.assertIsNone(state["ability_ready"])
                     self.assertIsNone(state["ability_used"])
 
