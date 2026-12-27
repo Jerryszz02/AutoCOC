@@ -133,6 +133,30 @@ class EnemyResourceTests(unittest.TestCase):
                 self.assertEqual([args.args[0].ndim for args in read.call_args_list], [3, 2])
                 self.assertEqual(len(evidence[name]["native_reads"]), 2)
 
+    def test_missing_separator_needs_three_matching_reads_and_one_complete_native_format(self):
+        image = np.zeros((64, 300, 3), np.uint8)
+        read = self.provider.recognize_line_image
+        for left, right, original, quality, count, ok in [
+            ("1234,567", "1,234,567", "1234567", .96, 7, True),
+            ("1234567", "1 234567", "1 234 567", .95, 7, True),
+            ("1234,567", "1,234,568", "1234567", .99, 7, False),
+            ("1234,567", "1,234,567", "1234568", .99, 7, False),
+            ("1234,567", "1,234,567", "1234567", .94, 7, False),
+            ("1234,567", "1,234567", "1234567", .99, 7, False),
+            ("12345,67", "1234567", "1234567", .99, 7, False),
+            ("1234-567", "1234567", "1234567", .99, 7, False),
+            ("1234,567", "1234567", "1234567", .99, 6, False),
+        ]:
+            with self.subTest(left=left, right=right, original=original, quality=quality):
+                image.fill(0)
+                for i in range(count):
+
+                    image[13:43, 10+28*i:29+28*i] = 255
+                read.side_effect = [[OCRText(left, quality)], [OCRText(right, .99)]]
+                box = (0, 0, 150, 32)
+                result = self.recognizer._confirm_scout_amount(image, box, OCRText(original, .93, box))
+                self.assertEqual(result[0].text if result else None, "1234567" if ok else None)
+
     def test_uncorroborated_amount_cannot_be_used_as_scout_identity(self):
         for a, b, options in [
             (OCRText("12304", .999), OCRText("12305", .999), {}),
