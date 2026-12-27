@@ -272,6 +272,7 @@ class DeepSeekClient:
     def _run(self, ticket, path, args, record):
         usage = {}
         outcome = "invalid request"
+        response_part = None
         try:
             from .deepseek_protocol import RULE_VERSION, prepare, parse, decode
 
@@ -314,8 +315,10 @@ class DeepSeekClient:
             ticket.remaining()
             outcome = "invalid response"
             record["phase"] = "parse"
+            response_part = "envelope"
             response = decode(raw)
             if "usage" in response:
+                response_part = "usage"
                 info = response["usage"]
                 prompt, completion = info["prompt_tokens"], info["completion_tokens"]
                 if (type(prompt) is not int or type(completion) is not int
@@ -324,7 +327,11 @@ class DeepSeekClient:
                     raise FlowError("unexpected usage")
                 usage = dict(prompt_tokens=prompt, completion_tokens=completion,
                              estimated_cny=(prompt * 2 + completion * 8) / 1_000_000)
-            result = validate(parse(response))
+            response_part = "message"
+            answer = parse(response)
+            response_part = "schema"
+            result = validate(answer)
+            response_part = None
             ticket.remaining()
             record["phase"] = "validated"
             ticket._value = result
@@ -332,6 +339,8 @@ class DeepSeekClient:
         except Exception:
             # Neither transport exceptions nor model-controlled text are printable evidence.
             outcome = ticket._inactive() or outcome
+            if outcome == "invalid response" and response_part is not None:
+                record["rejected_part"] = response_part
         finally:
             ticket._error = outcome
             if ticket.http_status is not None:

@@ -224,6 +224,33 @@ class EnemyResourceTests(unittest.TestCase):
                 if narrow != "12304" or quality < .98:
                     self.assertEqual(evidence["dark_elixir"]["source"], "unverified_scout_amount")
 
+    def test_suffix_with_one_weak_colour_read_needs_two_strong_glyph_reads(self):
+        self.weak_scout(confidence=.99)
+        for fault in ("", "weak", "binary", "clash", "tight_colour", "tight_binary", "digit", "extra",
+                      "missing", "format", "exception", "other", "nan"):
+            with self.subTest(fault=fault):
+                original = "12305ab" if fault == "other" else "12304ab"
+                self.provider.recognize_line.side_effect = lambda _, box: (
+                    [OCRText(original, .86, box)] if box[1] == 344 else [])
+                wide = [OCRText("12 304", .94 if fault == "weak" else .96)]
+                binary = [OCRText("12 305" if fault == "clash" else "12 304", .97 if fault == "binary" else .99)]
+                colour = [OCRText("12304", .97 if fault == "tight_colour" else .99)]
+                tight = [OCRText({"digit": "12305", "format": "1 2304"}.get(fault, "12 304"),
+                                 {"tight_binary": .97, "nan": float("nan")}.get(fault, .99))]
+                read = self.provider.recognize_line_image
+                read.reset_mock()
+                read.side_effect = [wide, binary, colour, {"extra": tight*2, "missing": [],
+                                                          "exception": ValueError()}.get(fault, tight)]
+                values, evidence = self.recognizer._enemy_resources(self.path, [], (2560, 1440), scout=True)
+                self.assertEqual(values["dark_elixir"], None if fault else 12304)
+                if not fault:
+                    self.assertEqual([c.args[0].ndim for c in read.call_args_list], [3, 2, 3, 2])
+                    self.assertEqual(read.call_args_list[-1].args[0].shape, (42, 143))
+                    self.assertEqual(len(evidence["dark_elixir"]["native_reads"]), 4)
+                    self.assertEqual(evidence["dark_elixir"]["confidence"], .99)
+                else:
+                    self.assertEqual(evidence["dark_elixir"]["source"], "unverified_scout_amount")
+
     def test_inspected_live_frame_and_recorded_ocr_regression(self):
         run = ROOT / "reports/20260923-012829-323923-b0c8cf92"
         path = run / "frames/00010-battle-candidate.png"
