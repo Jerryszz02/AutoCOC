@@ -536,6 +536,45 @@ def test_only_confirmed_zoom_and_card_selection_can_precede_scout_failure(config
             c.check_history(root, plan, NEXT, AI, FIXED, Decimal(".80"), replace_failed=PAID)
 
 
+@pytest.mark.parametrize("fault", ["", "duplicate", "late", "extra", "missing", "stale", "same", "wrong_map"])
+def test_zoom_review_binds_the_disputed_header_to_its_input(config, monkeypatch, fault):
+    from autococ import hybrid_battle as battle
+    root = c.directory()
+    folder = root/PAID/"frames"
+    folder.mkdir(parents=True)
+    paths = [folder/f"{i}.png" for i in range(3)]
+    deploy = dict(evidence=[str(p) for p in paths])
+    controls = [dict(time=i) for i in range(13)]
+    views = []
+    for i, path in enumerate(paths):
+        path.write_bytes(path.name.encode())
+        name = "casle" if i == 2 and fault != "same" else "castle"
+        info = dict(resource_source="enemy_available", resources=dict(gold=10, elixir=20, dark_elixir=30),
+                    ocr=[dict(text=name, confidence=.99, bbox=[80, 14, 204, 46])])
+        views.append(dict(scene="enemy_village", frame=str(path), time=(8, 9, 11.5)[i],
+                          confidence=.95, observations=info))
+    if fault == "duplicate":
+        views.append(views[2])
+    if fault == "late":
+        views[2]["time"] = 12.1
+    if fault == "extra":
+        deploy["minimum_zoom"] = {}
+    if fault == "missing":
+        paths[2].unlink()
+    if fault == "stale":
+        views[2]["time"] = 10.5
+    monkeypatch.setattr(battle, "_clear_view", lambda f: None)
+    monkeypatch.setattr(battle, "_roster", lambda f: None)
+    monkeypatch.setattr(battle, "_same_name_pixels", lambda *args: True)
+    monkeypatch.setattr(battle, "_motion", lambda *args, **kw: fault != "wrong_map")
+    if not fault:
+        assert c._heading_receipt(root, PAID, deploy, controls, views) == dict(
+            before=c.digest(paths[1]), after=c.digest(paths[2]))
+    else:
+        with pytest.raises(c.REFUSED):
+            c._heading_receipt(root, PAID, deploy, controls, views)
+
+
 @pytest.mark.parametrize("fault", ["none", "second", "point", "missing", "wrong_clock", "before_input",
                                    "bad_line", "unchanged", "other_unit"])
 def test_first_card_reconciliation_requires_actual_consumption(config, monkeypatch, fault):

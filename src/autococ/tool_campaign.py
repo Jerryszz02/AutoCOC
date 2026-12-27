@@ -438,8 +438,8 @@ def _unpaid_proof(root, run, reviewed, fingerprint):
                 originals=originals, home=digest(readonly/"events.jsonl"), retained_cny=slice_for("short-1")["cny"])
 
 
-def _scout_selection(records, deploy, metrics, events):
-    """Verify the one known pre-deployment sequence after a valid model response."""
+def _scout_call(records, deploy, metrics):
+    """Check the response even if a local veto prevented consuming the advice."""
     if len(records) != 1:
         raise REFUSED("侦察调用次数不符")
     call = records[0]
@@ -447,11 +447,18 @@ def _scout_selection(records, deploy, metrics, events):
             or call["http_status"] != 200 or call["transport_started"] is not True
             or call["battle_id"] != metrics["battle_id"] or Decimal(str(call["reserved_cny"])) != RESERVE_CNY
             or not 0 <= call["prepared_ms"] <= call["elapsed_ms"] < call["window_ms"]
-            or not 0 <= deploy["decision_sec"] < deploy["decision_window_sec"] <= 25
-            or not deploy["advice"]["entry"] or not set(deploy["advice"]["entry"]) <= {"A", "B"}
+            or not 0 < deploy["decision_window_sec"] <= 25
             or deploy["strategy"] != "edrag_hybrid" or deploy["offensive_actions"] != 0
             or deploy["spells_used"] or deploy["hero_abilities"] or deploy["siege_deployed"]):
         raise REFUSED("选边调用或零投放核验失败")
+
+
+def _scout_selection(records, deploy, metrics, events):
+    """Verify the one known pre-deployment sequence after a valid model response."""
+    _scout_call(records, deploy, metrics)
+    if (not 0 <= deploy["decision_sec"] < deploy["decision_window_sec"]
+            or not deploy["advice"]["entry"] or not set(deploy["advice"]["entry"]) <= {"A", "B"}):
+        raise REFUSED("选边建议未经核验")
     zoom = deploy["minimum_zoom"]
     frame = zoom["frame"]
     if (zoom != dict(verified=True, gesture_count=1, frame=frame)
@@ -517,6 +524,40 @@ def _first_card_receipt(root, run, deploy, controls, views, zoom):
                 before_count=10, after_count=9)
 
 
+def _heading_receipt(root, run, deploy, controls, views):
+    """Recompute a name OCR mismatch before advice or troop selection."""
+    from . import hybrid_battle as battle
+    from .combat import _candidate_identity
+    from .scene import SceneSnapshot
+
+    names = deploy["evidence"]
+    if (len(names) != 3 or len(set(names)) != 3
+            or any(k in deploy for k in ("advice", "decision_sec", "minimum_zoom", "zoom_probes"))):
+        raise REFUSED("缩放阶段不符")
+    frames, times = [], []
+    for name in names:
+        image = Path(name)
+        matches = [v for v in views if v["frame"] == name]
+        if (len(matches) != 1 or matches[0]["scene"] != "enemy_village"
+                or image.parent != root/run/"frames" or image.resolve() != image or not image.is_file()):
+            raise REFUSED("缺少原始侦察画面")
+        row = matches[0]
+        view = SceneSnapshot(row["scene"], row["confidence"], image, row["observations"])
+        battle._clear_view(view)
+        battle._roster(view)
+        frames.append(view)
+        times.append(row["time"])
+    previous, scout, zoom = frames
+    if (not times[0] < times[1] <= controls[10]["time"] <= controls[11]["time"] <= times[2] < controls[12]["time"]
+            or _candidate_identity(previous) != _candidate_identity(scout)
+            or not battle._motion(previous, scout, zoom=True)
+            or not all(_candidate_identity(f)[1] for f in (scout, zoom))
+            or _candidate_identity(scout)[1] == _candidate_identity(zoom)[1]):
+        raise REFUSED("缩放前后身份争议不符")
+    battle._same_opponent(scout, zoom)
+    return dict(before=digest(scout.screenshot_path), after=digest(zoom.screenshot_path))
+
+
 def _failed_scout(root, step, run):
     """Reconcile a known early interruption without granting a pass."""
     if not re.fullmatch(RUN, run) or step["games"] or step["strategy"] != "edrag_hybrid":
@@ -536,6 +577,7 @@ def _failed_scout(root, step, run):
     records = proof["hybrid_ai"]["records"]
     first_tap = trial["reason"] == "Active hybrid timer not verified"
     disputed = trial["reason"] == "Unconfirmed scout resource reading"
+    heading = trial["reason"] == "Opponent changed"
     attempts = int(first_tap)
     verify_ledger(metrics, summary)
     if (report["run_id"] != run or report["events_path"] != str(log)
@@ -546,8 +588,8 @@ def _failed_scout(root, step, run):
             or summary["core_complete"] is not False or summary["completed"] != ["launch"]
             or launch["task"] != "launch" or launch["status"] != "succeeded"
             or (trial["task"], trial["status"]) != ("trial", "failed")
-            or (not first_tap and not disputed and trial["reason"] != "Scout identity changed")
-            or ((first_tap or disputed) and len(records) != 1)
+            or (not (first_tap or disputed or heading) and trial["reason"] != "Scout identity changed")
+            or ((first_tap or disputed or heading) and len(records) != 1)
             or metrics["deployment_error"] != trial["reason"] or metrics["strategy"] != step["strategy"]
             or metrics["receipt_kind"] != "battle" or metrics["rounds_completed"] != 1
             or metrics["returned_home"] is not True or metrics["inventory_reconciled"] is not True
@@ -564,6 +606,8 @@ def _failed_scout(root, step, run):
         raise REFUSED("无法核实单次搜敌、投放次数及自然回村")
     home = review["home"]
     extra = {"first_card": review["first_card"]} if first_tap else {}
+    if heading:
+        extra["heading"] = review["heading"]
     if (read(pending) != dict(run=run, action="battle")
             or review != dict(run=run, stage=step["stage"], passed=False, paid_searches=1,
                               game_gold=PRICE, gems_spent=0, deployments=attempts, calls=len(records), completed=False,
@@ -586,7 +630,10 @@ def _failed_scout(root, step, run):
     expected = kinds*2 + ["search_reserved"] + kinds
     buttons = [("village", "Recognized attack"), ("search", "Recognized find_match_regular"),
                ("training", "Recognized attack")]
-    if records:
+    if heading:
+        _scout_call(records, deploy, metrics)
+        expected += ["input_prepared", "input_returned"]
+    elif records:
         zoom_frame = _scout_selection(records, deploy, metrics, events)
         expected += ["input_prepared", "input_returned", "zoom_observed", "line_minimum_zoom"] + kinds
         buttons.append(("enemy_village", "Reveal hybrid troop boundary"))
@@ -605,10 +652,16 @@ def _failed_scout(root, step, run):
             or not any(v["scene"] == "enemy_village" for v in views)):
         raise REFUSED("侦察失败动作序列不符")
     if records:
-        prepared, returned, observed, minimum = controls[10:14]
+        prepared, returned = controls[10:12]
         if (any((e["input_id"], e["operation"], e["point"]) != (4, "zoom_out", None)
-                for e in (prepared, returned)) or returned["simulated"] is not False
-                or observed["converged"] is not True or minimum["verified"] is not True
+                for e in (prepared, returned)) or returned["simulated"] is not False):
+            raise REFUSED("缩放输入回执不符")
+    if heading:
+        if review["heading"] != _heading_receipt(root, run, deploy, controls, views):
+            raise REFUSED("缩放前后的名称画面无法核清")
+    elif records:
+        observed, minimum = controls[12:14]
+        if (observed["converged"] is not True or minimum["verified"] is not True
                 or minimum["gesture_count"] != 1 or taps[3]["frame"] != zoom_frame
                 or observed["frame"] != zoom_frame or minimum["frame"] != zoom_frame):
             raise REFUSED("缩放回执或选卡画面不符")
