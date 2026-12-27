@@ -238,8 +238,11 @@ def check_support(root, run, deploy, events):
         _obscured(battle.image_at(f.screenshot_path), archer["issued_points"])
     expected = battle.verify_support_ground(frames, archer["issued_points"], deploy["direction"])
     require(proof == expected and all(witnesses[0][k] == v for k, v in expected.items()))
-    begin = events.index(audit.views[paths[0]])
-    end = events.index(audit.views[archer["after_frame"]])
+    # Card and timer verification can enrich the replay copy. Locate the
+    # original events by their unique frame keys, never by mutable value.
+    positions = {e["frame"]: i for i, e in enumerate(events) if e["kind"] == "observation"}
+    begin = positions[paths[0]]
+    end = positions[archer["after_frame"]]
     span = events[begin:end]
     require([e["frame"] for e in span if e["kind"] == "observation"] == paths
             and [e["frame"] for e in span if e["kind"] == "hybrid_ground_reread"] == [paths[2]]

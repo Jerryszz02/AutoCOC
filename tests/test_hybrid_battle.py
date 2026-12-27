@@ -709,7 +709,11 @@ def test_completed_pair_is_recomputed_from_the_four_images(game, monkeypatch, tm
     if fault == "lost":
         del d["support_ground"]
     monkeypatch.setattr(g.Evidence, "scout", lambda self, p: game.scout)
-    monkeypatch.setattr(g.Evidence, "snapshot", lambda self, p, scene: frame(Path(p).stem, 1, 100, True))
+    def snapshot(self, p, scene):
+        shot = frame(Path(p).stem, 1, 100, True)
+        self.views[p]["observations"] = shot.observations
+        return shot
+    monkeypatch.setattr(g.Evidence, "snapshot", snapshot)
     monkeypatch.setattr(g, "ScreenshotRecognizer", lambda *args: game.recognizer)
     monkeypatch.setattr(h, "_same_opponent", lambda *a, **k: None)
     monkeypatch.setattr(h, "_confirm_card", lambda *a, **k: None)
@@ -722,6 +726,7 @@ def test_completed_pair_is_recomputed_from_the_four_images(game, monkeypatch, tm
             g.check_support(tmp_path, "run", d, events)
     else:
         g.check_support(tmp_path, "run", d, events)
+        assert not any("observations" in e for e in events)
 
 
 def test_ridge_veto_takes_precedence_over_earlier_grass_occlusion(monkeypatch):
