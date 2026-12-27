@@ -4,16 +4,19 @@ from __future__ import annotations
 import hashlib
 from collections import deque
 from copy import deepcopy
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
 from . import hybrid_battle as battle
+from .battle import BattleTarget, score_target
 from .battle_vision import selected_card_bbox
 from .campaign_frames import frame_directory
-from .combat import _candidate_changed
-from .config import OCRConfig
+from .combat import _candidate_changed, _unverified_scout_amount
+from .config import BattleConfig, OCRConfig
 from .hybrid_acceptance import Refused
 from .prepared_battle import _remaining_seconds
+from .routine_config import ResourceFilter
 from .scene import SceneSnapshot
 from .single_round import PRICE
 from .vision import ScreenshotRecognizer
@@ -340,8 +343,45 @@ def _late_zoom(audit, deploy, frames, probes, minimum):
             and captured[-2] < end-5 <= done <= minimum["monotonic"] <= captured[-1] < end)
 
 
+def filtered_first(metrics):
+    """Only the final opponent was eligible for inference on this two-search path."""
+    searches = metrics.get("searches", [])
+    return (len(searches) == 2 and metrics.get("deployment_error") in (BAD_REPLY, NO_LINE, MODEL_SKIP)
+            and searches[0].get("decision", {}).get("should_attack") is False)
+
+
+def check_filtered_events(metrics, events):
+    """Both decisions must follow the corresponding ready frame, before any more input."""
+    positions = [i for i, e in enumerate(events) if e["kind"] == "battle_candidate"]
+    require(filtered_first(metrics) and metrics["search_count"] == 2
+            and len(positions) == 2 and 2 <= positions[0] < positions[1] < len(events)-1)
+    for number, (index, search) in enumerate(zip(positions, metrics["searches"]), 1):
+        view, ready, candidate = events[index-2:index+1]
+        require(view["kind"] == "observation" and ready["kind"] == "scout_camera_readiness"
+                and ready["ready"] is True and search["candidate"] == number
+                and view["frame_number"] == ready["frame_number"] == candidate["frame_number"]
+                and view["frame"] == ready["frame"] == candidate["frame"] == search["frame"]
+                and ready["battle_id"] == candidate["battle_id"] == metrics["battle_id"]
+                and all(candidate[k] == search[k] for k in ("candidate", "search_cost_gold", "decision")))
+    require(events[positions[0]+1]["kind"] == "search_reserved")
+
+
+def _screened(search, frame, index):
+    """Recompute the campaign's fixed screen from this opponent's observed amounts."""
+    obs = frame.observations
+    require(obs.get("resource_source") == "enemy_available" and not _unverified_scout_amount(frame))
+    values = [obs["resources"].get(key) for key in ("gold", "elixir", "dark_elixir")]
+    require(all(type(v) is int and v >= 0 for v in values))
+    config = BattleConfig(max_searches=2, resource_filter=ResourceFilter(min_total=300000))
+    decision = asdict(score_target(BattleTarget(*values), config, searches=index))
+    decision["reasons"] = list(decision["reasons"])
+    require(search["decision"] == decision and search["decision"]["should_attack"] is (index == 2)
+            and search["decision"]["can_search_next"] is (index == 1)
+            and search["frame"] == str(frame.screenshot_path))
+
+
 def scout_sequence(root, run, metrics, views, controls):
-    """Consume every control once. Only verified line vetoes and skips allow a switch."""
+    """Consume every control once, including any resource-only switch before inference."""
     return _sequence(root, run, metrics, views, controls, opening=False)
 
 
@@ -364,7 +404,8 @@ def _sequence(root, run, metrics, views, controls, *, opening):
     require((terminal or metrics["deployment_error"] in {NO_LINE, MODEL_SKIP})
             and len(searches) in (1, 2))
     require(bool(metrics.get("preflight_retry_error")) == expired)
-    require(len(metrics["preflight_rejections"]) == len(searches)-int(terminal))
+    filtered = int(filtered_first(metrics))
+    require(len(metrics["preflight_rejections"]) == len(searches)-int(terminal)-filtered)
     audit = Evidence(frame_directory(root/run), views, controls)
     audit.tap("village", "attack")
     audit.tap("search", "find_match_regular")
@@ -382,6 +423,14 @@ def _sequence(root, run, metrics, views, controls, *, opening):
         skipped = (rejected or {}).get("reason") == MODEL_SKIP
         require(search["candidate"] == i and search["search_cost_gold"] == PRICE)
         attacking = opening and i == len(searches)
+        if filtered and i == 1:
+            require("preflight_rejection" not in search)
+            retry = audit.scout(search["frame"])
+            _screened(search, retry, 1)
+            require(0 < _remaining_seconds(retry) <= 30)
+            audit.reserve(2)
+            audit.tap("enemy_village", "next", frame=search["frame"])
+            continue
         if attacking:
             require(not rejected and not deployment.get("retryable"))
             names = deployment["evidence"][:3+len(deployment["zoom_probes"])]
@@ -396,7 +445,7 @@ def _sequence(root, run, metrics, views, controls, *, opening):
             require(not rejected and "minimum_zoom" not in deployment and not deployment.get("retryable"))
             names = deployment["evidence"]
         else:
-            require(rejected == metrics["preflight_rejections"][i-1] and rejected["reason"] in (MODEL_SKIP, NO_LINE)
+            require(rejected == metrics["preflight_rejections"][i-1-filtered] and rejected["reason"] in (MODEL_SKIP, NO_LINE)
                     and rejected["candidate"] == i and rejected["search_cost_gold"] == PRICE
                     and rejected["frame"] == search["frame"] and rejected["phase"] == "hybrid_scout")
             if i == len(searches):
@@ -413,6 +462,9 @@ def _sequence(root, run, metrics, views, controls, *, opening):
         require(_remaining_seconds(first) > _remaining_seconds(scout) and battle._motion(first, scout, zoom=True))
         if retry is not None:
             require(_candidate_changed(retry, scout))
+        if filtered:
+            require(_candidate_changed(retry, first) and metrics["selected_target"] == search["decision"]["target"])
+            _screened(search, scout, 2)
         if skipped:
             legacy = expired and metrics["preflight_retry_error"] == MISSING_CLOCK and "skipped" not in rejected
             _check_skip(rejected, deployment if i == len(searches) else None, legacy)

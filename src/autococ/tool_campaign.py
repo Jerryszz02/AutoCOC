@@ -20,7 +20,8 @@ from .hybrid_battle import verified_hybrid_battle
 from .hybrid_samples_capture import reuse_home_reference
 from .preflight import offline
 from .queue_lock import live_guard
-from .scout_review import AMOUNT_DISPUTE, BAD_REPLY, HEADER_CHANGED, MISSING_CLOCK, MODEL_SKIP, NO_LINE, scout_sequence
+from .scout_review import (AMOUNT_DISPUTE, BAD_REPLY, HEADER_CHANGED, MISSING_CLOCK, MODEL_SKIP, NO_LINE,
+                           check_filtered_events, filtered_first, scout_sequence)
 from .routine_config import TaskSpec, GoalConfig, RoutineConfig
 from .single_round import (PRICE, ROOT, ROSTER, SingleRunner, RoundSession, inventory,
                            prepare_queue, verified_battle)
@@ -500,12 +501,14 @@ def _discarded_reply(call, deploy, metrics):
     count = metrics["search_count"]
     direct = metrics["deployment_error"] == BAD_REPLY
     if (type(count) is not int or count not in (1, 2)
+            or "searches" in metrics and len(metrics["searches"]) != count
             or not direct and (metrics["deployment_error"] != AMOUNT_DISPUTE or count != 2)
             or direct and call.get("rejected_part") not in ("message", "schema")
             or "schema_rejection" in call and (call.get("rejected_part") != "schema"
                                                or call["schema_rejection"] not in SCOUT_REJECTIONS)
             or type(call["sequence"]) is not int or type(call["opponent"]) is not int
-            or call["sequence"] != count or call["opponent"] != 2-count or call["kind"] != "battle"
+            or call["sequence"] != count-int(filtered_first(metrics))
+            or call["opponent"] != 2-count or call["kind"] != "battle"
             or call["battle_id"] != metrics["battle_id"] or call["rules"] != RULE_VERSION
             or call["outcome"] != "invalid response" or call["phase"] != "parse"
             or "rejected_part" in call and call["rejected_part"] not in {"message", "schema"}
@@ -870,6 +873,11 @@ def _failed_scout(root, step, run):
     if type(count) is not int or count not in (1, 2):
         raise REFUSED("搜敌次数不符")
     charge = count * PRICE
+    # Searches are charged even when the local resource screen bypassed inference.
+    filtered = int(filtered_first(metrics))
+    if filtered and count != 2:
+        raise REFUSED("资源筛选与搜敌次数不符")
+    calls = count-filtered
     attempts = 15 if support else 2 if ground else int(first_tap)
     verify_ledger(metrics, summary)
     if (report["run_id"] != run or report["events_path"] != str(log)
@@ -881,7 +889,7 @@ def _failed_scout(root, step, run):
             or launch["task"] != "launch" or launch["status"] != "succeeded"
             or (trial["task"], trial["status"]) != ("trial", "failed")
             or (not (attempts or disputed or heading or sequence) and trial["reason"] != "Scout identity changed")
-            or ((attempts or disputed or heading or sequence) and len(records) != count)
+            or ((attempts or disputed or heading or sequence) and len(records) != calls)
             or metrics["deployment_error"] != trial["reason"] or metrics["strategy"] != step["strategy"]
             or metrics["receipt_kind"] != "battle" or metrics["rounds_completed"] != 1
             or metrics["returned_home"] is not True or metrics["inventory_reconciled"] is not True
@@ -942,15 +950,17 @@ def _failed_scout(root, step, run):
             raise REFUSED("未核清已投放的批次与后续落点遮挡")
         return result
     if sequence:
+        if filtered:
+            check_filtered_events(metrics, events)
         invalid = trial["reason"] == BAD_REPLY
         discarded = invalid or zoom_dispute and records[-1]["outcome"] == "invalid response"
         if discarded:
             _discarded_reply(records[-1], deploy, metrics)
         for record in records[:-1] if discarded else records:
             _scout_call([record], deploy, metrics)
-        if ([r["sequence"] for r in records] != list(range(1, count+1))
+        if ([r["sequence"] for r in records] != list(range(1, calls+1))
                 # The client records searches_left, including zero on the last scout.
-                or any(type(r["opponent"]) is not int or r["opponent"] != 2-i
+                or any(type(r["sequence"]) is not int or type(r["opponent"]) is not int or r["opponent"] != 2-i-filtered
                        for i, r in enumerate(records, 1))
                 or trial["reason"] != MODEL_SKIP and not discarded and (
                     not 0 <= deploy["decision_sec"] < deploy["decision_window_sec"]

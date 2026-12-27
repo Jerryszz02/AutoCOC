@@ -268,6 +268,8 @@ python scripts/tool_campaign.py short-1 --config $config --replace-failed $faile
 python scripts/tool_campaign.py short-1 --config $config --replace-failed $failed --reviewed $fresh --live --allow-scout
 ```
 
+首个对手因资源不足被本地筛掉时，若第二个对手发生无效回包、模型明确跳过或建议侧无合格路线，仍按两次搜敌计费。独立复核必须把两个候选和各自的就绪画面、资源及筛选决定逐一对应，确认第一次仅凭该帧换人，第二次确为不同对手。唯一的模型调用序号为 1，剩余搜敌次数为 0。缺少任一笔费用、回执或相应证据均停止。筛选通过和核清收支都不能替代六批投放。
+
 补测开始前独占写入 `replacement-<失败编号>.json`，结果单独写入 `retested-<失败编号>.json`。后续阶段重新核验每次失败、版本衔接、补测结果和预占。禁止用未付费继续、预演、修改台账或重复运行来跳过复核。
 
 ### 首场只打开了免费菜单时的人工复核
