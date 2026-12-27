@@ -254,8 +254,9 @@ def chest_idle_point(frame, reference):
     return point
 
 
-def previous(folder, evidence, stage, reference):
+def previous(folder, evidence, stage, reference, *, completed=False):
     """Only the next observed hammer count may be armed, never replay a previous input."""
+    _need(not completed or stage == RESULT)
     intent = campaign.read(folder/"idle-intent.json")
     source = intent["evidence"]["recovery_source"]
     _need(re.fullmatch("[0-9a-f]{64}", source))
@@ -294,12 +295,27 @@ def previous(folder, evidence, stage, reference):
                   and item["rarity"] == frames[0]["rarity"]
                   and (prior == "ordinary" or item["rarity"] == prior))
         prior = frames[0]["rarity"]
-    for name in steps[steps.index(stage):]:
+    for name in steps[steps.index(stage)+int(completed):]:
         _need(not any((folder/f"{name}-{suffix}.json").exists() for suffix in ("intent", "returned")))
     if stage == RESULT:
         _need(prior == "rare")
         return result_reference(folder, evidence)
     return prior
+
+
+def completed_result(folder, evidence, reference):
+    """Replay the original recovery and verify the two result frames independently."""
+    prize = previous(folder, evidence, RESULT, reference, completed=True)
+    source = campaign.read(folder/f"{RESULT}-intent.json")["evidence"]["recovery_source"]
+    _need(re.fullmatch("[0-9a-f]{64}", source))
+    events, frames = verify_input(folder, RESULT, dict(evidence, recovery_source=source))
+    rec = ResultRecognizer(recovery.OCRConfig(max_side_len=1280))
+    rec.client_version = "19.32.21"
+    rec.reference = prize
+    for view, item in zip(events[1:3], frames):
+        proof = rec.recognize(Path(view["frame"])).observations["battle_reward"]
+        _need(proof == view["observations"]["battle_reward"] and item["sha256"] == proof["sha256"])
+    return events[-1]["time"]
 
 
 def _ore_result(frame, reference=None):

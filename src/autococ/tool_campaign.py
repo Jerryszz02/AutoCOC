@@ -1288,7 +1288,7 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
         raise REFUSED("未付费首场继续只用于该阶段的核账或实机")
     if check_ledger and live:
         raise REFUSED("台账预检不可与实机同时使用")
-    if stage == "recover-idle" or stage.startswith("chest-"):
+    if stage == "recover-idle" or stage.startswith(("chest-", "defense-")):
         from . import campaign_recovery
         if games or allow_scout or allow_games:
             raise REFUSED("未决战斗恢复禁止附带其他任务")
@@ -1410,9 +1410,10 @@ def stats_session(config):
 
 def main(argv=None):
     from .campaign_chest import STAGES as chest_stages
+    from .campaign_defense import STAGES as defense_stages
     parser = argparse.ArgumentParser(description="工具验收，每次最多一场，默认离线", allow_abbrev=False)
     parser.add_argument("stage", choices=("readonly", "board", "recover-idle", "chest-idle",
-                                          "chest-continue", *chest_stages, *STEPS))
+                                          "chest-continue", *chest_stages, *defense_stages, *STEPS))
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--reviewed")
