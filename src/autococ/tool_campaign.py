@@ -438,6 +438,30 @@ def _unpaid_proof(root, run, reviewed, fingerprint):
                 originals=originals, home=digest(readonly/"events.jsonl"), retained_cny=slice_for("short-1")["cny"])
 
 
+def _scout_selection(records, deploy, metrics, events):
+    """Verify the one known pre-deployment sequence after a valid model response."""
+    if len(records) != 1:
+        raise REFUSED("侦察调用次数不符")
+    call = records[0]
+    if (call["kind"] != "battle" or call["outcome"] != "ok" or call["phase"] != "validated"
+            or call["http_status"] != 200 or call["transport_started"] is not True
+            or call["battle_id"] != metrics["battle_id"] or Decimal(str(call["reserved_cny"])) != RESERVE_CNY
+            or not 0 <= call["prepared_ms"] <= call["elapsed_ms"] < call["window_ms"]
+            or not 0 <= deploy["decision_sec"] < deploy["decision_window_sec"] <= 25
+            or not deploy["advice"]["entry"] or not set(deploy["advice"]["entry"]) <= {"A", "B"}
+            or deploy["strategy"] != "edrag_hybrid" or deploy["offensive_actions"] != 0
+            or deploy["spells_used"] or deploy["hero_abilities"] or deploy["siege_deployed"]):
+        raise REFUSED("选边调用或零投放核验失败")
+    zoom = deploy["minimum_zoom"]
+    frame = zoom["frame"]
+    if (zoom != dict(verified=True, gesture_count=1, frame=frame)
+            or deploy["zoom_probes"] != [dict(frame=frame, converged=True)]
+            or not any(e["kind"] == "observation" and e["scene"] == "enemy_village"
+                       and e["frame"] == frame for e in events)):
+        raise REFUSED("缩放记录不符")
+    return frame
+
+
 def _failed_scout(root, step, run):
     """Reconcile a paid pre-deployment scout failure without granting a pass."""
     if not re.fullmatch(RUN, run) or step["games"] or step["strategy"] != "edrag_hybrid":
@@ -454,11 +478,12 @@ def _failed_scout(root, step, run):
     metrics = trial["metrics"]
     deploy = metrics["deployment"]
     initial, final = summary["initial"], summary["final"]
+    records = proof["hybrid_ai"]["records"]
     verify_ledger(metrics, summary)
     if (report["run_id"] != run or report["events_path"] != str(log)
             or report["mode"] != "live" or report["profile"] != "daily"
             or report["failures"] != 1 or report["battles_completed"] != 0 or report["goals_completed"] != 0
-            or proof["errors"] or proof["hybrid_ai"]["records"] != []
+            or proof["errors"] or not isinstance(records, list) or len(records) > 1
             or not re.fullmatch("[a-f0-9]{64}", proof["source_fingerprint_sha256"])
             or summary["core_complete"] is not False or summary["completed"] != ["launch"]
             or launch["task"] != "launch" or launch["status"] != "succeeded"
@@ -474,11 +499,11 @@ def _failed_scout(root, step, run):
             or any(metrics[k] != 0 for k in ("stars", "percentage", "search_cost_elixir", "search_cost_dark_elixir"))
             or deploy["completed"] is not False or deploy["actions"] != []
             or any(deploy[k] != 0 for k in ("attempted_placements", "issued_placements", "deployed_units"))):
-        raise REFUSED("无法核实单次搜敌、零外发、未投放及自然回村")
+        raise REFUSED("无法核实单次搜敌、未投放及自然回村")
     home = review["home"]
     if (read(pending) != dict(run=run, action="battle")
             or review != dict(run=run, stage=step["stage"], passed=False, paid_searches=1,
-                              game_gold=PRICE, gems_spent=0, deployments=0, calls=0, completed=False,
+                              game_gold=PRICE, gems_spent=0, deployments=0, calls=len(records), completed=False,
                               initial=initial, final=final, home=home, pending_sha256=digest(pending),
                               events_sha256=digest(log), report_sha256=digest(path))
             or len(home) != 2 or home[0]["sha256"] == home[1]["sha256"]):
@@ -495,20 +520,40 @@ def _failed_scout(root, step, run):
         "observation", "single_checkpoint", "task_result", "session_connected",
         "battle_candidate", "scout_camera_readiness"}]
     kinds = ["tap", "input_prepared", "input_returned"]
+    expected = kinds*2 + ["search_reserved"] + kinds
+    buttons = [("village", "Recognized attack"), ("search", "Recognized find_match_regular"),
+               ("training", "Recognized attack")]
+    if records:
+        zoom_frame = _scout_selection(records, deploy, metrics, events)
+        expected += ["input_prepared", "input_returned", "zoom_observed", "line_minimum_zoom"] + kinds
+        buttons.append(("enemy_village", "Reveal hybrid troop boundary"))
+    expected += kinds
+    buttons.append(("settlement", "Recognized return_home"))
     if (events[0]["kind"] != "session_connected" or events[0]["client_version"] != "19.32.21"
             or events[0]["transport"] != "mumu_native" or events[-1]["kind"] != "task_result"
             or any(e["run"] != run for e in events) or any(a["time"] > b["time"] for a, b in zip(events, events[1:]))
-            or [e["kind"] for e in controls] != kinds*2 + ["search_reserved"] + kinds*2
+            or [e["kind"] for e in controls] != expected
             or controls[6]["cost"] != PRICE or any(e["battle_id"] != metrics["battle_id"] for e in controls)
-            or [(e["scene"], e["reason"].split(":")[0]) for e in taps] != [
-                ("village", "Recognized attack"), ("search", "Recognized find_match_regular"),
-                ("training", "Recognized attack"), ("settlement", "Recognized return_home")]
+            or [(e["scene"], e["reason"].split(":")[0]) for e in taps] != buttons
             or views[-1]["scene"] != "village" or views[-1]["observations"]["village_type"] != "home"
             or not any(v["scene"] == "enemy_village" for v in views)):
         raise REFUSED("侦察失败动作序列不符")
-    for i, tap in enumerate(taps, 1):
-        pos = 3*(i-1) + int(i > 2)
-        prepared, returned = controls[pos+1:pos+3]
+    if records:
+        prepared, returned, observed, minimum = controls[10:14]
+        if (any((e["input_id"], e["operation"], e["point"]) != (4, "zoom_out", None)
+                for e in (prepared, returned)) or returned["simulated"] is not False
+                or observed["converged"] is not True or minimum["verified"] is not True
+                or minimum["gesture_count"] != 1 or taps[3]["frame"] != zoom_frame
+                or observed["frame"] != zoom_frame or minimum["frame"] != zoom_frame):
+            raise REFUSED("缩放回执或选卡画面不符")
+        source, = [v for v in views if v["frame"] == zoom_frame]
+        troops = [s for s in source["observations"]["battle"]["slots"] if s["kind"] == "troop"]
+        if ([(s["unit_id"], s["count"]) for s in troops] != list(ROSTER)
+                or taps[3]["point"] != troops[0]["point"]):
+            raise REFUSED("无法核实仅选中了第一张兵卡")
+    pairs = [(e, controls[i+1], controls[i+2]) for i, e in enumerate(controls) if e["kind"] == "tap"]
+    for index, (tap, prepared, returned) in enumerate(pairs, 1):
+        i = index + int(bool(records) and index > 3)
         view, = [v for v in views if v["frame"] == tap["frame"]]
         if (view["scene"] != tap["scene"] or view["time"] > tap["time"] or returned["simulated"] is not False
                 or len(tap["point"]) != 2 or any((e["operation"], e["input_id"], e["point"])
