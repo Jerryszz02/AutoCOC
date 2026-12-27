@@ -1,8 +1,72 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from autococ import scout_review as s
+
+
+@pytest.mark.parametrize("fault", ["", "before", "late", "room", "reset", "reason", "reordered",
+                                   "mistimed", "lost_frame", "duplicate", "changed", "stale", "not_missing"])
+def test_expired_switch_requires_the_original_deadline(monkeypatch, fault):
+    def frame(t, n):
+        return SimpleNamespace(observations=dict(observed_at_monotonic=t, battle={}), seconds=n)
+
+    first, scout, zoom, edge = frame(100, 26), frame(105, 21), frame(112, 14), frame(117, 9)
+    retry = frame(120, None)
+    name = "00018-hybrid-retry-check.png"
+    audit = SimpleNamespace(views={name: dict(monotonic=123)}, scout=lambda path: retry)
+    veto = dict(monotonic=119)
+    metrics = dict(deployment=dict(expires=126), preflight_retry_error=s.MISSING_CLOCK)
+    if fault == "before":
+        metrics["preflight_retry_error"] = "Cannot safely replace this hybrid preview"
+        veto["monotonic"] = 121
+        audit.views.clear()
+    if fault == "late":
+        metrics["preflight_retry_error"] = "Insufficient preview time to search again"
+    if fault == "room":
+        audit.views[name]["monotonic"] = 120
+    if fault == "reset":
+        edge.seconds = 28
+    if fault == "reason":
+        metrics["preflight_retry_error"] = "Opponent changed"
+    if fault == "reordered":
+        zoom.observations["observed_at_monotonic"] = 104
+    if fault == "mistimed":
+        metrics["deployment"]["expires"] = 119
+    if fault == "lost_frame":
+        audit.views.clear()
+    if fault == "duplicate":
+        audit.views["00019-hybrid-retry-check.png"] = {}
+    if fault == "stale":
+        retry.observations["observed_at_monotonic"] = 118
+    if fault == "not_missing":
+        retry.observations["battle"]["countdown_seconds"] = 8
+    monkeypatch.setattr(s, "_remaining_seconds", lambda f: f.seconds)
+    monkeypatch.setattr(s.battle, "_same_opponent", lambda *a: None)
+    monkeypatch.setattr(s.battle, "_motion", lambda *a: fault != "changed")
+    args = audit, metrics, veto, first, scout, [zoom], edge
+    if fault in ("", "before", "late"):
+        s._expired_switch(*args)
+    else:
+        with pytest.raises(s.Refused):
+            s._expired_switch(*args)
+
+
+@pytest.mark.parametrize("fault", ["", "frame", "scores", "seconds"])
+def test_late_clock_receipt_needs_exact_frame_and_local_verification(monkeypatch, fault):
+    frame = SimpleNamespace(screenshot_path=Path("zoom.png"))
+    proof = dict(kind="hybrid_scout_clock_verified", time=2, frame="bad.png" if fault == "frame" else "zoom.png",
+                 seconds=15 if fault == "seconds" else 13, scores=[.98, .99])
+    audit = s.Evidence(Path("."), [], [proof])
+    monkeypatch.setattr(s, "_remaining_seconds", lambda f: 13)
+    monkeypatch.setattr(s, "_check_clock", lambda *a: dict(scores=[.98, .97 if fault == "scores" else .99]))
+    if not fault:
+        s._paired_read(audit, None, None, [frame])
+        assert not audit.controls
+    else:
+        with pytest.raises(s.Refused):
+            s._paired_read(audit, None, None, [frame])
 
 
 def two_searches(tmp_path, monkeypatch, clock=False):

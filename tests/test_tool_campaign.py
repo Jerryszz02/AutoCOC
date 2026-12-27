@@ -603,7 +603,7 @@ def test_home_guard_needs_proof_of_no_control_and_new_matching_sample(config, mo
 
 
 @pytest.mark.parametrize("exhausted", [True, False])
-def test_only_two_verified_unusable_lines_allow_same_build_review(config, monkeypatch, exhausted):
+def test_verified_unusable_lines_allow_same_build_review(config, monkeypatch, exhausted):
     root = c.directory()
     plan = paid_scout(root)
     proof = dict(source=FIXED, ended=90, no_lines=exhausted)
