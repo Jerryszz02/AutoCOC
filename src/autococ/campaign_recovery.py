@@ -253,7 +253,7 @@ def reconnect(session, root, evidence, reference, *, stage="idle"):
 
 def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
     from . import campaign_chest
-    _need(stage in ("recover-idle", "chest-idle", *campaign_chest.STAGES))
+    _need(stage in ("recover-idle", "chest-idle", campaign_chest.RESULT, *campaign_chest.STAGES))
     _need(reviewed and re.fullmatch(RUN, reviewed) and live != check_ledger)
     root = campaign.directory()
     config, _ = campaign.prior._config(path, "board", live=live, allow_redacted=False)
@@ -276,6 +276,8 @@ def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
                         inputs=0, requests=0, checks=dict(blockers=[]))
         reader = _Reader(config)
         kind = ReconnectSession if stage in ("recover-idle", "chest-idle") else campaign_chest.ChestSession
+        if stage == campaign_chest.RESULT:
+            kind = campaign_chest.ResultSession
         label = "idle" if stage == "recover-idle" else stage
         session = kind.connect(config, reader.adb, reader.serial, folder/f"{label}-{uuid4().hex}", launch=False)
         try:
@@ -285,6 +287,8 @@ def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
                 return reconnect(session, root, evidence, reference)
             if stage == "chest-idle":
                 return reconnect(session, root, evidence, previous, stage=stage)
+            if stage == campaign_chest.RESULT:
+                return campaign_chest.continue_result(session, root, evidence, previous)
             return campaign_chest.strike(session, root, evidence, stage, previous)
         finally:
             session.close()

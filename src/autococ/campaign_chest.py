@@ -18,6 +18,8 @@ from .vision import ScreenshotRecognizer
 STAGES = tuple(f"chest-{n}" for n in range(4, 0, -1))
 RELOAD = "Reload verified idle interruption over settlement"
 STRIKE = "Strike verified free battle chest"
+CONTINUE = "Continue verified free ore result"
+RESULT = "chest-continue"
 MAX_VIEWS = 8
 
 
@@ -146,7 +148,7 @@ def verify_input(folder, stage, evidence):
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
     views = events[1:-3]
     reload = stage in ("idle", "chest-idle")
-    _need(2 <= len(views) <= (2 if reload else MAX_VIEWS)
+    _need(2 <= len(views) <= (2 if reload or stage == RESULT else MAX_VIEWS)
           and [e["kind"] for e in events] == ["session_connected", *(["observation"]*len(views)),
                                              "tap", "input_prepared", "input_returned"]
           and all(e["run"] == directory.name for e in events)
@@ -182,13 +184,17 @@ def verify_input(folder, stage, evidence):
               and item["point"] == point and len(obs["buttons"]) == 1 and obs["buttons"][0]["point"] == point)
         if reload:
             _need(obs["buttons"][0]["name"] == "retry" and 315 <= point[0] <= 460 and 390 <= point[1] <= 450)
+        elif stage == RESULT:
+            _need(obs["buttons"][0]["name"] == "continue_battle_reward" and point == [650, 634]
+                  and obs["battle_reward"]["sha256"] == item["sha256"])
         else:
             proof = obs["battle_reward"]
             _need(proof["remaining"] == int(stage[-1]) and proof["rarity"] == item["rarity"]
                   and proof["sha256"] == item["sha256"] and proof["button"] == obs["buttons"][0]
                   and proof["button"]["name"] == "strike_battle_chest" and point == [640, 390])
     _need(tap["frame"] == second["frame"] and tap["scene"] == scene and tap["point"] == point
-          and tap["reason"] == (RELOAD if reload else STRIKE) and returned["simulated"] is False
+          and tap["reason"] == (RELOAD if reload else CONTINUE if stage == RESULT else STRIKE)
+          and returned["simulated"] is False
           and all((e["input_id"], e["operation"], e["display"], e["point"]) ==
                   (1, "tap", evidence["display"][0], [v*2 for v in point]) for e in (prepared, returned)))
     return events, frames
@@ -276,7 +282,8 @@ def previous(folder, evidence, stage, reference):
             frame = SceneSnapshot(event["scene"], event["confidence"], Path(event["frame"]), event["observations"])
             _need(chest_idle_point(frame, pair) == item["point"])
     prior = "ordinary"
-    for name in STAGES[:STAGES.index(stage)]:
+    steps = (*STAGES, RESULT)
+    for name in steps[:steps.index(stage)]:
         data = campaign.read(folder/f"{name}-intent.json")["evidence"]
         _need(re.fullmatch("[0-9a-f]{64}", data["recovery_source"])
               and data == dict(evidence, recovery_source=data["recovery_source"]))
@@ -287,9 +294,106 @@ def previous(folder, evidence, stage, reference):
                   and item["rarity"] == frames[0]["rarity"]
                   and (prior == "ordinary" or item["rarity"] == prior))
         prior = frames[0]["rarity"]
-    for name in STAGES[STAGES.index(stage):]:
+    for name in steps[steps.index(stage):]:
         _need(not any((folder/f"{name}-{suffix}.json").exists() for suffix in ("intent", "returned")))
+    if stage == RESULT:
+        _need(prior == "rare")
+        return result_reference(folder, evidence)
     return prior
+
+
+def _ore_result(frame, reference=None):
+    """Classify the observed ore result only. The item is separate from battle loot."""
+    obs = frame.observations
+    rows = obs["ocr"]
+    _need(frame.scene == "unknown" and not obs["buttons"] and len(rows) == 3
+          and tuple(obs["source_resolution"]) == (2560, 1440)
+          and not any(obs.get(k) is not None for k in ("account_in_use", "event_panel", "event_reward_track",
+                                                      "battle_reward", "battle_reward_claim", "surrender_dialog",
+                                                      "star_bonus", "settlement")))
+    title = recovery._one(rows, "璀璨矿石", (580, 180, 715, 250))
+    amount = recovery._one(rows, "[1-9][0-9]?", (600, 450, 700, 530))
+    label = recovery._one(rows, "继续", (610, 610, 690, 655))
+    quantity = int("".join(amount["text"].split()))
+    _need(all(r["confidence"] >= .99 for r in (title, amount, label)))
+    image = image_at(frame.screenshot_path)
+    mask = cv2.inRange(cv2.cvtColor(image, cv2.COLOR_BGR2HSV), (30, 100, 100), (78, 255, 255))
+    areas = [row for row in cv2.connectedComponentsWithStats(mask)[2][1:] if row[4] > 3500]
+    _need(len(areas) == 1)
+    x, y, w, h, area = areas[0]
+    _need(557 <= x <= 561 and 603 <= y <= 608 and 180 <= w <= 185 and 56 <= h <= 60 and 9500 <= area <= 10200)
+    shape = max(rewards._score(image, "battle_chest_continue", (555, top, 745, top+65))
+                for top in range(600, 605))
+    _need(shape >= .90)
+    if reference is not None:
+        original, expected = reference
+        _need(quantity == expected)
+        for x, y, right, bottom, threshold in ((555, 603, 745, 668, .97), (512, 250, 770, 470, .95),
+                                              (580, 457, 720, 519, .95)):
+            scores = cv2.matchTemplate(image[y-3:bottom+3, x-3:right+3], original[y:bottom, x:right],
+                                       cv2.TM_CCOEFF_NORMED)
+            _need(cv2.minMaxLoc(scores)[1] >= threshold)
+    return dict(item="glowy", amount=quantity, inventory_verified=False, sha256=campaign.digest(frame.screenshot_path),
+                button=rewards._button("continue_battle_reward", "继续", (610, 612, 690, 656), label["confidence"]))
+
+
+def result_reference(folder, evidence):
+    intent = campaign.read(folder/"chest-1-intent.json")
+    path = folder/intent["session"]/"after-1.png"
+    _need(path.resolve() == path and path.is_file() and intent["evidence"]["run"] == evidence["run"])
+    reader = ScreenshotRecognizer(recovery.OCRConfig(max_side_len=1280))
+    reader.client_version = "19.32.21"
+    item = _ore_result(reader.recognize(path))
+    evidence["prize"] = item
+    return image_at(path), item["amount"]
+
+
+class ResultRecognizer(ScreenshotRecognizer):
+    def recognize(self, path, **options):
+        _need(self.client_version == "19.32.21")
+        frame = super().recognize(path, **options)
+        proof = _ore_result(frame, self.reference)
+        return SceneSnapshot("battle_reward", proof["button"]["confidence"], frame.screenshot_path,
+                             dict(frame.observations, buttons=[proof["button"]], battle_reward=proof))
+
+
+class ResultSession(recovery.ReconnectSession):
+    def tap(self, snapshot, point, *, reason):
+        proof = snapshot.observations["battle_reward"]
+        _need(snapshot is self.last_snapshot and snapshot.scene == "battle_reward" and reason == CONTINUE
+              and proof["sha256"] == campaign.digest(snapshot.screenshot_path)
+              and point == proof["button"]["point"] == [650, 634] and proof["item"] == "glowy"
+              and proof["amount"] == self.recognizer.reference[1])
+        recovery.GameSession.tap(self, snapshot, point, reason=reason)
+
+
+def continue_result(session, root, evidence, reference):
+    run = evidence["run"]
+    folder = root/f"review-{run}"
+    session.recognizer = ResultRecognizer(session.config.ocr)
+    session.recognizer.client_version = session.client_version
+    session.recognizer.reference = reference
+    frames = []
+    for _ in range(2):
+        session.check_device()
+        frame = session.observe(RESULT)
+        session._validate_snapshot(frame)
+        proof = frame.observations["battle_reward"]
+        frames.append(dict(sha256=proof["sha256"], point=proof["button"]["point"],
+                           captured=frame.observations["observed_at_monotonic"]))
+    _need(frames[0]["sha256"] != frames[1]["sha256"] and 0 < frames[1]["captured"]-frames[0]["captured"] < 15
+          and recovery.pending(root, run) == evidence["pending"])
+    path = folder/f"{RESULT}-intent.json"
+    _save(path, dict(evidence=evidence, session=session.directory.name, frames=frames))
+    session.tap(frame, frames[1]["point"], reason=CONTINUE)
+    _need(session.action_count == 1 and not session._uncertain_input and recovery.pending(root, run) == evidence["pending"])
+    _save(folder/f"{RESULT}-returned.json", dict(intent=campaign.digest(path), events=campaign.digest(session.events_path)))
+    for i in range(2):
+        time.sleep(1)
+        session.check_device()
+        session.capture.capture_screenshot_artifact(session.directory/f"after-{i}.png")
+        session.check_device()
+    return dict(stage=RESULT, run=run, inputs=1, pending=True)
 
 
 def strike(session, root, evidence, stage, prior):
