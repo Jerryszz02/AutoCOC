@@ -101,7 +101,7 @@ def idle_point(frame, result, reference):
     return reload_point(frame)
 
 
-def reload_point(frame):
+def reload_point(frame, *, log_dialog=None):
     obs = frame.observations
     _need(frame.scene == "disconnected" and .9 <= frame.confidence <= 1 and len(obs["buttons"]) == 1
           and not obs.get("repeated_pixels") and not (obs.get("cloud_cover") or {}).get("obscured")
@@ -112,8 +112,19 @@ def reload_point(frame):
     _require_retry(frame)
     rows = obs["ocr"]
     dialog = [r for r in rows if _box_in(r["bbox"], (300, 275, 980, 460))]
-    _need(len(dialog) == 3 and sum(_box_in(r["bbox"], (315, 280, 460, 330))
-                                   and .9 <= r["confidence"] <= 1 for r in dialog) == 1)
+    titles = [r for r in dialog if _box_in(r["bbox"], (315, 280, 460, 330))]
+    _need(len(dialog) == 3 and len(titles) == 1)
+    if log_dialog is None:
+        _need(.9 <= titles[0]["confidence"] <= 1)
+    else:
+        # Only for defense history. Compare the title byte-for-byte to the original
+        # verified idle overlay, plus the entire dialog interior, not a generic popup.
+        image = image_at(frame.screenshot_path)
+        title = log_dialog[280:326, 315:453]
+        interior = log_dialog[284:447, 321:961]
+        _need(.85 <= titles[0]["confidence"] <= 1 and title.std() > 8
+              and cv2.norm(title, image[280:326, 315:453], cv2.NORM_INF) == 0
+              and cv2.matchTemplate(image[284:447, 321:961], interior, cv2.TM_CCOEFF_NORMED)[0, 0] >= .999)
     _one(rows, IDLE, (315, 330, 690, 380))
     reload = _one(rows, "重新载入游戏", (315, 390, 460, 450))
     button = obs["buttons"][0]

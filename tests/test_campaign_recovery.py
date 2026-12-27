@@ -82,6 +82,34 @@ def test_only_idle_over_same_settlement(tmp_path, background, monkeypatch, issue
         cr.idle_point(frame, RESULT, background)
 
 
+@pytest.mark.parametrize("case", ["ok", "normal", "weak", "pixel", "interior", "extra", "different", "purchase"])
+def test_log_only_title_requires_identical_pixels(tmp_path, background, monkeypatch, case):
+    frame = idle(tmp_path/"title.png")
+    rows = frame.observations["ocr"]
+    rows[0]["confidence"] = .895
+    ref = background.copy()
+    monkeypatch.setattr(cr, "image_at", lambda _: background)
+    if case == "ok":
+        assert cr.reload_point(frame, log_dialog=ref) == [380, 418]
+        return
+    if case == "normal":
+        ref = None
+    elif case == "weak":
+        rows[0]["confidence"] = .7
+    elif case == "pixel":
+        ref[300, 361, 0] ^= 1
+    elif case == "interior":
+        ref[380:416, 450:640] = 0
+    elif case == "extra":
+        rows.append(dict(rows[0], text="更多"))
+    elif case == "different":
+        rows[1]["text"] = "您已断开连接。"
+    elif case == "purchase":
+        rows.append(dict(rows[-1], text="充值"))
+    with pytest.raises(FlowError):
+        cr.reload_point(frame, log_dialog=ref)
+
+
 @pytest.mark.parametrize("change", ["ok", "wrong", "missing", "active", "archived", "receipt", "replaced"])
 def test_pending_owner(tmp_path, change):
     root = tmp_path/"ledger"

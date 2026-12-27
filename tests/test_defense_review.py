@@ -171,7 +171,7 @@ def test_reload_only_over_the_verified_log(tmp_path, monkeypatch, case):
     if case == "dialog":
         dialog[390:450, 315:450] = 55
     monkeypatch.setattr(d, "image_at", lambda p: dark)
-    monkeypatch.setattr(d.recovery, "reload_point", lambda f: [380, 418])
+    monkeypatch.setattr(d.recovery, "reload_point", lambda f, *, log_dialog: [380, 418])
     frame = d.SceneSnapshot("unknown" if case == "scene" else "disconnected", .95, tmp_path/"idle.png", {})
     refs = dict(log=original, dialog=dialog)
     if case == "verified":
