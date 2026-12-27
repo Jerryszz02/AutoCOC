@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
+from functools import partial
 import hashlib
 import math
 from pathlib import Path
@@ -36,6 +38,14 @@ BUTTON_LABELS: dict[str, tuple[str, ...]] = {
     "edit_army": ("编辑军队", "编辑", "edit army"),
     "retry": ("重试", "retry", "重新载入游戏"),
 }
+
+
+def _match_templates(pool, image, paths, roi, scales=(1.0,), *, mask_kind=None):
+    """Finish independent OpenCV scans in template order before interpreting any hit."""
+    from .hero_state import _match
+
+    scan = partial(_match, image, roi=roi, scales=scales, mask_kind=mask_kind)
+    return list(pool.map(scan, paths))
 
 
 def normalize_label(text: str) -> str:
@@ -2043,6 +2053,12 @@ class ScreenshotRecognizer:
             "readings": [asdict(item) for item in readings]}
 
     def _battle_observation(self, path: Path, texts: list[OCRText], scene: str) -> dict[str, object]:
+        # Only template matching runs in workers. OCR, card arbitration and
+        # all state changes stay on the caller, with no work across frames.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return self._battle_details(path, texts, scene, pool)
+
+    def _battle_details(self, path: Path, texts: list[OCRText], scene: str, pool) -> dict[str, object]:
         import cv2
         import numpy as np
 
@@ -2373,8 +2389,7 @@ class ScreenshotRecognizer:
                 if not valid:
                     boxes = [box for box in boxes if box not in recovered]
 
-        for template_path in hero_templates:
-            match = _match(image, template_path, (0, 595, 1280, 646), mask_kind="pet")
+        for match in _match_templates(pool, image, hero_templates, (0, 595, 1280, 646), mask_kind="pet"):
             if match is None:
                 continue
             anchor = match["bbox"][0]
@@ -2506,23 +2521,24 @@ class ScreenshotRecognizer:
                 if not any(min(right, old[2]) > max(left, old[0]) for old in boxes):
                     boxes.append(box)
             gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-            for hero_id, template_hero in HERO_PHASE_TEMPLATE_IDS.items():
-                for phase in ("ready", "used"):
-                    portrait = _match(
-                        image, Path(__file__).resolve().parents[2] / "assets/templates" /
-                        f"hero_{template_hero}_{phase}_portrait.png", (20, 590, 1250, 650))
-                    if portrait is None or not 590 <= portrait["bbox"][1] <= 599:
-                        continue
-                    left = portrait["bbox"][0] - 40
-                    right = left + 89
-                    if not (3 <= left < right <= 1277
-                            and max(edge_direction[left - 2:left + 3]) >= 150
-                            and min(edge_direction[right - 4:right]) <= -150
-                            and gray[709:711, left + 8:right - 8].mean()
-                            - gray[712, left + 8:right - 8].mean() >= 40):
-                        continue
-                    phase_cards.append({"hero": hero_id, "phase": phase,
-                                        "portrait": portrait, "box": (left, 595, right, 711)})
+            phases = [(hero_id, phase) for hero_id in HERO_PHASE_TEMPLATE_IDS for phase in ("ready", "used")]
+            folder = Path(__file__).resolve().parents[2] / "assets/templates"
+            paths = [folder / f"hero_{HERO_PHASE_TEMPLATE_IDS[hero]}_{phase}_portrait.png"
+                     for hero, phase in phases]
+            portraits = _match_templates(pool, image, paths, (20, 590, 1250, 650))
+            for (hero_id, phase), portrait in zip(phases, portraits, strict=True):
+                if portrait is None or not 590 <= portrait["bbox"][1] <= 599:
+                    continue
+                left = portrait["bbox"][0] - 40
+                right = left + 89
+                if not (3 <= left < right <= 1277
+                        and max(edge_direction[left - 2:left + 3]) >= 150
+                        and min(edge_direction[right - 4:right]) <= -150
+                        and gray[709:711, left + 8:right - 8].mean()
+                        - gray[712, left + 8:right - 8].mean() >= 40):
+                    continue
+                phase_cards.append({"hero": hero_id, "phase": phase,
+                                    "portrait": portrait, "box": (left, 595, right, 711)})
             for candidate in phase_cards:
                 left, _, right, _ = candidate["box"]
                 if any(abs(left - other["box"][0]) <= 4 and other["hero"] != candidate["hero"]
@@ -2683,9 +2699,8 @@ class ScreenshotRecognizer:
                 elif count is not None:
                     kind = "spell"
                 else:
-                    for template_path in hero_templates:
-                        match = _match(image, template_path, (box[0], max(560, box[1]), box[2], 646),
-                                       (1.0, 1.05, 1.1), mask_kind="pet")
+                    roi = (box[0], max(560, box[1]), box[2], 646)
+                    for match in _match_templates(pool, image, hero_templates, roi, (1.0, 1.05, 1.1), mask_kind="pet"):
                         if match is not None and (hero_evidence is None or match["confidence"] > hero_evidence["confidence"]):
                             kind, hero_evidence = "hero", match
             clan_evidence = None

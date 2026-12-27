@@ -1449,6 +1449,8 @@ def stats_session(config):
 
 
 def main(argv=None):
+    from contextlib import nullcontext
+    from .campaign_cpu import THREADS, performance_cores
     from .campaign_chest import STAGES as chest_stages
     from .campaign_defense import STAGES as defense_stages
     from .defense_review import ARCHIVE
@@ -1467,13 +1469,20 @@ def main(argv=None):
     parser.add_argument("--allow-scout", action="store_true")
     parser.add_argument("--allow-games", action="store_true")
     parser.add_argument("--project-frames", action="store_true", help="仅将本场截图写入预建的项目本机报告目录")
+    parser.add_argument("--performance-cores", action="store_true",
+                        help="本次战斗命令仅用 Windows 高性能核心，OCR 使用 6 个线程")
     parser.add_argument("--games", choices=("current", "accept_one"), default="")
     args = parser.parse_args(argv)
     try:
-        result = run(args.stage, args.config, live=args.live, reviewed=args.reviewed,
-                     games=args.games, allow_scout=args.allow_scout, allow_games=args.allow_games,
-                     check_ledger=args.check_ledger, unpaid=args.unpaid, replace_failed=args.replace_failed,
-                     close_detail=args.close_detail, project_frames=args.project_frames)
+        if args.performance_cores and args.stage not in STEPS:
+            raise REFUSED("高性能核心选项仅用于独立战斗")
+        with performance_cores() if args.performance_cores else nullcontext():
+            result = run(args.stage, args.config, live=args.live, reviewed=args.reviewed,
+                         games=args.games, allow_scout=args.allow_scout, allow_games=args.allow_games,
+                         check_ledger=args.check_ledger, unpaid=args.unpaid, replace_failed=args.replace_failed,
+                         close_detail=args.close_detail, project_frames=args.project_frames)
+            if args.performance_cores:
+                result = dict(result, performance_cores=True, ocr_threads=THREADS)
         print(json.dumps(result, ensure_ascii=False, default=str, indent=2))
         if args.check_ledger and result["checks"]["blockers"]:
             return 2

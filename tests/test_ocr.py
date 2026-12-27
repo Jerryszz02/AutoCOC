@@ -42,6 +42,14 @@ class OCRTests(unittest.TestCase):
                     patch.dict(sys.modules, {"rapidocr": fake}):
                 RapidOCRProvider(OCRConfig(max_side_len=1280))
                 self.assertEqual(fake.RapidOCR.call_args.kwargs["params"]["Global.max_side_len"], 1280)
+                self.assertEqual(fake.RapidOCR.call_args.kwargs["params"]["EngineConfig.onnxruntime.intra_op_num_threads"], 4)
+                from autococ.ocr import inference_threads
+                token = inference_threads.set(6)
+                try:
+                    RapidOCRProvider(OCRConfig(max_side_len=1280))
+                    self.assertEqual(fake.RapidOCR.call_args.kwargs["params"]["EngineConfig.onnxruntime.intra_op_num_threads"], 6)
+                finally:
+                    inference_threads.reset(token)
                 RapidOCRProvider()
                 self.assertNotIn("Global.max_side_len", fake.RapidOCR.call_args.kwargs["params"])
 
