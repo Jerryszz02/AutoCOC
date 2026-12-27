@@ -157,6 +157,14 @@ def _obscured(image, points):
 
 def support_sequence(root, run, metrics, views, controls):
     """Prove five spent batches and two vetoes on the final card. Never grant a pass."""
+    audit = support_prefix(root, run, metrics, views, controls)
+    audit.tap("settlement", "return_home")
+    require(not audit.controls)
+    return audit.hashes
+
+
+def support_prefix(root, run, metrics, views, controls):
+    """Verify only the attack prefix. The caller must check the remaining controls."""
     deploy = metrics["deployment"]
     require(deploy["verified"] is False and deploy["completed"] is False and "support_ground" not in deploy
             and battle._batch_receipts(deploy, battle.BATCHES[:5]) and deploy["funnel"] == "timeout"
@@ -185,10 +193,8 @@ def support_sequence(root, run, metrics, views, controls):
                 if number == 6:
                     _obscured(battle.image_at(before.screenshot_path), points)
                     require(next(names, None) is None)
-                    battle.verify_support_ground(history+[first, before], points, deploy["direction"])
-                    audit.tap("settlement", "return_home")
-                    require(not audit.controls)
-                    return audit.hashes
+                    battle.verify_support_ground(history+[first, before], points, deploy["direction"], boundary=edge)
+                    return audit
             battle.validate_ground(battle.image_at(before.screenshot_path), points)
         require(number < 6)
         for point in points:
@@ -219,6 +225,13 @@ def check_support(root, run, deploy, events):
     views = [e for e in events if e["kind"] == "observation"]
     audit = Evidence(frame_directory(root/run), deepcopy(views), [])
     zoom = audit.scout(deploy["minimum_zoom"]["frame"])
+    edge = audit.scout(deploy["actions"][0]["before_frame"])
+    battle._same_opponent(zoom, edge)
+    require(battle._motion(zoom, edge))
+    if "boundary" in proof:
+        options = battle.boundary_options(battle.image_at(edge.screenshot_path), edge.screenshot_path,
+                                          deploy["advice"]["entry"], deploy.get("boundary_scan"))
+        require(options.get(deploy["direction"]) == deploy["line"])
     cards = battle._roster(zoom)
     reader = ScreenshotRecognizer(OCRConfig(max_side_len=1280))
     reader.client_version = "19.32.21"
@@ -236,7 +249,7 @@ def check_support(root, run, deploy, events):
         battle._confirm_card(session, f, cards[index], count, selected=count > 0)
     for f in frames[2:]:
         _obscured(battle.image_at(f.screenshot_path), archer["issued_points"])
-    expected = battle.verify_support_ground(frames, archer["issued_points"], deploy["direction"])
+    expected = battle.verify_support_ground(frames, archer["issued_points"], deploy["direction"], boundary=edge)
     require(proof == expected and all(witnesses[0][k] == v for k, v in expected.items()))
     # Card and timer verification can enrich the replay copy. Locate the
     # original events by their unique frame keys, never by mutable value.
