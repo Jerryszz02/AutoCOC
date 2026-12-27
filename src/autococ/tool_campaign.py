@@ -363,8 +363,8 @@ def _check_sample(root, reviewed, fingerprint):
         raise REFUSED("只读凭据不匹配")
 
 
-def _menu_evidence(root, run):
-    """Prove a single acknowledged tap only opened the free regular menu."""
+def _unpaid_menu_log(root, run):
+    """Shared report invariants before any paid search was reserved."""
     path, log = root/f"run-{run}.json", root/run/"events.jsonl"
     report = read(path)
     provenance = report["provenance"]
@@ -392,13 +392,23 @@ def _menu_evidence(root, run):
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
     control = [e for e in events if e["kind"] != "observation"]
     views = [e for e in events if e["kind"] == "observation"]
+    if (not views or len(control) < 3 or control[0]["kind"] != "session_connected"
+            or control[-2]["kind"] != "acceptance_stop" or control[0]["client_version"] != "19.32.21"
+            or control[0]["transport"] != "mumu_native" or any(e["run"] != run for e in events)
+            or any(a["time"] > b["time"] for a, b in zip(events, events[1:]))
+            or events[-3:] != [views[-1], control[-2], control[-1]] or control[-2]["reason"] != reason):
+        raise REFUSED("免费菜单停止记录或设备不符")
+    return report, events, views, control
+
+
+def _menu_evidence(root, run, *, log=None):
+    """Prove a single acknowledged tap only opened the free regular menu."""
+    report, events, views, control = _unpaid_menu_log(root, run) if log is None else log
+    summary = report["provenance"]["single_round"]
     if ([e["kind"] for e in control] != ["session_connected", "single_checkpoint", "task_result",
             "single_checkpoint", "tap", "input_prepared", "input_returned", "acceptance_stop", "task_result"]
-            or control[0]["client_version"] != "19.32.21" or control[0]["transport"] != "mumu_native"
-            or any(a["time"] > b["time"] for a, b in zip(events, events[1:]))
-            or any(e["run"] != run for e in events) or len(views) < 2 or views[-1]["scene"] != "search"
-            or any(v["scene"] != "village" for v in views[:-1])
-            or events[-3:] != [views[-1], control[-2], control[-1]] or control[-2]["reason"] != reason):
+            or len(views) < 2 or views[-1]["scene"] != "search"
+            or any(v["scene"] != "village" for v in views[:-1])):
         raise REFUSED("首场事件不完整或存在其他动作")
     tap, prepared, returned = control[4:7]
     source, = [v for v in views if v["frame"] == tap["frame"]]
@@ -673,35 +683,119 @@ def _home_only(root, step, run, report):
                 display=[connected["logical_display_id"], connected["physical_display_id"]])
 
 
+def _network_dialog(frame):
+    """Identify a server/network interruption only. This check never reconnects."""
+    from .errors import FlowError
+    from .recovery import _require_retry
+    info = frame.observations
+    rows = info["ocr"]
+    def unique(pattern, bounds):
+        left, top, right, bottom = bounds
+        return sum(1 for r in rows if .95 <= r["confidence"] <= 1 and re.fullmatch(
+            pattern, "".join(r["text"].split())) and left <= r["bbox"][0] < r["bbox"][2] <= right
+            and top <= r["bbox"][1] < r["bbox"][3] <= bottom) == 1
+    if (frame.scene != "disconnected" or not .9 <= frame.confidence <= 1 or len(info["buttons"]) != 1
+            or not unique("连接中断|连接断开", (300, 270, 475, 330))
+            or not unique(r"(?=.{12,36}$)(?=.*服务器)(?=.*网络)(?=.*连接).+", (300, 330, 980, 390))
+            or not unique("重试", (300, 390, 495, 460))
+            or any(info.get(k) is not None for k in ("account_in_use", "battle_reward", "battle_reward_claim",
+                                                       "event_panel", "event_reward_track", "surrender_dialog"))
+            or re.search("设备|登[录陆]|[账帐]号|账户|验证|安全|维护|更新|异地|其他|另一|有人|正在|支付|购买|领取|放弃|封禁",
+                         "".join("".join(r["text"].split()) for r in rows))):
+        raise REFUSED("不能确认普通网络中断")
+    try:
+        _require_retry(frame)
+    except FlowError as exc:
+        raise REFUSED("未核实唯一的网络重试按钮") from exc
+
+
+def _network_evidence(root, run, report, events, views, control):
+    """Prove two free menu transitions and a disconnect before the training attack."""
+    from .scene import SceneSnapshot
+    from .scout_review import Evidence
+    tap = ["tap", "input_prepared", "input_returned"]
+    homes, menus, army = (sum(v["scene"] == name for v in views) for name in ("village", "search", "training"))
+    expected = ["session_connected", "village", "village", "single_checkpoint", "task_result",
+                *(["village"]*4), "single_checkpoint", "village", *tap, *(["village"]*(homes-7)),
+                "search", *tap, *(["search"]*(menus-1)), *(["training"]*army),
+                "disconnected", "acceptance_stop", "task_result"]
+    if (homes not in (7, 8) or menus not in (1, 2) or army not in (1, 2)
+            or [e["kind"] for e in control] != ["session_connected", "single_checkpoint", "task_result",
+                                               "single_checkpoint", *tap, *tap, "acceptance_stop", "task_result"]
+            or [e["scene"] if e["kind"] == "observation" else e["kind"] for e in events] != expected
+            or any(not .8 <= v["confidence"] <= 1 or v["observations"].get("repeated_pixels") for v in views)
+            or [control[i]["frame"] for i in (4, 7)] != [views[i]["frame"] for i in (6, homes)]
+            or (control[1]["task"], control[1]["state"]) != ("launch", "confirmed")
+            or (control[3]["task"], control[3]["state"], control[3]["completed"]) != ("battle", "started", ["launch"])
+            or control[1]["balances"] != report["provenance"]["single_round"]["initial"]):
+        raise REFUSED("无法核清免费确认页的操作顺序")
+    directory = frame_directory(root/run)
+    audit = Evidence(directory, views, control[4:-2])
+    audit.tap("village", "attack")
+    audit.tap("search", "find_match_regular")
+    x, y = control[4]["point"]
+    u, v = control[7]["point"]
+    if audit.controls or not (42 <= x <= 122 and 585 <= y <= 676 and 120 <= u <= 270 and 460 <= v <= 575):
+        raise REFUSED("免费菜单点击位置不符")
+    for row in views[homes:-1]:
+        info = row["observations"]
+        names = sorted(b["name"] for b in info["buttons"])
+        if row["scene"] == "search":
+            if (info["mode"] != "regular" or info["search_cost_gold"] != PRICE
+                    or names != ["edit_army", "find_match_regular"]):
+                raise REFUSED("普通搜索菜单或单价不符")
+        elif names != ["attack"] or info["army"]["troops"]["capacity"] != 352:
+            raise REFUSED("未核实配兵确认页")
+        if any(info.get(k) is not None for k in ("battle_reward", "battle_reward_claim", "event_panel",
+                                                  "account_in_use", "surrender_dialog", "star_bonus")):
+            raise REFUSED("免费页面存在其他弹窗")
+    end = views[-1]
+    _network_dialog(SceneSnapshot(end["scene"], end["confidence"], Path(end["frame"]), end["observations"]))
+    verify_frames(root/run, events)
+    hashes = [digest(Path(row["frame"])) for row in views]
+    if len(set(hashes)) != len(views):
+        raise REFUSED("免费页面缺少独立原图")
+    return hashes
+
+
 def _menu_only(root, step, run):
     """Reconcile a later menu stop without reusing the initial continuation."""
     from .scene import SceneSnapshot
 
-    report, events, originals = _menu_evidence(root, run)
+    report, events, views, control = _unpaid_menu_log(root, run)
+    network = views[-1]["scene"] == "disconnected"
+    if network:
+        originals = _network_evidence(root, run, report, events, views, control)
+    else:
+        _, _, originals = _menu_evidence(root, run, log=(report, events, views, control))
     proof = report["provenance"]
     initial = proof["single_round"]["initial"]
     folder = root/f"review-{run}"
     path = folder/"summary.json"
     review = read(path)
-    views = [e for e in events if e["kind"] == "observation"]
     connection = events[0]
     if (review["run"] != run or review["report_sha256"] != digest(root/f"run-{run}.json")
-            or review["events_sha256"] != digest(root/run/"events.jsonl") or review["returned_inputs"] != [1]
+            or review["events_sha256"] != digest(root/run/"events.jsonl")
+            or review["returned_inputs"] != ([1, 2] if network else [1])
             or review["unknown_inputs"] or review["unpaired"] or review["calls"]
             or (folder/"single-pending.json").exists() or (folder/"receipt.json").exists()
             or proof["single_round"]["recovery_stats"]["requests"] != 0
             or connection["launch_requested"] or connection["launch_issued"] or connection["reused_foreground"]
-            or len(views) < 3 or len(set(originals)) != 2):
+            or len(views) < 3 or len(set(originals)) != (len(views) if network else 2)):
         raise REFUSED("免费菜单中断的复核凭据不符")
     verify_frames(root/run, events)
     ref = reference_home()
-    for v in views[:-1]:
+    for v in (view for view in views if view["scene"] == "village"):
         snap = SceneSnapshot(v["scene"], v["confidence"], Path(v["frame"]), v["observations"])
         if (snap.observations.get("village_type") != "home" or inventory(snap) != initial
                 or any(snap.observations.get(k) for k in ("account_in_use", "battle_reward", "event_panel",
                                                            "surrender_dialog", "battle_reward_claim"))):
             raise REFUSED("菜单前主村库存或画面不符")
         account(snap, ref)
+    if network:
+        return dict(failed=run, source=proof["source_fingerprint_sha256"], receipt=digest(path),
+                    ended=events[-1]["time"], searches=0, gold=0, retained_cny=step["cny"], network_only=originals,
+                    display=[connection["logical_display_id"], connection["physical_display_id"]])
     menu = views[-1]["observations"]
     row, = [r for r in menu["ocr"] if prior._passive_chest_clock(r, "".join(r["text"].split()))]
     stars, = [r for r in menu["ocr"] if "".join(r["text"].split()) == "胜利之星奖励"]
@@ -916,7 +1010,7 @@ def _replacement(root, step, run, reviewed, fingerprint):
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
     if (not re.fullmatch("[a-f0-9]{64}", fingerprint)
             or (failed["source"] == fingerprint and not (
-                failed.get("no_lines") or failed.get("home_only") or failed.get("skipped")))
+                failed.get("no_lines") or failed.get("home_only") or failed.get("skipped") or failed.get("network_only")))
             or [e["kind"] for e in events] != ["session_connected", "observation", "observation"]
             or events[0]["time"] <= failed["ended"] or events[0]["client_version"] != "19.32.21"
             or events[0]["transport"] != "mumu_native" or any(e["run"] != folder.name for e in events)
@@ -924,12 +1018,12 @@ def _replacement(root, step, run, reviewed, fingerprint):
                    or v["frame"] != str(folder/f"frames/{i:05}-readonly.png")
                    for i, v in enumerate(events[1:], 1))):
         raise REFUSED("需用修复版重新只读核对主村")
-    if failed.get("home_only") or failed.get("menu_only"):
+    if failed.get("home_only") or failed.get("menu_only") or failed.get("network_only"):
         from .scene import SceneSnapshot
         before = read(root/f"run-{run}.json")["provenance"]["single_round"]["initial"]
         current = [SceneSnapshot(v["scene"], v["confidence"], Path(v["frame"]), v["observations"]) for v in events[1:]]
         if (failed["display"] != [events[0]["logical_display_id"], events[0]["physical_display_id"]]
-                or any(inventory(frame) != before for frame in current)):
+                or any(not .8 <= frame.confidence <= 1 or inventory(frame) != before for frame in current)):
             raise REFUSED("停止后的新主村显示或库存不符")
     return dict(prior=failed, plan=step, reviewed=reviewed, source=fingerprint, home=digest(log),
                 sample=digest(root/f"readonly-{reviewed}.json"))

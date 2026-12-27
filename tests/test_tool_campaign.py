@@ -244,6 +244,101 @@ def test_later_free_menu_stop_needs_receipt_and_new_matching_home(config, monkey
         assert len(prior["menu_only"]) == 2
 
 
+@pytest.mark.parametrize("fault", ["", "fast", "missing", "paid", "charge", "input", "order", "wrong_button",
+                                   "other", "account", "login", "network", "maintenance", "weak", "repeated",
+                                   "reward", "changed", "display", "stale", "retained", "unpaired", "bad_point"])
+def test_presearch_network_interruption_requires_two_free_inputs_and_identical_home(config, monkeypatch, fault):
+    root = unpaid_menu(c.directory(), "paid" if fault == "charge" else "")
+    report = root/f"run-{FAILED}.json"
+    data = c.read(report)
+    summary = data["provenance"]["single_round"]
+    summary["recovery_stats"] = dict(requests=0)
+    report.write_text(json.dumps(data))
+    path = root/FAILED/"events.jsonl"
+    old = [json.loads(line) for line in path.read_bytes().splitlines()]
+    old[0].update(logical_display_id=3, physical_display_id=5, launch_issued=False,
+                  launch_requested=False, reused_foreground=False)
+    old[1].update(task="launch", state="confirmed", balances=summary["initial"])
+    old[3].update(task="battle", state="started", completed=["launch"])
+    def view(n, scene, info):
+        target = path.parent/"frames"/f"proof-{n}.png"
+        if fault != "missing" or n != 12:
+            target.write_bytes(str(n).encode())
+        return dict(kind="observation", scene=scene, frame=str(target), confidence=.95, observations=info)
+    home = [view(i, "village", old[4]["observations"]) for i in range(8)]
+    old[5]["frame"] = home[6]["frame"]
+    menu = old[8]["observations"]
+    menu["buttons"][0]["point"] = [195, 518]
+    first = view(8, "search", menu)
+    point = [195, 518] if fault != "bad_point" else [900, 518]
+    tap = dict(kind="tap", frame=first["frame"], scene="search", reason="Recognized find_match_regular", point=point)
+    transport = dict(operation="tap", point=[390, 1036], input_id=2)
+    army = dict(army=dict(troops=dict(capacity=352)), buttons=[dict(name="attack")])
+    retry = dict(name="retry", confidence=.99, point=[355, 420], bbox=[330, 405, 380, 433])
+    rows = [dict(text="连接中断", confidence=.99, bbox=[330, 285, 430, 325]),
+            dict(text="网络连接丢失，无法连接到服务器。", confidence=.99, bbox=[330, 335, 705, 358]),
+            dict(text="重试", confidence=.99, bbox=retry["bbox"])]
+    end = view(12, "disconnected", dict(ocr=rows, buttons=[retry]))
+    events = [old[0], *home[:2], old[1], old[2], *home[2:6], old[3], home[6], *old[5:8]]
+    if fault != "fast":
+        events.append(home[7])
+    events += [first, tap, dict(kind="input_prepared", **transport),
+               dict(kind="input_returned", simulated=False, **transport)]
+    if fault != "fast":
+        events.extend([view(9, "search", menu), view(10, "training", army)])
+    events.extend([view(11, "training", army), end, *old[-2:]])
+    if fault == "paid":
+        events.insert(-3, dict(kind="search_reserved"))
+    if fault == "input":
+        events.insert(-3, dict(kind="input_unknown"))
+    if fault == "order":
+        events[-4], events[-3] = events[-3], events[-4]
+    if fault == "wrong_button":
+        retry["point"] = [1148, 643]
+    if fault == "other":
+        tap["reason"] = "Recognized edit_army"
+    if fault in ("account", "login", "maintenance"):
+        rows.append(dict(text={"account": "另一台设备", "login": "登录验证", "maintenance": "维护"}[fault],
+                         confidence=.99, bbox=[330, 365, 480, 388]))
+    if fault == "network":
+        rows[1]["text"] = "普通弹窗"
+    if fault == "weak":
+        rows[1]["confidence"] = .7
+    if fault == "repeated":
+        end["observations"]["repeated_pixels"] = True
+    if fault == "reward":
+        army["battle_reward"] = {}
+    path.write_text("".join(json.dumps(dict(e, run=FAILED, time=i))+"\n" for i, e in enumerate(events)))
+    folder = root/f"review-{FAILED}"
+    folder.mkdir()
+    c.prior._save(folder/"summary.json", dict(run=FAILED, returned_inputs=[1, 2], calls=[],
+                  unpaired=[1] if fault == "unpaired" else [], unknown_inputs=[],
+                  report_sha256=c.digest(report), events_sha256=c.digest(path)))
+    if fault == "retained":
+        c.prior._save(folder/"single-pending.json", {})
+    fresh = root/f"readonly-{FRESH}"/"events.jsonl"
+    after = [json.loads(line) for line in fresh.read_bytes().splitlines()]
+    after[0].update(logical_display_id=5 if fault == "display" else 3, physical_display_id=5, transport="mumu_native")
+    for row in after[1:]:
+        row["confidence"] = .95
+    if fault == "stale":
+        after[0]["time"] = 1
+    if fault == "changed":
+        after[-1]["observations"]["resources"]["gold"] -= 1800
+    fresh.write_text("".join(json.dumps(e)+"\n" for e in after))
+    monkeypatch.setattr(c, "inventory", lambda snap: snap.observations["resources"])
+    monkeypatch.setattr(c, "reference_home", lambda: None)
+    monkeypatch.setattr(c, "account", lambda *a: None)
+    args = root, c.slice_for("short-1"), FAILED, FRESH, SOURCE
+    if fault in ("", "fast"):
+        result = c._replacement(*args)["prior"]
+        assert result["searches"] == result["gold"] == 0 and result["retained_cny"] == "0.10"
+        assert len(result["network_only"]) == (10 if fault else 13)
+    else:
+        with pytest.raises(c.REFUSED):
+            c._replacement(*args)
+
+
 def test_one_explicit_continuation_without_refund(config, monkeypatch):
     root = unpaid_menu(c.directory())
     first, second = c.slice_for("short-1"), c.slice_for("short-2")
