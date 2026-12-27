@@ -528,6 +528,66 @@ def test_only_confirmed_zoom_and_card_selection_can_precede_scout_failure(config
             c.check_history(root, plan, NEXT, AI, FIXED, Decimal(".80"), replace_failed=PAID)
 
 
+@pytest.mark.parametrize("fault", ["none", "second", "point", "missing", "wrong_clock", "before_input",
+                                   "bad_line", "unchanged", "other_unit"])
+def test_first_card_reconciliation_requires_actual_consumption(config, monkeypatch, fault):
+    from autococ import hybrid_battle as battle, vision
+    root = c.directory()
+    folder = root/PAID/"frames"
+    folder.mkdir(parents=True)
+    evidence = [str(folder/f"{i}.png") for i in range(5)]
+    _, _, zoom, before, after = evidence
+    line = [[340-8*i, 170+6*i] for i in range(10)]
+    card = dict(unit_id="electro_dragon", bbox=[35, 600, 100, 692])
+    action = dict(unit_id=card["unit_id"], source="army", action="deploy_troop", card_bbox=card["bbox"],
+                  before_count=10, before_frame=before, points=[line[0]], issued_points=[line[0]],
+                  attempted_placements=1, issued_placements=1, consumed=0)
+    deploy = dict(evidence=evidence, line=line, direction="A", boundary_candidates=["A"], first_input_remaining_sec=6,
+                  advice=dict(entry=["A"]), actions=[action])
+    controls = [{} for _ in range(22)]
+    controls[17]=dict(unit=card["unit_id"], frame=before)
+    controls[18]=dict(point=line[0], frame=before)
+    controls[20]["time"], controls[21]["time"] = 2, 4
+    hud = dict(countdown_seconds=780, phase="active", countdown_evidence={"confidence": .83})
+    views = []
+    for path in (zoom, before, after):
+        Path(path).write_bytes(Path(path).name.encode())
+        views.append(dict(scene="battle" if path==after else "enemy_village", frame=path, time=3,
+                          confidence=.95, observations=dict(battle=hud)))
+    if fault == "second":
+        action["attempted_placements"] = 2
+    elif fault == "point":
+        controls[18]["point"] = line[1]
+    elif fault == "missing":
+        Path(after).unlink()
+    elif fault == "wrong_clock":
+        hud["countdown_seconds"] = 175
+    elif fault == "before_input":
+        views[-1]["time"] = 1
+    elif fault == "other_unit":
+        action["unit_id"] = "archer"
+    monkeypatch.setattr(vision, "ScreenshotRecognizer", lambda cfg: SimpleNamespace(
+        battle_observer=SimpleNamespace(remember=lambda f: None)))
+    monkeypatch.setattr(battle, "_roster", lambda f: [card])
+    monkeypatch.setattr(battle, "_motion", lambda *args: True)
+    monkeypatch.setattr(battle, "_same_opponent", lambda *args, **kw: None)
+    monkeypatch.setattr(battle, "_clear_view", lambda f: None)
+    monkeypatch.setattr(battle, "image_at", lambda p: None)
+    monkeypatch.setattr(battle, "line_options", lambda image: {} if fault == "bad_line" else {"A": line})
+    def confirm(session, frame, seen, expected, *, selected):
+        assert selected and seen == card
+        actual = 10 if frame.scene == "enemy_village" or fault == "unchanged" else 9
+        if actual != expected:
+            raise FlowError("unexpected count")
+    monkeypatch.setattr(battle, "_confirm_card", confirm)
+    if fault == "none":
+        assert c._first_card_receipt(root, PAID, deploy, controls, views, zoom) == dict(
+            before=c.digest(Path(before)), after=c.digest(Path(after)), before_count=10, after_count=9)
+    else:
+        with pytest.raises(FlowError):
+            c._first_card_receipt(root, PAID, deploy, controls, views, zoom)
+
+
 def test_paid_review_retains_every_reservation_and_is_single_use(config, monkeypatch):
     root = c.directory()
     plan = paid_scout(root)

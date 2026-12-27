@@ -334,6 +334,51 @@ def test_local_funnel_needs_target_loss_and_excludes_smoke():
     assert maps.flank_state(green, green, box) == "unknown"
 
 
+@pytest.mark.parametrize("fault", ["none", "different", "weak", "zero", "strong", "conflict", "other",
+                                    "unbound", "missing", "edge", "stale", "no_reader"])
+def test_current_active_timer_pair_is_local_and_conservative(monkeypatch, fault):
+    from autococ import images
+    from autococ.ocr import OCRText
+    f = frame("active", 104., 780, active=True)
+    f.observations.update(source_resolution=[2560, 1440], baseline_resolution=[1280, 720])
+    hud = f.observations["battle"]
+    hud["countdown_evidence"]["confidence"] = .99 if fault == "strong" else .83
+    if fault == "zero":
+        hud["countdown_seconds"] = 0
+    elif fault == "conflict":
+        hud["countdown_seconds"] = 160
+    elif fault == "missing":
+        hud["countdown_seconds"] = None
+    elif fault == "other":
+        hud["phase"] = "scout"
+    elif fault == "unbound":
+        f.observations["source_resolution"] = [1280, 720]
+    elif fault == "stale":
+        f.observations["repeated_pixels"] = True
+    old = deepcopy(hud)
+    full = np.zeros((1440, 2560, 3), np.uint8)
+    for x in [90, 140, 200, 260, 310]:
+        full[86:140, 1060+x:1085+x] = 255
+    if fault == "edge":
+        full[86:140, 1060:1080] = 255
+    monkeypatch.setattr(images, "read_frame", lambda p: full)
+    events, views = [], []
+    def read(view):
+        views.append(view.ndim)
+        return [OCRText("2分59秒" if fault == "different" and view.ndim == 2 else "3分0秒",
+                        .96 if fault == "weak" else .99)]
+    provider = SimpleNamespace(recognize_line_image=read if fault != "no_reader" else None)
+    current = SimpleNamespace(client_version="19.32.21", recognizer=SimpleNamespace(provider=provider),
+                              event=lambda name, **kw: events.append(name))
+    h._verify_active_clock(current, f)
+    if fault in {"none", "missing"}:
+        assert views == [3, 2] and events == ["hybrid_timer_verified"]
+        assert hud["countdown_seconds"] == 180
+        assert hud["countdown_evidence"]["source"] == "active_clock_pair"
+    else:
+        assert not events and hud == old
+
+
 def test_missing_active_timer_can_prove_count_but_not_input(game):
     def missing(label, f):
         if label in ("hybrid-consumption", "hybrid-second-flank"):
