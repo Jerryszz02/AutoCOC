@@ -600,7 +600,8 @@ def test_reuse_only_after_two_acknowledged_wizards(game, monkeypatch, fault):
                 raise FlowError("ridge")
             raise h.ObscuredGrass("busy")
     calls = []
-    def verify(frames, points, direction):
+    def verify(frames, points, direction, *, boundary):
+        assert boundary.scene == "enemy_village"
         calls.append(points)
         if fault == "expired":
             h.time.sleep(12)
@@ -669,6 +670,67 @@ def test_support_pair_requires_movement_and_a_stationary_grass_strip(monkeypatch
             sg.verify_support_ground(frames, points, side)
 
 
+@pytest.mark.parametrize("fault", ["", "upper", "stale", "moved", "same", "weak", "not_scout",
+                                   "disjoint", "static", "inside", "edge", "cross", "area", "blocked",
+                                   "no_reference", "ridge", "both"])
+def test_single_obstruction_needs_stationary_prebattle_terrain(monkeypatch, fault):
+    from autococ import support_ground as sg
+    side = "A" if fault == "upper" else "B"
+    sign = -1 if side == "A" else 1
+    points = [LINE[3], LINE[6]] if side == "A" else [[280, 447], [303, 464]]
+    frames = [frame(f"four{i}", 2.*i+10, 150-2*i, True) for i in range(4)]
+    edge = frame("edge", 1, 10)
+    ground = np.full((720, 1280, 3), [50, 165, 90], np.uint8)
+    x, y = points[1]
+    # A permanent feature crosses the diagonal but neither orthogonal strip.
+    ground[y+sign*16-3:y+sign*16+4, x-15:x-8] = 0
+    images = [ground.copy() for _ in range(5)]
+    for i, color in enumerate(([200, 100, 50], [120, 90, 110], [180, 60, 160]), 2):
+        images[i][y-3:y+4, x-3:x+4] = color
+    if fault == "stale":
+        edge.observations["observed_at_monotonic"] = 15.
+    if fault == "same":
+        edge.observations["repeated_pixels"] = True
+    if fault == "weak":
+        edge = frame("edge", 1, 10, True)
+    if fault == "not_scout":
+        edge.observations["battle"]["phase"] = "active"
+    if fault in ("disjoint", "both"):
+        a, b = points[0]
+        images[-2][b-4:b+5, a-4:a+5] = 0
+        if fault == "both":
+            images[-1][b-4:b+5, a-4:a+5] = 0
+    if fault == "static":
+        images[-1] = images[-2]
+    if fault == "inside":
+        images[1][y-4:y+5, x-4:x+5] = 0
+    if fault == "edge":
+        images[0][y-4:y+5, x-4:x+5] = 0
+    if fault == "cross":
+        images[3][y-4:y+5, x-24:x-16] = 0
+    if fault == "area":
+        images[3][y+6:y+33, x-33:x-6] = [80, 175, 100]
+    if fault == "blocked":
+        images[-1][y-4:y+5, x-4:x+5] = 0
+    if fault == "ridge":
+        front = np.full(720, 600)
+        front[y] = x+13
+        monkeypatch.setattr(maps, "_western_line_frontier", lambda r: front)
+    def motion(first, other, **kwargs):
+        dx = int(fault == "moved" and other == edge.screenshot_path)
+        return dict(matched_points=100, inliers=98, stationary=True, affine=[[1, 0, dx], [0, 1, 0]])
+    monkeypatch.setattr(sg, "measure_camera_motion", motion)
+    paths = [f.screenshot_path for f in [edge, *frames]]
+    monkeypatch.setattr(sg, "image_at", dict(zip(paths, images)).__getitem__)
+    if fault in ("", "upper"):
+        proof = sg.verify_support_ground(frames, points, side, boundary=edge)
+        assert proof["boundary"] == str(edge.screenshot_path)
+        assert proof["obscured"] == points[1] and proof["points"] == points
+    else:
+        with pytest.raises(FlowError):
+            sg.verify_support_ground(frames, points, side, boundary=None if fault == "no_reference" else edge)
+
+
 @pytest.mark.parametrize("fault", ["", "missing", "shifted", "interleaved", "event", "lost", "extra"])
 def test_completed_pair_is_recomputed_from_the_four_images(game, monkeypatch, tmp_path, fault):
     from autococ import ground_review as g
@@ -719,7 +781,7 @@ def test_completed_pair_is_recomputed_from_the_four_images(game, monkeypatch, tm
     monkeypatch.setattr(h, "_confirm_card", lambda *a, **k: None)
     monkeypatch.setattr(h, "image_at", lambda p: p)
     monkeypatch.setattr(g, "_obscured", lambda *a: None)
-    monkeypatch.setattr(h, "verify_support_ground", lambda frames, pts, side: dict(
+    monkeypatch.setattr(h, "verify_support_ground", lambda frames, pts, side, **kw: dict(
         frames=[str(f.screenshot_path) for f in frames], points=pts, offsets=[[0, 0]]*4))
     if fault:
         with pytest.raises(Refused):

@@ -58,7 +58,37 @@ def _check_strip(images, offsets, x, y, sign):
           and _changes(centers[2], centers[3], 32) >= 4)
 
 
-def verify_support_ground(frames, points, direction):
+def _coverage(image):
+    grass = _grass(image)
+    return image, grass, cv2.blur(grass, (9, 9))
+
+
+def _sector(reference, images, offsets, x, y, sign):
+    """Compare the same exterior quarter-ring with the pre-battle map."""
+    base, _, _ = reference
+    # Fixed orthogonal paths and a fixed area avoid picking a convenient
+    # ray when the original diagonal crosses a permanent non-grass feature.
+    j, i = np.mgrid[0:33, 0:33]
+    band = (i*i+j*j >= 16**2) & (i*i+j*j <= 32**2)
+    stable = band.copy()
+    colors = base[y+sign*j, x-i]
+    original = _patch(base, x, y)
+    centers = []
+    for (image, grass, smooth), (dx, dy) in zip([reference, *images], [(0, 0), *offsets]):
+        u, v = x+dx, y+dy
+        _need(all(min(smooth[v, u-k], smooth[v+sign*k, u]) >= 220 for k in range(8, 29)))
+        area = image[v+sign*j, u-i]
+        stable &= (grass[v+sign*j, u-i] > 0) & (cv2.absdiff(area, colors).max(axis=2) <= 8)
+        centers.append(_patch(image, u, v))
+        if len(centers) >= 3:
+            _need(_patch(grass, u, v).mean() >= 50 and centers[-1].std(axis=(0, 1)).mean() >= 12
+                  and _changes(centers[-1], original, 32) >= 41)
+    _need(3*stable.sum() >= 2*band.sum() and _changes(centers[2], centers[1], 32) >= 41
+          and all(_changes(centers[2], patch, 32) >= 25 for patch in centers[3:])
+          and _changes(centers[3], centers[4], 32) >= 25)
+
+
+def verify_support_ground(frames, points, direction, *, boundary=None):
     """Require a fresh, ordered four-frame witness on the same stationary map."""
     _need(len(frames) == 4 and direction in ("A", "B") and len(points) == 2 and points[0] != points[1]
           and all(180 <= x <= 440 and 125 <= y <= 480 for x, y in points))
@@ -78,18 +108,37 @@ def verify_support_ground(frames, points, direction):
           and all(a >= b for a, b in zip(clocks, clocks[1:]))
           and all(abs(t+sec-times[0]-clocks[0]) <= 2 for t, sec in zip(times, clocks)))
     offsets = [(0, 0)]+[_offset(paths[0], path, points) for path in paths[1:]]
-    images = []
-    neighborhood = [(x+i, y+j) for x, y in points for i in range(-1, 2) for j in range(-1, 2)]
-    for path in paths:
-        image = image_at(path)
+    images = [_coverage(image_at(path)) for path in paths]
+    def neighborhood(group):
+        return [(x+i, y+j) for x, y in group for i in range(-1, 2) for j in range(-1, 2)]
+    validate_ground(images[0][0], points)
+    for image, _, _ in images:
         try:
-            validate_ground(image, neighborhood)
+            validate_ground(image, neighborhood(points))
         except ObscuredGrass:
-            # The first image must be clear across the full registration
-            # uncertainty. A new ridge is a hard veto on every image.
-            _need(images)
-        grass = _grass(image)
-        images.append((image, grass, cv2.blur(grass, (9, 9))))
-    for x, y in points:
-        _check_strip(images, offsets, x, y, -1 if direction == "A" else 1)
-    return dict(frames=list(map(str, paths)), points=points, offsets=[list(v) for v in offsets])
+            pass  # Never catch a ridge veto, even at a currently clear point.
+    sign = -1 if direction == "A" else 1
+    proof = dict(frames=list(map(str, paths)), points=points, offsets=[list(v) for v in offsets])
+    hidden = [(x, y) for x, y in points if images[-1][2][y, x] < 220]
+    try:
+        validate_ground(images[0][0], neighborhood(points))
+        for x, y in points:
+            _check_strip(images, offsets, x, y, sign)
+        return proof
+    except ObscuredGrass:
+        if len(hidden) != 1 or boundary is None:
+            raise
+    x, y = hidden[0]
+    visible = [p for p in points if tuple(p) != (x, y)]
+    for image, _, _ in images[-2:]:
+        validate_ground(image, neighborhood(visible))
+    validate_ground(images[0][0], neighborhood(hidden))
+    _need(boundary.scene == "enemy_village" and .8 <= boundary.confidence <= 1
+          and boundary.observations["battle"]["phase"] == "scout"
+          and boundary.screenshot_path not in paths and not boundary.observations.get("repeated_pixels")
+          and boundary.observations["observed_at_monotonic"] < times[0]
+          and _offset(paths[0], boundary.screenshot_path, points) == (0, 0))
+    reference = _coverage(image_at(boundary.screenshot_path))
+    validate_ground(reference[0], neighborhood(points))
+    _sector(reference, images, offsets, x, y, sign)
+    return dict(proof, boundary=str(boundary.screenshot_path), obscured=[x, y])

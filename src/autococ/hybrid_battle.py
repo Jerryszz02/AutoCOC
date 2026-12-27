@@ -876,7 +876,7 @@ class _Attack:
                     or any(type(v) is not int for v in generation_at_wizard)
                     or generation != tuple(v+3 for v in generation_at_wizard)):
                 raise
-            proof = verify_support_ground(frames, points, self.receipt["direction"])
+            proof = verify_support_ground(frames, points, self.receipt["direction"], boundary=self.boundary)
             _capture(wizard)
             if not unchanged(self.frame) or time.monotonic() >= deadline:
                 raise FlowError("Ground observation changed or expired")
