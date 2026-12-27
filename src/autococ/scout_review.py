@@ -99,6 +99,44 @@ def _check_clock(previous, scout, zoom):
     require("countdown_seconds" not in shot.observations["battle"])
     battle._verify_scout_clock(session, shot, window)
     require(1 <= _remaining_seconds(shot) <= 30)
+    return shot.observations["battle"]["countdown_evidence"]
+
+
+def _paired_read(audit, first, scout, frames):
+    """A late clock receipt must independently replay against this exact frame."""
+    if not audit.controls or audit.controls[0]["kind"] != "hybrid_scout_clock_verified":
+        return
+    proof = audit.take("hybrid_scout_clock_verified")
+    require(proof["frame"] == str(frames[-1].screenshot_path))
+    checked = _check_clock(first, scout, frames)
+    require(proof["seconds"] == _remaining_seconds(frames[-1]) and proof["scores"] == checked["scores"])
+
+
+def _expired_switch(audit, metrics, veto, first, scout, zoom, edge):
+    """Verify a missed five-second reserve using the original monotonic timeline."""
+    import math
+
+    frames = [first, scout, *zoom, edge]
+    times = [f.observations["observed_at_monotonic"] for f in frames]
+    seconds = [_remaining_seconds(f) for f in frames]
+    require(all(math.isfinite(t) for t in times) and all(a < b for a, b in zip(times, times[1:])))
+    require(all(1 <= t <= 30 for t in seconds) and all(a >= b for a, b in zip(seconds, seconds[1:])))
+    end = min(at+sec for at, sec in zip(times, seconds))
+    require(end == metrics["deployment"]["expires"] and times[-1] <= veto["monotonic"] < end)
+    next_frames = [p for p in audit.views if Path(p).name.endswith("-hybrid-retry-check.png")]
+    reason = metrics["preflight_retry_error"]
+    if reason == "Cannot safely replace this hybrid preview":
+        require(not next_frames and veto["monotonic"]+5 >= end)
+        return
+    require(reason in (MISSING_CLOCK, "Insufficient preview time to search again") and len(next_frames) == 1)
+    retry = audit.scout(next_frames[0])
+    battle._same_opponent(scout, retry)
+    require(battle._motion(edge, retry))
+    captured = retry.observations["observed_at_monotonic"]
+    finished = audit.views[next_frames[0]]["monotonic"]
+    require(veto["monotonic"] <= captured <= finished and end <= finished+5)
+    if reason == MISSING_CLOCK:
+        require("countdown_seconds" not in retry.observations["battle"])
 
 
 def scout_sequence(root, run, metrics, views, controls):
@@ -106,8 +144,9 @@ def scout_sequence(root, run, metrics, views, controls):
     searches = metrics["searches"]
     deployment = metrics["deployment"]
     clock = metrics["deployment_error"] == MISSING_CLOCK
-    require(metrics["deployment_error"] in {MISSING_CLOCK, NO_LINE} and not metrics.get("preflight_retry_error"))
-    require(len(searches) in (1, 2) and (clock or len(searches) == 2))
+    expired = not clock and len(searches) == 1
+    require(metrics["deployment_error"] in {MISSING_CLOCK, NO_LINE} and len(searches) in (1, 2))
+    require(bool(metrics.get("preflight_retry_error")) == expired)
     require(len(metrics["preflight_rejections"]) == len(searches)-int(clock))
     audit = Evidence(root/run/"frames", views, controls)
     audit.tap("village", "attack")
@@ -146,6 +185,7 @@ def scout_sequence(root, run, metrics, views, controls):
                 require(deployment.get("zoom_probes", []) == probes)
                 _check_clock(first, scout, zoom)
                 break
+            _paired_read(audit, first, scout, zoom)
             observed = audit.take("zoom_observed")
             require(observed["frame"] == name and observed["converged"] is stable
                     and stable == (j == len(zoom_names)))
@@ -158,6 +198,7 @@ def scout_sequence(root, run, metrics, views, controls):
         card = battle._roster(before)[0]
         audit.tap("enemy_village", "Reveal hybrid troop boundary", frame=zoom_names[-1], card=card)
         edge = audit.scout(names[-1])
+        _paired_read(audit, first, scout, zoom+[edge])
         battle._same_opponent(scout, edge)
         require(battle._motion(before, edge) and selected_card_bbox(edge.screenshot_path, card["bbox"]) is not None)
         require(not battle.line_options(battle.image_at(edge.screenshot_path)))
@@ -172,6 +213,8 @@ def scout_sequence(root, run, metrics, views, controls):
             audit.tap("enemy_village", "next")
         else:
             require(deployment["retryable"] is True and deployment["evidence"] == names)
+            if expired:
+                _expired_switch(audit, metrics, veto, first, scout, zoom, edge)
     audit.tap("settlement", "return_home")
     require(not audit.controls)
     return audit.hashes

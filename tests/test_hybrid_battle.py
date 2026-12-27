@@ -734,6 +734,20 @@ def test_safe_skip_retry_requires_a_fresh_current_preview(game):
         h.retry_preview(game, game.scout, partial, [])
 
 
+def test_late_retry_observation_cannot_use_a_new_clock(game, monkeypatch):
+    now = h.time.monotonic()
+    partial = dict(expires=now+6, retryable=True, attempted_placements=0, evidence=[])
+    def observe(label):
+        assert label == "hybrid-retry-check"
+        h.time.sleep(1)
+        return frame("elapsed", now, 25)
+    monkeypatch.setattr(game, "observe", observe)
+    evidence = []
+    with pytest.raises(FlowError, match="Insufficient preview time"):
+        h.retry_preview(game, game.scout, partial, evidence)
+    assert evidence == [Path("elapsed.png")] and not game.placements
+
+
 def test_lower_sweep_does_not_use_upper_points(game, monkeypatch):
     lower = [[220+8*i, 370+6*i] for i in range(10)]
     monkeypatch.setattr(h, "line_options", lambda _: {"A": LINE, "B": lower})

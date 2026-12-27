@@ -372,6 +372,10 @@ def retry_preview(session, scout, partial, evidence):
         raise FlowError("Cannot safely replace this hybrid preview")
     frame = session.observe("hybrid-retry-check")
     evidence.append(frame.screenshot_path)
+    # The already confirmed upper bound can expire while OCR is running.
+    # A late frame may veto a new search, never extend its window.
+    if time.monotonic()+5 >= partial["expires"]:
+        raise FlowError("Insufficient preview time to search again")
     at, seconds = _preview(frame)
     _clear_view(frame)
     _same_opponent(scout, frame)
