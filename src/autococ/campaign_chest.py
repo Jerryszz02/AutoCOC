@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import time
 
+import cv2
+
 from . import battle_rewards as rewards, campaign_recovery as recovery, tool_campaign as campaign
 from .campaign_recovery import _need
 from .hybrid_acceptance import _save
@@ -16,6 +18,7 @@ from .vision import ScreenshotRecognizer
 STAGES = tuple(f"chest-{n}" for n in range(4, 0, -1))
 RELOAD = "Reload verified idle interruption over settlement"
 STRIKE = "Strike verified free battle chest"
+MAX_VIEWS = 8
 
 
 def chest(frame):
@@ -49,11 +52,41 @@ def closed_proof(path, rows):
                 background=backdrop, score=score, sha256=campaign.digest(path))
 
 
+def animation(frame):
+    """A bouncing chest or flashing prompt can only authorize another observation."""
+    obs = frame.observations
+    rows = obs["ocr"]
+    _need(frame.scene == "unknown" and not obs["buttons"] and 1 <= len(rows) <= 3
+          and tuple(obs["source_resolution"]) == (2560, 1440)
+          and not any(obs.get(k) is not None for k in ("account_in_use", "event_panel", "event_reward_track",
+                                                      "battle_reward", "battle_reward_claim", "surrender_dialog",
+                                                      "star_bonus", "settlement")))
+    labels = ["".join(r["text"].split()) for r in rows]
+    if "跳过" in labels:
+        recovery._one(rows, "跳过", (1150, 620, 1230, 685))
+    if "点击！" in labels:
+        recovery._one(rows, "点击！", (550, 120, 750, 240))
+    _need(len(labels) == 1+int("跳过" in labels)+int("点击！" in labels))
+    label = recovery._one(rows, "普通|稀有", (575, 490, 690, 565))
+    rarity = "ordinary" if "".join(label["text"].split()) == "普通" else "rare"
+    image = image_at(frame.screenshot_path)
+    hammers = rewards._hammers(image)
+    score = rewards._score(image, "battle_chest_"+rarity, rewards._CHEST_ROI)
+    _need(rewards._score(image, "battle_chest_background", rewards._BACKGROUND_ROI) >= .99
+          and hammers and 1 <= hammers[0] <= 4 and (rarity == "ordinary" or hammers[0] < 4)
+          and score >= .6 and ("点击！" not in labels or score < .98))
+    return dict(rarity=rarity, remaining=hammers[0], sha256=campaign.digest(frame.screenshot_path))
+
+
 class ChestRecognizer(ScreenshotRecognizer):
     def recognize(self, path, **options):
         _need(self.client_version == "19.32.21")
         frame = super().recognize(path, **options)
-        proof = chest(frame)
+        try:
+            proof = chest(frame)
+        except recovery.Refused:
+            frame.observations["chest_animation"] = animation(frame)
+            return frame
         return SceneSnapshot("battle_reward", proof["button"]["confidence"], frame.screenshot_path,
                              dict(frame.observations, buttons=[proof["button"]], battle_reward=proof))
 
@@ -77,11 +110,15 @@ def verify_input(folder, stage, evidence):
     _need(log.resolve() == log and campaign.read(folder/f"{stage}-returned.json") ==
           dict(intent=campaign.digest(path), events=campaign.digest(log)))
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
-    _need([e["kind"] for e in events] == ["session_connected", "observation", "observation",
-                                         "tap", "input_prepared", "input_returned"]
+    views = events[1:-3]
+    reload = stage in ("idle", "chest-idle")
+    _need(2 <= len(views) <= (2 if reload else MAX_VIEWS)
+          and [e["kind"] for e in events] == ["session_connected", *(["observation"]*len(views)),
+                                             "tap", "input_prepared", "input_returned"]
           and all(e["run"] == directory.name for e in events)
           and all(a["time"] <= b["time"] for a, b in zip(events, events[1:])))
-    conn, first, second, tap, prepared, returned = events
+    conn = events[0]
+    first, second, tap, prepared, returned = events[-5:]
     _need([conn["logical_display_id"], str(conn["physical_display_id"])] == evidence["display"]
           and conn["transport"] == "mumu_native" and conn["client_version"] == "19.32.21"
           and conn["client_version_code"] == 190032022 and not conn["launch_requested"] and not conn["launch_issued"])
@@ -89,16 +126,27 @@ def verify_input(folder, stage, evidence):
     _need(len(frames) == 2 and frames[0]["sha256"] != frames[1]["sha256"]
           and 0 < frames[1]["captured"]-frames[0]["captured"] < 15)
     point = frames[1]["point"]
-    scene = "disconnected" if stage == "idle" else "battle_reward"
-    for number, (item, event) in enumerate(zip(frames, (first, second)), 1):
+    scene = "disconnected" if reload else "battle_reward"
+    for number, event in enumerate(views, 1):
         image = directory/"frames"/f"{number:05}-{stage}.png"
         obs = event["observations"]
-        _need(image.resolve() == image and event["frame"] == str(image) and event["scene"] == scene
+        _need(image.resolve() == image and event["frame"] == str(image)
               and event["frame_number"] == number and obs["capture_method"] == "mumu_native"
-              and not obs.get("repeated_pixels") and obs["source_resolution"] == [2560, 1440]
-              and obs["observed_at_monotonic"] == item["captured"] and campaign.digest(image) == item["sha256"]
+              and not obs.get("repeated_pixels") and obs["source_resolution"] == [2560, 1440])
+        if number <= len(views)-2:
+            if event["scene"] == "unknown":
+                prior = animation(SceneSnapshot(event["scene"], event["confidence"], image, obs))
+                _need(prior == obs["chest_animation"])
+            else:
+                prior = closed_proof(image, obs["ocr"])
+                _need(event["scene"] == scene and prior == obs["battle_reward"])
+            _need(prior["remaining"] == int(stage[-1]) and prior["rarity"] == frames[0]["rarity"])
+            continue
+        item = frames[number-len(views)+1]
+        _need(event["scene"] == scene and obs["observed_at_monotonic"] == item["captured"]
+              and campaign.digest(image) == item["sha256"]
               and item["point"] == point and len(obs["buttons"]) == 1 and obs["buttons"][0]["point"] == point)
-        if stage == "idle":
+        if reload:
             _need(obs["buttons"][0]["name"] == "retry" and 315 <= point[0] <= 460 and 390 <= point[1] <= 450)
         else:
             proof = obs["battle_reward"]
@@ -106,10 +154,64 @@ def verify_input(folder, stage, evidence):
                   and proof["sha256"] == item["sha256"] and proof["button"] == obs["buttons"][0]
                   and proof["button"]["name"] == "strike_battle_chest" and point == [640, 390])
     _need(tap["frame"] == second["frame"] and tap["scene"] == scene and tap["point"] == point
-          and tap["reason"] == (RELOAD if stage == "idle" else STRIKE) and returned["simulated"] is False
+          and tap["reason"] == (RELOAD if reload else STRIKE) and returned["simulated"] is False
           and all((e["input_id"], e["operation"], e["display"], e["point"]) ==
                   (1, "tap", evidence["display"][0], [v*2 for v in point]) for e in (prepared, returned)))
     return events, frames
+
+
+def _unstruck(folder, evidence, started, *, before_reload):
+    """A full current chest seen before interruption, without even an input intent."""
+    sources = []
+    for directory in folder.glob("chest-4-*"):
+        if not directory.is_dir():
+            continue
+        log = directory/"events.jsonl"
+        _need(log.resolve() == log)
+        events = [json.loads(line) for line in log.read_bytes().splitlines()]
+        if before_reload:
+            _need(all(e["kind"] in ("session_connected", "observation") for e in events))
+        if [e["kind"] for e in events] != ["session_connected", "observation"]:
+            continue
+        if not before_reload and campaign.digest(log) != campaign.read(
+                folder/"chest-idle-intent.json")["evidence"]["unstruck_events"]:
+            continue
+        conn, view = events
+        obs = view["observations"]
+        image = directory/"frames"/"00001-chest-4.png"
+        _need(re.fullmatch("chest-4-[0-9a-f]{32}", directory.name) and image.resolve() == image
+              and conn["run"] == view["run"] == directory.name and started < conn["time"] <= view["time"]
+              and [conn["logical_display_id"], str(conn["physical_display_id"])] == evidence["display"]
+              and conn["transport"] == "mumu_native" and conn["client_version"] == "19.32.21"
+              and conn["client_version_code"] == 190032022 and view["frame"] == str(image)
+              and view["scene"] == "battle_reward" and obs["capture_method"] == "mumu_native"
+              and obs["battle_reward"] == closed_proof(image, obs["ocr"])
+              and obs["battle_reward"]["remaining"] == 4 and obs["battle_reward"]["rarity"] == "ordinary")
+        sources.append((image, log))
+    _need(len(sources) == 1)
+    return sources[0]
+
+
+def chest_idle_point(frame, reference):
+    point = recovery.reload_point(frame)
+    chest_image, dialog = reference
+    rows = frame.observations["ocr"]
+    _need(len(rows) in (5, 6))
+    recovery._one(rows, "普通", (575, 490, 690, 565))
+    recovery._one(rows, "跳过", (1150, 620, 1230, 685))
+    if len(rows) == 6:
+        recovery._one(rows, "点击！", (550, 120, 750, 240))
+    image = image_at(frame.screenshot_path)
+    for x, y, right, bottom in ((0, 0, 255, 715), (500, 485, 780, 565), (510, 570, 770, 635), (1100, 600, 1275, 705)):
+        old, now = chest_image[y:bottom, x:right], image[y:bottom, x:right]
+        _need(.38*old.mean() < now.mean() < .42*old.mean()
+              and cv2.matchTemplate(now, old, cv2.TM_CCOEFF_NORMED)[0, 0] >= .99)
+    for x, y, right, bottom in ((313, 279, 460, 327), (315, 327, 670, 365), (315, 390, 450, 450)):
+        old, now = dialog[y:bottom, x:right], image[y:bottom, x:right]
+        _need(cv2.matchTemplate(now, old, cv2.TM_CCOEFF_NORMED)[0, 0] >= .99)
+    hammers = rewards._hammers(cv2.convertScaleAbs(image, alpha=2.5))
+    _need(hammers and hammers[0] == 4)
+    return point
 
 
 def previous(folder, evidence, stage, reference):
@@ -122,13 +224,30 @@ def previous(folder, evidence, stage, reference):
     for event, item in zip(events[1:3], frames):
         frame = SceneSnapshot(event["scene"], event["confidence"], Path(event["frame"]), event["observations"])
         _need(recovery.idle_point(frame, evidence["result"], reference) == item["point"])
+    second = folder/"chest-idle-intent.json"
+    ack = folder/"chest-idle-returned.json"
+    if stage == "chest-idle" or second.exists() or ack.exists():
+        image, log = _unstruck(folder, evidence, events[-1]["time"], before_reload=stage == "chest-idle")
+        pair = image_at(image), image_at(Path(events[2]["frame"]))
+        bound = dict(evidence, unstruck=campaign.digest(image), unstruck_events=campaign.digest(log))
+        if stage == "chest-idle":
+            _need(not second.exists() and not ack.exists() and not any(
+                (folder/f"{name}-{suffix}.json").exists() for name in STAGES for suffix in ("intent", "returned")))
+            evidence.update(bound)
+            return pair
+        source = campaign.read(second)["evidence"]["recovery_source"]
+        _need(re.fullmatch("[0-9a-f]{64}", source))
+        events, frames = verify_input(folder, "chest-idle", dict(bound, recovery_source=source))
+        for event, item in zip(events[1:3], frames):
+            frame = SceneSnapshot(event["scene"], event["confidence"], Path(event["frame"]), event["observations"])
+            _need(chest_idle_point(frame, pair) == item["point"])
     prior = "ordinary"
     for name in STAGES[:STAGES.index(stage)]:
         data = campaign.read(folder/f"{name}-intent.json")["evidence"]
         _need(re.fullmatch("[0-9a-f]{64}", data["recovery_source"])
               and data == dict(evidence, recovery_source=data["recovery_source"]))
         events, frames = verify_input(folder, name, data)
-        for event, item in zip(events[1:3], frames):
+        for event, item in zip(events[-5:-3], frames):
             obs = event["observations"]
             _need(closed_proof(Path(event["frame"]), obs["ocr"]) == obs["battle_reward"]
                   and item["rarity"] == frames[0]["rarity"]
@@ -146,15 +265,24 @@ def strike(session, root, evidence, stage, prior):
     session.recognizer = ChestRecognizer(session.config.ocr)
     session.recognizer.client_version = session.client_version
     frames = []
-    for _ in range(2):
+    rarity = None
+    for _ in range(MAX_VIEWS):
         session.check_device()
         frame = session.observe(stage)
+        obs = frame.observations
+        proof = obs.get("chest_animation") or obs["battle_reward"]
+        _need(not obs.get("repeated_pixels") and proof["remaining"] == session.remaining
+              and (prior == "ordinary" or proof["rarity"] == prior) and rarity in (None, proof["rarity"]))
+        rarity = proof["rarity"]
+        if obs.get("chest_animation"):
+            frames.clear()
+            continue
         session._validate_snapshot(frame)
-        proof = frame.observations["battle_reward"]
-        _need(proof["remaining"] == session.remaining and (prior == "ordinary" or proof["rarity"] == prior))
         frames.append(dict(sha256=proof["sha256"], point=proof["button"]["point"], rarity=proof["rarity"],
                            captured=frame.observations["observed_at_monotonic"]))
-    _need(frames[0]["sha256"] != frames[1]["sha256"] and frames[0]["rarity"] == frames[1]["rarity"]
+        if len(frames) == 2:
+            break
+    _need(len(frames) == 2 and frames[0]["sha256"] != frames[1]["sha256"] and frames[0]["rarity"] == frames[1]["rarity"]
           and 0 < frames[1]["captured"]-frames[0]["captured"] < 15
           and recovery.pending(root, run) == evidence["pending"])
     path = folder/f"{stage}-intent.json"

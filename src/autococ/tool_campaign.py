@@ -1411,7 +1411,7 @@ def stats_session(config):
 def main(argv=None):
     from .campaign_chest import STAGES as chest_stages
     parser = argparse.ArgumentParser(description="工具验收，每次最多一场，默认离线", allow_abbrev=False)
-    parser.add_argument("stage", choices=("readonly", "board", "recover-idle", *chest_stages, *STEPS))
+    parser.add_argument("stage", choices=("readonly", "board", "recover-idle", "chest-idle", *chest_stages, *STEPS))
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--reviewed")

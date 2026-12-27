@@ -1,4 +1,5 @@
 """Only a current, cost-free closed chest can authorize a single strike."""
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -110,3 +111,111 @@ def test_each_explicit_step_is_exclusive(tmp_path, frame, issue, monkeypatch):
 def test_no_arbitrary_stages_or_model_authorizations(name):
     with pytest.raises(FlowError):
         c.run(name, Path("missing"), live=True, reviewed="invalid", allow_games=name in b.STAGES)
+
+
+@pytest.mark.parametrize("change", ["motion", "blink", "pay", "weak", "wrong", "extra", "overlay", "empty"])
+def test_motion_only_allows_waiting(frame, monkeypatch, change):
+    obs = frame.observations
+    if change == "motion":
+        monkeypatch.setattr(b.rewards, "_score", lambda _, label, roi: .78 if "ordinary" in label else 1.)
+    else:
+        obs["ocr"].pop(0)
+    if change == "pay":
+        obs["ocr"].append(dict(obs["ocr"][0], text="购买"))
+    if change == "extra":
+        obs["buttons"] = [dict(name="retry")]
+    if change == "weak":
+        obs["ocr"][0]["confidence"] = .4
+    if change == "overlay":
+        obs["event_panel"] = {}
+    if change == "empty":
+        obs["ocr"].clear()
+    if change == "wrong":
+        monkeypatch.setattr(b.rewards, "_score", lambda *a: .31)
+    with pytest.raises(FlowError):
+        b.chest(frame)
+    if change in ("motion", "blink"):
+        assert b.animation(frame) == dict(rarity="ordinary", remaining=4, sha256=c.digest(frame.screenshot_path))
+    else:
+        with pytest.raises(FlowError):
+            b.animation(frame)
+
+
+@pytest.mark.parametrize("case", ["pair", "none", "count", "rarity", "repeat"])
+def test_motion_breaks_consecutive_pair(tmp_path, monkeypatch, frame, case):
+    root = tmp_path/"ledger"
+    folder = root/"review-test"
+    session = Mock(directory=folder/"chest-4", client_version="19.32.21", action_count=0, _uncertain_input=False)
+    session.directory.mkdir(parents=True)
+    session.events_path = session.directory/"events.jsonl"
+    monkeypatch.setattr(b.recovery, "pending", lambda *a: "pending")
+    monkeypatch.setattr(b, "ChestRecognizer", lambda *a: SimpleNamespace())
+    monkeypatch.setattr(b.time, "sleep", lambda *a: None)
+    frames = []
+    for i in range(b.MAX_VIEWS):
+        proof = dict(b.chest(frame), sha256=str(i)*64)
+        obs = dict(observed_at_monotonic=i)
+        if i%2 and not (case == "pair" and i == 3):
+            obs["chest_animation"] = dict(remaining=3 if case == "count" else 4,
+                                          rarity="rare" if case == "rarity" else "ordinary")
+            obs["repeated_pixels"] = case == "repeat"
+        else:
+            obs["battle_reward"] = proof
+        frames.append(SimpleNamespace(observations=obs))
+    session.observe.side_effect = frames
+
+    def act(snapshot, point, *, reason):
+        session.action_count = 1
+        session.events_path.write_bytes(b"ok")
+
+    session.tap.side_effect = act
+    evidence = dict(run="test", pending="pending")
+    if case == "pair":
+        b.strike(session, root, evidence, "chest-4", "ordinary")
+        assert session.tap.call_count == 1 and session.tap.call_args.args[0] is frames[3]
+        items = c.read(folder/"chest-4-intent.json")["frames"]
+        assert [item["captured"] for item in items] == [2, 3]
+    else:
+        with pytest.raises(FlowError):
+            b.strike(session, root, evidence, "chest-4", "ordinary")
+        assert not session.tap.called and session.observe.call_count == (8 if case == "none" else 2)
+
+
+@pytest.mark.parametrize("change", ["ok", "overlay", "label", "login", "count", "old", "unknown"])
+def test_chest_idle_reuses_only_the_dialog_and_checks_dimming(monkeypatch, frame, change):
+    import numpy as np
+    rng = np.random.default_rng(5)
+    ref = rng.integers(0, 255, (720, 1280, 3), dtype=np.uint8)
+    dark = (ref*.4).astype(np.uint8)
+    monkeypatch.setattr(b, "image_at", lambda path: dark)
+    monkeypatch.setattr(b.rewards, "_hammers", lambda image: (3 if change == "count" else 4, []))
+    retry = dict(text="重新载入游戏", confidence=.999, bbox=[330, 406, 430, 430])
+    obs = frame.observations
+    obs["buttons"] = [dict(retry, name="retry", point=[380, 418])]
+    rows = obs["ocr"]
+    rows.extend([dict(retry, text="提示信息", bbox=[330, 290, 415, 324]),
+                 dict(retry, text="因为太久没有进行操作，您已断开连接。", bbox=[330, 333, 648, 358]),
+                 retry, dict(retry, text="跳过", bbox=[1172, 640, 1213, 665])])
+    modal = SceneSnapshot("disconnected", .95, frame.screenshot_path, obs)
+    if change == "ok":
+        assert b.chest_idle_point(modal, (ref, dark)) == [380, 418]
+        return
+    if change == "login":
+        rows[2]["text"] = "切换账号"
+    if change == "overlay":
+        obs["account_in_use"] = {}
+    if change == "label":
+        rows[-1]["text"] = "支付"
+    if change == "unknown":
+        rows.append(dict(retry, text="其他"))
+    with pytest.raises(FlowError):
+        b.chest_idle_point(modal, (ref, np.flipud(dark) if change == "old" else dark))
+
+
+@pytest.mark.parametrize("kind", ["input_prepared", "input_unknown", "input_returned", "tap"])
+def test_unstruck_rejects_any_prior_input(tmp_path, kind):
+    directory = tmp_path/("chest-4-"+"a"*32)
+    directory.mkdir()
+    (directory/"events.jsonl").write_text(json.dumps(dict(kind=kind)))
+    with pytest.raises(FlowError):
+        b._unstruck(tmp_path, {}, 0, before_reload=True)
