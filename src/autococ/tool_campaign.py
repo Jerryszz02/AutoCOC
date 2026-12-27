@@ -841,6 +841,9 @@ def _failed_scout(root, step, run):
     if report["task_results"][-1]["reason"] == "奖励、弹窗或异常画面，停止验收":
         return _menu_only(root, step, run)
     review = read(receipt)
+    if review.get("kind") == "interrupted_defense":
+        from .defense_review import archived
+        return archived(root, step, run)
     proof = report["provenance"]
     summary = proof["single_round"]
     launch, trial = report["task_results"]
@@ -1036,6 +1039,15 @@ def _replacement(root, step, run, reviewed, fingerprint):
                    or v["frame"] != str(folder/f"frames/{i:05}-readonly.png")
                    for i, v in enumerate(events[1:], 1))):
         raise REFUSED("需用修复版重新只读核对主村")
+    if "defense_home" in failed:
+        from .scene import SceneSnapshot
+        if failed["display"] != [events[0]["logical_display_id"], str(events[0]["physical_display_id"])]:
+            raise REFUSED("核账后主村显示不符")
+        for view in events[1:]:
+            frame = SceneSnapshot(view["scene"], view["confidence"], Path(view["frame"]), view["observations"])
+            account(frame, reference_home())
+            if inventory(frame) != failed["defense_home"]:
+                raise REFUSED("核账后主村库存不符")
     if failed.get("home_only") or failed.get("menu_only") or failed.get("network_only"):
         from .scene import SceneSnapshot
         before = read(root/f"run-{run}.json")["provenance"]["single_round"]["initial"]
@@ -1411,9 +1423,10 @@ def stats_session(config):
 def main(argv=None):
     from .campaign_chest import STAGES as chest_stages
     from .campaign_defense import STAGES as defense_stages
+    from .defense_review import ARCHIVE
     parser = argparse.ArgumentParser(description="工具验收，每次最多一场，默认离线", allow_abbrev=False)
     parser.add_argument("stage", choices=("readonly", "board", "recover-idle", "chest-idle",
-                                          "chest-continue", *chest_stages, *defense_stages, *STEPS))
+                                          "chest-continue", *chest_stages, *defense_stages, ARCHIVE, *STEPS))
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--reviewed")
