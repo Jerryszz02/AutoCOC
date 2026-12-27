@@ -886,6 +886,64 @@ def test_safe_skip_retry_requires_a_fresh_current_preview(game):
         h.retry_preview(game, game.scout, partial, [])
 
 
+@pytest.mark.parametrize("fault", ["", "time", "late", "same", "stale", "unknown", "input", "reset",
+                                   "weak", "invalid", "changed", "again", "repeated", "active", "shift"])
+def test_switch_timer_can_only_use_one_unchanged_independent_read(game, monkeypatch, fault):
+    labels, evidence = [], []
+    partial = dict(expires=120., retryable=True, attempted_placements=0, evidence=[])
+    if fault == "time":
+        h.time.now = 112.
+
+    def observe(label):
+        labels.append(label)
+        now = h.time.monotonic()
+        f = frame(str(len(labels)), now, int(120-now), active=len(labels) == 2 and fault == "active")
+        game.last_snapshot = f
+        hud = f.observations["battle"]
+        if len(labels) == 1 or fault == "again":
+            if fault == "weak":
+                hud["countdown_evidence"]["confidence"] = .3
+            else:
+                hud.pop("countdown_seconds")
+                hud.pop("countdown_evidence")
+        if len(labels) == 2:
+            if fault == "same":
+                f.observations["frame_id"] = "1"
+            if fault == "stale":
+                f.observations["observed_at_monotonic"] -= 3
+            if fault == "unknown":
+                game._uncertain_input = True
+            if fault == "input":
+                game.action_count += 1
+            if fault == "reset":
+                hud["countdown_seconds"] = 29
+            if fault == "invalid":
+                hud["countdown_evidence"]["confidence"] = .8
+            if fault == "changed":
+                f.observations["resources"]["elixir"] += 1
+            if fault == "repeated":
+                f.observations["repeated_pixels"] = True
+            if fault == "late":
+                h.time.sleep(12)
+            if fault == "shift":
+                def shift(*args, **kwargs):
+                    raise FlowError("different view")
+                monkeypatch.setattr(h, "_motion", shift)
+        h.time.sleep(2)
+        return f
+
+    game.observe = observe
+    if fault:
+        with pytest.raises(FlowError):
+            h.retry_preview(game, game.scout, partial, evidence)
+    else:
+        fresh = h.retry_preview(game, game.scout, partial, evidence)
+        assert fresh is game.last_snapshot and h._remaining_seconds(fresh) == 18
+    assert labels == ["hybrid-retry-check"] + ([] if fault in ("weak", "time") else ["hybrid-retry-reread"])
+    assert len(evidence) == len(labels) and partial["expires"] == 120.
+    assert not game.placements and not game.selections and not game.ticket.requests
+
+
 def test_late_retry_observation_cannot_use_a_new_clock(game, monkeypatch):
     now = h.time.monotonic()
     partial = dict(expires=now+6, retryable=True, attempted_placements=0, evidence=[])

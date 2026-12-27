@@ -19,6 +19,7 @@ from .vision import ScreenshotRecognizer
 
 MISSING_CLOCK = "Current preparation countdown is unavailable"
 NO_LINE = "No continuous hybrid sweep on a recommended flank"
+MODEL_SKIP = "Hybrid scout skipped by model"
 
 
 def require(condition):
@@ -122,7 +123,9 @@ def _expired_switch(audit, metrics, veto, first, scout, zoom, edge):
     """Verify a missed five-second reserve using the original monotonic timeline."""
     import math
 
-    frames = [first, scout, *zoom, edge]
+    frames = [first, scout, *zoom]
+    if frames[-1] is not edge:
+        frames.append(edge)
     times = [f.observations["observed_at_monotonic"] for f in frames]
     seconds = [_remaining_seconds(f) for f in frames]
     require(all(math.isfinite(t) for t in times) and all(a < b for a, b in zip(times, times[1:])))
@@ -140,9 +143,19 @@ def _expired_switch(audit, metrics, veto, first, scout, zoom, edge):
     require(battle._motion(edge, retry))
     captured = retry.observations["observed_at_monotonic"]
     finished = audit.views[next_frames[0]]["monotonic"]
-    require(veto["monotonic"] <= captured <= finished and end <= finished+5)
+    require(veto["monotonic"] <= captured <= finished)
     if reason == MISSING_CLOCK:
-        require("countdown_seconds" not in retry.observations["battle"])
+        require(not any(k in retry.observations["battle"] for k in ("countdown_seconds", "countdown_evidence")))
+    if end > finished+5:
+        require(reason == MISSING_CLOCK and veto.get("reason") == MODEL_SKIP
+                and "skipped" not in veto and len(zoom) == 1)
+        follow, = [n for n in audit.views if Path(n).name.endswith("-continuous-line-failure-check.png")]
+        later = audit.scout(follow)
+        battle._same_opponent(scout, later)
+        at = later.observations["observed_at_monotonic"]
+        require(battle._motion(retry, later) and finished <= at < end
+                and 5 < _remaining_seconds(later) <= seconds[-1]
+                and abs(at+_remaining_seconds(later)-end) <= 2)
 
 
 def _review_flanks(options, rejected, final):
@@ -166,13 +179,79 @@ def _review_flanks(options, rejected, final):
     require(not any(side in options and battle._valid_line(side, options[side]) for side in recommended))
 
 
+def _check_skip(rejected, deployment, legacy):
+    require("recommended" not in rejected and "detected" not in rejected)
+    if legacy:
+        # Earlier builds raised before recording the validated skip. Only the
+        # proven missing-clock failure may use the separate historical trace.
+        require("skipped" not in rejected and "decision_sec" not in rejected
+                and not any(k in deployment for k in ("advice", "decision_sec", "zoom_probes", "minimum_zoom")))
+        return
+    require(rejected.get("skipped") is True
+            and 0 <= rejected["decision_sec"] < rejected["decision_window_sec"] <= 25)
+    if deployment is not None:
+        require(deployment["advice"] == dict(entry=[], reason="skip", threat=[])
+                and all(deployment[k] == rejected[k] for k in ("decision_sec", "decision_window_sec"))
+                and not any(k in deployment for k in ("direction", "line", "boundary_candidates")))
+
+
+def _skipped_view(audit, first, scout, names):
+    """A validated skip may arrive before a pinch or during its observation."""
+    before, zoom = scout, []
+    converged = False
+    for name in names[2:]:
+        if not converged:
+            require(len(zoom) < 4)
+            audit.pair("zoom_out")
+        shot = audit.scout(name)
+        battle._same_opponent(scout, shot)
+        zoom.append(shot)
+        _paired_read(audit, first, scout, zoom)
+        stable = battle._motion(before, shot, zoom=not converged)
+        before = shot
+        if converged:
+            require(stable)
+        elif audit.controls and audit.controls[0]["kind"] == "zoom_observed":
+            observed = audit.take("zoom_observed")
+            require(observed["frame"] == name and observed["converged"] is stable)
+            if stable:
+                minimum = audit.take("line_minimum_zoom")
+                require(minimum["frame"] == name and minimum["verified"] is True
+                        and minimum["gesture_count"] == len(zoom))
+                converged = True
+        else:
+            require(name == names[-1])
+    return before, zoom
+
+
+def _retry_frame(audit, first, scout, previous, frames):
+    missing = None
+    if audit.controls and audit.controls[0]["kind"] == "hybrid_switch_reread":
+        missing = audit.scout(audit.controls[0]["frame"])
+        require(not any(k in missing.observations["battle"] for k in ("countdown_seconds", "countdown_evidence")))
+        battle._same_opponent(scout, missing)
+        require(battle._motion(previous, missing))
+        reread = audit.take("hybrid_switch_reread")
+    require(len(audit.controls) >= 2 and audit.controls[1]["kind"] == "tap")
+    retry = audit.scout(audit.controls[1]["frame"])
+    battle._same_opponent(scout, retry)
+    require(battle._motion(previous, retry) and _remaining_seconds(retry) > 5)
+    if missing is not None:
+        end = min(f.observations["observed_at_monotonic"] + _remaining_seconds(f) for f in [first, scout, *frames])
+        captured = retry.observations["observed_at_monotonic"]
+        require(battle._motion(missing, retry) and missing.observations["observed_at_monotonic"] < captured
+                and reread["monotonic"]+8 < end and abs(captured + _remaining_seconds(retry)-end) <= 2
+                and audit.controls[0]["monotonic"]+5 < min(end, captured + _remaining_seconds(retry)))
+    return retry
+
+
 def scout_sequence(root, run, metrics, views, controls):
-    """Consume every control once. Only an unusable line can precede a paid switch."""
+    """Consume every control once. Only verified line vetoes and skips allow a switch."""
     searches = metrics["searches"]
     deployment = metrics["deployment"]
     clock = metrics["deployment_error"] == MISSING_CLOCK
     expired = not clock and len(searches) == 1
-    require(metrics["deployment_error"] in {MISSING_CLOCK, NO_LINE} and len(searches) in (1, 2))
+    require(metrics["deployment_error"] in {MISSING_CLOCK, NO_LINE, MODEL_SKIP} and len(searches) in (1, 2))
     require(bool(metrics.get("preflight_retry_error")) == expired)
     require(len(metrics["preflight_rejections"]) == len(searches)-int(clock))
     audit = Evidence(frame_directory(root/run), views, controls)
@@ -184,22 +263,41 @@ def scout_sequence(root, run, metrics, views, controls):
     for i, search in enumerate(searches, 1):
         failed_timer = i == len(searches) and clock
         rejected = search.get("preflight_rejection")
+        skipped = (rejected or {}).get("reason") == MODEL_SKIP
         require(search["candidate"] == i and search["search_cost_gold"] == PRICE)
         if failed_timer:
             require(not rejected and "minimum_zoom" not in deployment and not deployment.get("retryable"))
             names = deployment["evidence"]
         else:
-            require(rejected == metrics["preflight_rejections"][i-1] and rejected["reason"] == NO_LINE
+            require(rejected == metrics["preflight_rejections"][i-1] and rejected["reason"] in (MODEL_SKIP, NO_LINE)
                     and rejected["candidate"] == i and rejected["search_cost_gold"] == PRICE
                     and rejected["frame"] == search["frame"] and rejected["phase"] == "hybrid_scout")
+            if i == len(searches):
+                require(rejected["reason"] == metrics["deployment_error"])
             names = rejected["evidence"]
         zoom_names = names[2:] if failed_timer else names[2:-1]
-        require(1 <= len(zoom_names) <= 4 and names[1] == search["frame"])
+        require((skipped or 1 <= len(zoom_names) <= 4) and names[1] == search["frame"])
         first, scout = [audit.scout(n) for n in names[:2]]
         battle._same_opponent(scout, first)
         require(_remaining_seconds(first) > _remaining_seconds(scout) and battle._motion(first, scout, zoom=True))
         if retry is not None:
             require(_candidate_changed(retry, scout))
+        if skipped:
+            legacy = expired and metrics["preflight_retry_error"] == MISSING_CLOCK and "skipped" not in rejected
+            _check_skip(rejected, deployment if i == len(searches) else None, legacy)
+            before, zoom = _skipped_view(audit, first, scout, names)
+            veto = audit.take("battle_preflight_rejected")
+            require(all(veto[k] == v for k, v in rejected.items())
+                    and all((k in veto) == (k in rejected) for k in ("skipped", "decision_sec", "decision_window_sec")))
+            if i < len(searches):
+                retry = _retry_frame(audit, first, scout, before, zoom)
+                audit.reserve(i+1)
+                audit.tap("enemy_village", "next")
+            else:
+                require(deployment["retryable"] is True and deployment["evidence"] == names)
+                if expired:
+                    _expired_switch(audit, metrics, veto, first, scout, zoom, before)
+            continue
         before, zoom, probes = scout, [], []
         for j, name in enumerate(zoom_names, 1):
             audit.pair("zoom_out")
@@ -234,10 +332,7 @@ def scout_sequence(root, run, metrics, views, controls):
         require(all(veto[k] == v for k, v in rejected.items()))
         require(all((k in veto) == (k in rejected) for k in ("recommended", "detected")))
         if i < len(searches):
-            require(len(audit.controls) >= 2 and audit.controls[1]["kind"] == "tap")
-            retry = audit.scout(audit.controls[1]["frame"])
-            battle._same_opponent(scout, retry)
-            require(battle._motion(before, retry) and _remaining_seconds(retry) > 5)
+            retry = _retry_frame(audit, first, scout, before, zoom+[edge])
             audit.reserve(i+1)
             audit.tap("enemy_village", "next")
         else:

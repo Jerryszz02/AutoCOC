@@ -105,7 +105,7 @@ def test_scout_veto_replays_the_actual_recommended_flanks(fault):
             s._review_flanks({"B": line}, rejected, final)
 
 
-def two_searches(tmp_path, monkeypatch, clock=False):
+def two_searches(tmp_path, monkeypatch, clock=False, skipped_candidates=()):
     folder = tmp_path/"run"/"frames"
     folder.mkdir(parents=True)
     controls, views, searches, skipped = [], [], [], []
@@ -156,12 +156,15 @@ def two_searches(tmp_path, monkeypatch, clock=False):
         names = [first, scout, zoom]
         if clock and i == 2:
             break
-        event("zoom_observed", frame=zoom, converged=True)
-        event("line_minimum_zoom", frame=zoom, gesture_count=1, verified=True)
-        tap("enemy_village", None, zoom)
-        names.append(view())
         veto = dict(candidate=i, frame=scout, search_cost_gold=1800, evidence=names,
                     phase="hybrid_scout", reason=s.NO_LINE)
+        if i in skipped_candidates:
+            veto.update(reason=s.MODEL_SKIP, skipped=True, decision_sec=2.5, decision_window_sec=15.)
+        else:
+            event("zoom_observed", frame=zoom, converged=True)
+            event("line_minimum_zoom", frame=zoom, gesture_count=1, verified=True)
+            tap("enemy_village", None, zoom)
+            names.append(view())
         search["preflight_rejection"] = veto
         skipped.append(veto)
         event("battle_preflight_rejected", **veto)
@@ -173,6 +176,10 @@ def two_searches(tmp_path, monkeypatch, clock=False):
     metrics = dict(searches=searches, preflight_rejections=skipped, deployment=dict(
                        evidence=names, retryable=not clock, advice=dict(entry=["A"]), boundary_candidates=[]),
                    deployment_error=s.MISSING_CLOCK if clock else s.NO_LINE)
+    if 2 in skipped_candidates:
+        metrics.update(deployment_error=s.MODEL_SKIP, deployment=dict(
+            evidence=names, retryable=True, advice=dict(entry=[], threat=[], reason="skip"),
+            decision_sec=2.5, decision_window_sec=15.))
     monkeypatch.setattr(s.battle, "_motion", lambda *a, **kw: True)
     monkeypatch.setattr(s.battle, "_clear_view", lambda f: None)
     monkeypatch.setattr(s.battle, "_roster", lambda f: [unit])
@@ -184,6 +191,64 @@ def two_searches(tmp_path, monkeypatch, clock=False):
     monkeypatch.setattr(s, "selected_card_bbox", lambda *args: unit["bbox"])
     monkeypatch.setattr(s, "_check_clock", lambda *args: None)
     return metrics, views, controls
+
+
+@pytest.mark.parametrize("skipped", [(1,), (2,), (1, 2)])
+@pytest.mark.parametrize("fault", ["", "marker", "late", "mismatch", "receipt", "wrong_tap", "placement"])
+def test_verified_skips_cannot_hide_input_or_change_the_next_opponent(tmp_path, monkeypatch, skipped, fault):
+    metrics, views, controls = two_searches(tmp_path, monkeypatch, skipped_candidates=skipped)
+    index = skipped[0]
+    veto = metrics["preflight_rejections"][index-1]
+    event = next(e for e in controls if e["kind"] == "battle_preflight_rejected" and e["candidate"] == index)
+    if fault == "marker":
+        veto["skipped"] = event["skipped"] = False
+    elif fault == "late":
+        veto["decision_sec"] = event["decision_sec"] = 15.
+    elif fault == "mismatch":
+        event["decision_sec"] = 2.
+    elif fault == "receipt":
+        metrics["deployment_error"] = s.NO_LINE if 2 in skipped else s.MODEL_SKIP
+    elif fault == "wrong_tap":
+        next(e for e in controls if e.get("reason") == "Recognized next")["point"] = [1, 2]
+    elif fault == "placement":
+        controls.insert(controls.index(event), dict(kind="tap", time=event["time"]))
+    if fault:
+        with pytest.raises(s.Refused):
+            s.scout_sequence(tmp_path, "run", metrics, views, controls)
+    else:
+        assert len(s.scout_sequence(tmp_path, "run", metrics, views, controls)) == 9-len(skipped)
+
+
+@pytest.mark.parametrize("fault", ["", "delay", "timer", "new_clock", "stale", "motion", "late_charge"])
+def test_switch_replay_requires_a_fresh_clock_inside_the_original_window(monkeypatch, fault):
+    def frame(at, seconds):
+        return SimpleNamespace(observations=dict(observed_at_monotonic=at, battle={}), seconds=seconds)
+
+    first, scout, zoom = frame(100, 28), frame(104, 24), frame(110, 18)
+    weak, fresh = frame(112, None), frame(115, 13)
+    marker = dict(kind="hybrid_switch_reread", frame="weak", time=114, monotonic=114.)
+    charge = dict(kind="search_reserved", monotonic=119.)
+    audit = s.Evidence(Path("frames"), [], [marker, charge, dict(kind="tap", frame="fresh")])
+    monkeypatch.setattr(audit, "scout", lambda name: {"weak": weak, "fresh": fresh}[name])
+    monkeypatch.setattr(s.battle, "_same_opponent", lambda *a: None)
+    monkeypatch.setattr(s.battle, "_motion", lambda *a: fault != "motion")
+    monkeypatch.setattr(s, "_remaining_seconds", lambda f: f.seconds)
+    if fault == "delay":
+        marker["monotonic"] = 120.
+    elif fault == "timer":
+        weak.observations["battle"]["countdown_seconds"] = 12
+    elif fault == "new_clock":
+        fresh.seconds = 17
+    elif fault == "stale":
+        fresh.observations["observed_at_monotonic"] = 112
+    elif fault == "late_charge":
+        charge["monotonic"] = 123.
+    args = audit, first, scout, zoom, [zoom]
+    if fault:
+        with pytest.raises(s.Refused):
+            s._retry_frame(*args)
+    else:
+        assert s._retry_frame(*args) is fresh
 
 
 @pytest.mark.parametrize("fault", ["", "clock", "extra", "unknown", "missing", "amount", "simulated",
