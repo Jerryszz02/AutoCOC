@@ -96,6 +96,72 @@ def test_header_ocr_dropout_requires_identical_glyphs_and_map(monkeypatch, fault
 
 
 @pytest.mark.parametrize("fault", [
+    "", "reverse", "both_weak", "both_strong", "below", "different", "numeric", "ascii", "multiple",
+    "lost", "extra", "faint", "merged", "edge", "motion", "missing", "loot", "battle", "box", "height",
+])
+def test_scout_substitution_requires_full_glyphs_and_one_strong_read(monkeypatch, fault):
+    from autococ import images
+
+    a = frame("first", 92, 28)
+    b = frame("retry", 105, 12, active=fault == "battle")
+    for shot, text, score in ((a, "ab文d", .88), (b, "abcd", .97)):
+        shot.observations.update(source_resolution=[2560, 1440], baseline_resolution=[1280, 720],
+                                 ocr=[dict(text=text, confidence=score, bbox=[62, 8, 145, 43])])
+        shot.observations["resources"]["dark_elixir"] = 30
+    first, second = a.observations["ocr"][0], b.observations["ocr"][0]
+    if fault == "both_weak":
+        second["confidence"] = .91
+    if fault == "both_strong":
+        first["confidence"] = .99
+    if fault == "below":
+        # A weak heading below the candidate threshold supplies no comparison.
+        first["confidence"] = .84
+        assert not h._same_name_pixels(a, b, first["text"], second["text"])
+        return
+    if fault == "different":
+        second["text"] = "adcd"
+    if fault == "numeric":
+        second["text"] = "ab3d"
+    if fault == "ascii":
+        first["text"] = "abxd"
+    if fault == "multiple":
+        a.observations["ocr"].append(dict(first))
+    if fault == "missing":
+        del a.observations["resources"]["dark_elixir"]
+    if fault == "loot":
+        b.observations["resources"]["elixir"] += 1
+    if fault == "box":
+        first["bbox"][2] = 130
+    first_image = np.zeros((1440, 2560, 3), np.uint8)
+    for i in range(4):
+        first_image[32:72, 136+37*i:162+37*i] = 255
+    if fault == "merged":
+        first_image[48, 156:178] = 255
+    if fault == "height":
+        first_image[32:60, 136:162] = 0
+    if fault == "edge":
+        first_image[40:60, 116:127] = 255
+    current = first_image.copy()
+    if fault == "lost":
+        current[50, 211] = 247
+    if fault == "extra":
+        current[51, 237] = 255
+    if fault == "faint":
+        current[35:66, 239:241] = 235
+    monkeypatch.setattr(images, "read_frame", lambda path: first_image if path == a.screenshot_path else current)
+    def motion(*args, **kwargs):
+        if fault == "motion":
+            raise FlowError("different map")
+        return False
+    monkeypatch.setattr(h, "_motion", motion)
+    if fault in ("", "reverse"):
+        h._same_opponent(*(b, a) if fault else (a, b))
+    else:
+        with pytest.raises(FlowError):
+            h._same_opponent(a, b, active=fault == "battle")
+
+
+@pytest.mark.parametrize("fault", [
     "", "suffix", "label", "strong", "different", "duplicate", "weak", "clock", "old", "shape",
     "repeat", "phase", "version", "absent", "contradiction", "unknown", "wrong_count", "more",
 ])
