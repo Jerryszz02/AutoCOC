@@ -30,9 +30,19 @@ def available(root, reviewed):
         path = root/f"retested-{record['origin']['previous']}.json"
         _need(campaign.read(path) == dict(run=reviewed, stage="short-1", passed=False)
               and campaign.digest(path) == record["origin"]["result"])
-    _need(all(p.stat().st_mtime_ns < path.stat().st_mtime_ns
-              for pattern in ("readonly-*.json", "run-*.json", "replacement-*.json", "retested-*.json")
-              for p in root.glob(pattern) if p != path))
+    cutoff = path.stat().st_mtime_ns
+    for pattern in ("readonly-*.json", "run-*.json", "replacement-*.json", "retested-*.json"):
+        for other in root.glob(pattern):
+            if other == path:
+                continue
+            modified = other.stat().st_mtime_ns
+            if modified < cutoff:
+                continue
+            # Windows can stamp the report and its result in the same tick.
+            # Only the archived report bound to this exact result may tie.
+            _need(returned and modified == cutoff and other == root/f"run-{reviewed}.json"
+                  and other.resolve() == other and other.is_file()
+                  and campaign.digest(other) == record.get("report_sha256"))
 
 
 def proof(root, reviewed):

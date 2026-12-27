@@ -177,6 +177,28 @@ def test_archived_home_reload_requires_the_last_unconsumed_result(tmp_path, faul
         home.available(root, RUN)
 
 
+@pytest.mark.parametrize("fault", ["", "changed", "different_run", "sample", "other_result", "claim", "later"])
+def test_equal_timestamp_only_for_the_archived_report(tmp_path, fault):
+    root, folder, marker, record = prepared(tmp_path)
+    review.archive(root, record)
+    report = root/f"run-{RUN}.json"
+    result = root/f"retested-{PREVIOUS}.json"
+    if fault == "changed":
+        report.write_bytes(b"modified")
+    tied = {"different_run": root/f"run-{PREVIOUS}.json", "sample": root/"readonly-other.json",
+            "other_result": root/f"retested-{RUN}.json", "claim": root/f"replacement-{PREVIOUS}.json"}.get(fault)
+    if tied:
+        tied.write_bytes(report.read_bytes())
+        os.utime(tied, (20, 20))
+    os.utime(report, (20, 21 if fault == "later" else 20))
+    assert result.stat().st_mtime_ns == 20_000_000_000
+    if fault:
+        with pytest.raises(FlowError):
+            home.available(root, RUN)
+    else:
+        home.available(root, RUN)
+
+
 @pytest.mark.parametrize("option", ["allow_scout", "allow_games", "games", "unpaid", "replace_failed",
                                     "project_frames", "close_detail"])
 def test_review_has_no_game_or_network_options(tmp_path, monkeypatch, option):
