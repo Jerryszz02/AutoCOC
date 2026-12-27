@@ -14,7 +14,8 @@ from uuid import uuid4
 from .battle_vision import BattleObserver, selected_card_bbox
 from .deployment import _minimum_zoom_motion, _remaining, _verified_line_card_reading
 from .errors import DeploymentError, FlowError, OCRError
-from .hybrid_battle_map import ObscuredGrass, flank_boxes, flank_state, image_at, line_options, validate_ground
+from .hybrid_battle_map import (ObscuredGrass, flank_boxes, flank_state, image_at, line_options,
+                                native_options, validate_ground)
 from .prepared_battle import _remaining_seconds
 from .single_round import PRICE, ROSTER, verify_toolbar
 from .terrain import measure_camera_motion, measure_cloud_cover
@@ -23,6 +24,7 @@ DIRECTIONS = {"A": (.25, .30), "B": (.25, .60)}
 ZONES = {"Z1": (.36, .36), "Z2": (.36, .55), "Z3": (.51, .46)}
 RETURN_RESERVE = 250  # 180 s active battle plus settlement, return and ledger
 OBSERVE_SEC = 14
+BOUNDARY_SCAN = "native_if_missing_v1"
 # roster index, expected counts, indices into the approved ten-point sweep
 BATCHES = ((0, 10, 9, (0,)), (0, 9, 8, (9,)), (0, 8, 0, tuple(range(1, 9))),
            (1, 3, 0, (2, 5, 7)), (2, 2, 0, (3, 6)), (3, 2, 0, (3, 6)))
@@ -41,6 +43,21 @@ def _valid_line(direction, line):
                     and y + .75*x >= 360 and y - .75*x <= 265
                     and abs((x-x0)*.75 - sign*(y-y0)) <= 1 for x, y in line)
             and all(4 <= b[1]-a[1] <= 20 for a, b in zip(line, line[1:])))
+
+
+def boundary_options(image, path, entry, scan):
+    """Use the original sweep first. A second scale cannot switch a usable flank."""
+    options = line_options(image)
+    if scan is None:
+        return options  # Historical receipt, before the second scale was available.
+    if scan != BOUNDARY_SCAN or not entry:
+        raise FlowError("Unknown hybrid boundary scan")
+    if not any(side in options for side in entry):
+        extra = native_options(image, path)
+        for side in entry:
+            if side in extra:
+                options[side] = extra[side]
+    return options
 
 
 def _verified_batches(deploy):
@@ -719,7 +736,8 @@ class _Attack:
         self.reference = self.preview("boundary", ticket)
         self.boundary = self.frame
         _motion(before, self.boundary)
-        options = line_options(self.reference)
+        options = boundary_options(self.reference, self.frame.screenshot_path, self.advice["entry"], BOUNDARY_SCAN)
+        self.receipt["boundary_scan"] = BOUNDARY_SCAN
         self.receipt["boundary_candidates"] = list(options)
         for direction in self.advice["entry"]:
             if direction in options and _valid_line(direction, options[direction]):

@@ -381,6 +381,7 @@ def game(monkeypatch):
     monkeypatch.setattr(h, "_clear_view", lambda f: f)
     monkeypatch.setattr(h, "_motion", lambda *a, **kw: True)
     monkeypatch.setattr(h, "line_options", lambda f: {"A": deepcopy(LINE)})
+    monkeypatch.setattr(h, "native_options", lambda image, path: {})
     monkeypatch.setattr(h, "validate_ground", lambda *a: None)
     monkeypatch.setattr(h, "flank_state", lambda *a: "cleared")
     monkeypatch.setattr(h, "selected_card_bbox", lambda p, b: b)
@@ -632,6 +633,69 @@ def test_map_sweep_requires_connected_ground():
     assert not maps.line_options(image)
     with pytest.raises(FlowError):
         maps.validate_ground(image, line)
+
+
+@pytest.mark.parametrize("flank", ["A", "B"])
+@pytest.mark.parametrize("fault", [
+    "", "interrupted", "too_faint", "skin", "short", "interior", "different", "missing", "shape", "no_grass",
+])
+def test_native_sweep_uses_same_frame_and_both_ground_masks(monkeypatch, flank, fault):
+    source = np.full((1440, 2560, 3), (62, 160, 121), np.uint8)
+    start, x, sign = (180, 354, -1) if flank == "A" else (370, 236, 1)
+    for j in range(42 if fault == "short" else 74):
+        y, left = 2*(start+j), 2*round(x+sign*j/.75)
+        if 32 <= j < 42 or fault == "too_faint":
+            # The native stripe covers two pixels, but becomes greenish
+            # when averaged with two grass pixels.
+            source[y, left:left+(1 if fault == "interrupted" else 2)] = (80, 110, 163)
+        else:
+            source[y:y+2, left:left+2] = (40, 75, 190)
+        if fault == "skin":
+            source[y:y+2, left-90:left-25] = (130, 100, 85)
+        if fault == "interior":
+            source[y:y+2, left-48:left-46] = (40, 75, 190)
+            source[y:y+2, left-135:left-85] = 0
+    image = cv2.resize(source, (1280, 720), interpolation=cv2.INTER_AREA)
+    if fault == "no_grass":
+        get_grass = maps._grass
+        monkeypatch.setattr(maps, "_grass", lambda im: (np.zeros(im.shape[:2], np.uint8)
+                                                        if im is source else get_grass(im)))
+    if fault == "different":
+        source[200:204, 350:354] = 0
+    if fault == "shape":
+        source = source[:-1]
+    monkeypatch.setattr(maps, "read_frame", lambda path: None if fault == "missing" else source)
+    if fault in ("different", "missing", "shape"):
+        with pytest.raises(FlowError):
+            maps.native_options(image, Path("edge"))
+        return
+    if fault:
+        assert not maps.native_options(image, Path("edge"))
+    else:
+        assert not maps.line_options(image)
+        options = maps.native_options(image, Path("edge"))
+        assert list(options) == [flank] and h._valid_line(flank, options[flank])
+        maps.validate_ground(image, options[flank])
+
+
+def test_native_fallback_keeps_the_order_and_original_inputs(game, monkeypatch):
+    calls = []
+    def native(image, path):
+        calls.append((image, path))
+        return {"A": deepcopy(LINE)}
+    monkeypatch.setattr(h, "native_options", native)
+    assert h.boundary_options(None, None, ["B", "A"], h.BOUNDARY_SCAN) == {"A": LINE}
+    assert not calls
+    monkeypatch.setattr(h, "line_options", lambda image: {})
+    assert h.boundary_options(None, None, ["A"], None) == {} and not calls
+    with pytest.raises(FlowError):
+        h.boundary_options(None, None, ["A"], "unknown")
+    receipt = metrics(game)
+    assert h.verified_hybrid_battle(receipt)
+    deploy = receipt["deployment"]
+    assert deploy["boundary_scan"] == h.BOUNDARY_SCAN and deploy["line"] == LINE
+    assert len(calls) == 1 and str(calls[0][1]) in deploy["evidence"]
+    assert game.ticket.requests == 1 and len(game.placements) == 17
 
 
 def test_local_funnel_needs_target_loss_and_excludes_smoke():
@@ -908,6 +972,7 @@ def test_combat_dispatch_and_cleanup(game, monkeypatch, mode):
         assert result.status == "failed" and not game.placements
         veto, = result.metrics["preflight_rejections"]
         assert veto["recommended"] == ["B"] and veto["detected"] == ["A"]
+        assert veto["boundary_scan"] == h.BOUNDARY_SCAN
         assert ("battle_preflight_rejected", veto) in events
     else:
         assert result.status == "failed" and not h.verified_hybrid_battle(result.metrics)

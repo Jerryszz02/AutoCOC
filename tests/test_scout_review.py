@@ -193,6 +193,35 @@ def two_searches(tmp_path, monkeypatch, clock=False, skipped_candidates=()):
     return metrics, views, controls
 
 
+@pytest.mark.parametrize("fault", ["", "native_line", "missing", "different", "unknown", "unrecorded"])
+def test_boundary_scan_replay_uses_the_recorded_algorithm(tmp_path, monkeypatch, fault):
+    metrics, views, controls = two_searches(tmp_path, monkeypatch)
+    events = [e for e in controls if e["kind"] == "battle_preflight_rejected"]
+    for i, row in enumerate(metrics["preflight_rejections"]):
+        row.update(boundary_scan=s.battle.BOUNDARY_SCAN, recommended=["A"], detected=[])
+        events[i].update(row)
+    metrics["deployment"]["boundary_scan"] = s.battle.BOUNDARY_SCAN
+    if fault == "missing":
+        events[0].pop("boundary_scan")
+    if fault == "different":
+        metrics["deployment"].pop("boundary_scan")
+    if fault == "unknown":
+        metrics["preflight_rejections"][0]["boundary_scan"] = events[0]["boundary_scan"] = "unrecognized"
+    if fault == "unrecorded":
+        metrics["preflight_rejections"][0].pop("boundary_scan")
+    calls = []
+    def scan(image, path):
+        calls.append(str(path))
+        return {"A": []} if fault == "native_line" else {}
+    monkeypatch.setattr(s.battle, "native_options", scan)
+    if fault:
+        with pytest.raises(s.Refused):
+            s.scout_sequence(tmp_path, "run", metrics, views, controls)
+    else:
+        assert len(s.scout_sequence(tmp_path, "run", metrics, views, controls)) == 9
+        assert calls == [e["evidence"][-1] for e in events]
+
+
 @pytest.mark.parametrize("fault", [
     "", "same", "changed", "partial", "card", "zoom", "line", "attempt", "unknown", "veto", "retry", "raw",
 ])
