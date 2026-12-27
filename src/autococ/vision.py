@@ -1471,11 +1471,17 @@ class ScreenshotRecognizer:
             roi = (left + offsets[0], top + offsets[1], left + offsets[2], top + offsets[3])
             candidates = []
             adjacent = []
+            row_items = []
             for item in texts:
-                if item.bbox is None or parse_resource_number(item.text) is None:
+                if item.bbox is None:
                     continue
                 box = scale_box(item.bbox, from_resolution=self.baseline_resolution, to_resolution=(1280, 720))
                 l, t, r, b = box
+                if (verify_native and name == "gold" and roi[0]-6 <= l < roi[2]
+                        and abs((t+b)/2 - (top+center_offset)) <= 7):
+                    row_items.append((item, box))
+                if parse_resource_number(item.text) is None:
+                    continue
                 # Defender levels are smaller and can sit just below the amount.
                 # A center-in-broad-ROI test admits them even at higher confidence.
                 if (math.isfinite(item.confidence) and self.ocr_config.confidence_threshold <= item.confidence <= 1
@@ -1517,10 +1523,20 @@ class ScreenshotRecognizer:
                 if not cropped:
                     box = scale_box(item.bbox, from_resolution=self.baseline_resolution, to_resolution=(1280, 720))
                     if box[0] > roi[0] + 10:
+                        # The small leading digit can drop below full-line height.
+                        # Never use the tail alone or concatenate the fragments.
+                        if len(row_items) == 2 and source == "full_ocr" and score >= .94:
+                            split = self._split_scout_gold(native, roi, row_items)
+                            if split is not None:
+                                amount, proof = split
+                                values[name] = int(amount.text)
+                                evidence[name] = dict(asdict(amount), source="native_scout_amount",
+                                                      resource_icon=icon, line_roi_at_1280x720=roi, **proof)
                         continue
                 else:
                     box = (roi[0], roi[1]-2, roi[2], roi[3]+5)
-                if verify_native and (source != "full_ocr" or item.confidence < .95):
+                broken_group = re.fullmatch(r"[1-9][0-9]{3}-[0-9]{3}", item.text.strip())
+                if verify_native and (source != "full_ocr" or item.confidence < .95 or broken_group):
                     detail["original"] = dict(asdict(item), source=source)
                     confirmed = self._confirm_scout_amount(native, box, item, trim=cropped)
                     if (confirmed is not None and source == "line_with_suffix"
@@ -1539,6 +1555,97 @@ class ScreenshotRecognizer:
                 evidence[name] = {**asdict(item), **detail, "source": source, "resource_icon": icon,
                                   "line_roi_at_1280x720": roi}
         return values, evidence
+
+    def _seven_digit_groups(self, patch, white, glyphs):
+        """Require one digit and two triplets, confirmed separately in colour and binary."""
+        import cv2
+
+        read = getattr(self.provider, "recognize_line_image", None)
+        if not callable(read) or len(glyphs) != 7:
+            return None
+        if (not 4 <= glyphs[0][0] <= 24 or max(y for _, y, _, _ in glyphs)-min(y for _, y, _, _ in glyphs) > 4
+                or any(not (4 <= x and x+w+4 <= patch.shape[1] and 4 <= y and y+h+4 <= patch.shape[0]
+                            and 7 <= w <= 34 and 24 <= h <= 36) for x, y, w, h in glyphs)):
+            return None
+        for i, (first, second) in enumerate(zip(glyphs, glyphs[1:])):
+            gap = second[0] - first[0] - first[2]
+            if not (12 <= gap <= 22 if i in (0, 3) else 1 <= gap <= 8):
+                return None
+            if i in (0, 3):
+                y0 = min(first[1], second[1])
+                y1 = max(first[1]+first[3], second[1]+second[3])
+                space = patch[y0:y1, first[0]+first[2]+1:second[0]-1].min(axis=2)
+                if (space > 195).sum() > 2 or (space > 170).sum(axis=1).max() >= 4:
+                    return None
+        reads = []
+        for group in (glyphs[:1], glyphs[1:4], glyphs[4:]):
+            left = group[0][0] - 4
+            right = group[-1][0]+group[-1][2]+4
+            top = min(y for _, y, _, _ in group)-4
+            bottom = max(y+h for _, y, _, h in group)+4
+            pair = []
+            for view in (patch, white):
+                try:
+                    rows = read(view[top:bottom, left:right].copy())
+                except (OCRError, cv2.error, OSError, ValueError):
+                    return None
+                if (len(rows) != 1 or not max(.98, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1
+                        or not re.fullmatch(r"[1-9]" if len(group) == 1 else r"[0-9]{3}", rows[0].text.strip())):
+                    return None
+                pair.append(dict(digits=rows[0].text.strip(), confidence=rows[0].confidence))
+            if pair[0]["digits"] != pair[1]["digits"]:
+                return None
+            reads.extend(pair)
+        return "".join(item["digits"] for item in reads[::2]), reads
+
+    def _split_scout_gold(self, image, roi, items):
+        """Corroborate two high-confidence outer fragments with all seven native digits."""
+        import cv2
+        import numpy as np
+
+        (head, a), (tail, b) = sorted(items, key=lambda item: item[1][0])
+        if (not all(max(.98, self.ocr_config.confidence_threshold) <= item.confidence <= 1 for item in (head, tail))
+                or not re.fullmatch("[1-9]", head.text) or not re.fullmatch("[0-9]{3}", tail.text)
+                or not 17 <= a[3]-a[1] < 20 or not 20 <= b[3]-b[1] <= 34 or a[2] >= b[0]):
+            return None
+        left, top, right, bottom = roi[0], roi[1]-2, roi[2], roi[3]+5
+        patch = image[2*top:2*bottom, 2*left:2*right]
+        white = (patch.min(axis=2) > 195).astype(np.uint8)*255
+        glyphs = sorted((int(x), int(y), int(w), int(h))
+                        for x, y, w, h, area in cv2.connectedComponentsWithStats(white)[2][1:]
+                        if h >= 20 and area >= 100)
+        if len(glyphs) != 7:
+            return None
+        for box, group in ((a, glyphs[:1]), (b, glyphs[4:])):
+            if (abs(2*(box[0]-left)-group[0][0]) > 14
+                    or abs(2*(box[2]-left)-group[-1][0]-group[-1][2]) > 14):
+                return None
+        checked = self._seven_digit_groups(patch, white, glyphs)
+        if checked is None:
+            return None
+        digits, groups = checked
+        if digits[0] != head.text or digits[-3:] != tail.text:
+            return None
+        x0 = glyphs[0][0]-6
+        x1 = glyphs[-1][0]+glyphs[-1][2]+6
+        y0 = min(y for _, y, _, _ in glyphs)-6
+        y1 = max(y+h for _, y, _, h in glyphs)+6
+        if x0 < 0 or y0 < 0 or x1 > patch.shape[1] or y1 > patch.shape[0]:
+            return None
+        reads = []
+        for view in (patch, white):
+            try:
+                rows = self.provider.recognize_line_image(view[y0:y1, x0:x1].copy())
+            except (OCRError, cv2.error, OSError, ValueError):
+                return None
+            if (len(rows) != 1 or not max(.98, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1
+                    or not re.fullmatch(r"(?:[1-9][0-9]{6}|[1-9](?:[ ,.，][0-9]{3}){2})", rows[0].text.strip())
+                    or re.sub(r"\D", "", rows[0].text) != digits):
+                return None
+            reads.append(dict(digits=digits, confidence=rows[0].confidence))
+        bbox = (head.bbox[0], min(head.bbox[1], tail.bbox[1]), tail.bbox[2], max(head.bbox[3], tail.bbox[3]))
+        return (OCRText(digits, min(item["confidence"] for item in reads+groups), bbox),
+                dict(fragments=[asdict(head), asdict(tail)], native_reads=reads, group_reads=groups))
 
     def _confirm_scout_amount(self, image, box, original, *, trim=False):
         """Resolve a weak, icon-anchored scout amount before filtering or comparing targets."""
@@ -1566,7 +1673,18 @@ class ScreenshotRecognizer:
             patch, white = patch[:, :x+w+12], white[:, :x+w+12]
         reads = []
         partial_groups = 0
+        color_dash = False
         for view in (patch, white):
+            if color_dash:
+                # Bound the independent binary read by the actual glyphs. Full
+                # OCR boxes can vary by a few pixels on successive frames.
+                left = glyphs[0][0]-6
+                right = glyphs[-1][0]+glyphs[-1][2]+6
+                top = min(y for _, y, _, _ in glyphs)-6
+                bottom = max(y+h for _, y, _, h in glyphs)+6
+                if left < 0 or top < 0 or right > view.shape[1] or bottom > view.shape[0]:
+                    return None
+                view = view[top:bottom, left:right].copy()
             try:
                 rows = read(view)
             except (OCRError, cv2.error, OSError, ValueError):
@@ -1578,7 +1696,10 @@ class ScreenshotRecognizer:
                 # A single missing separator in a seven-to-nine digit amount.
                 # Keep only a correctly positioned thousands/millions boundary,
                 # with an independent complete read and the original agreeing.
-                if not re.fullmatch(r"(?:[1-9][0-9]{3,5}[ ,.，][0-9]{3}|[1-9][0-9]{0,2}[ ,.，][0-9]{6})", raw):
+                if (not reads and self.client_version == "19.32.21" and not trim
+                        and re.fullmatch(r"[1-9][0-9]{3}-[0-9]{3}", raw)):
+                    color_dash = True
+                elif not re.fullmatch(r"(?:[1-9][0-9]{3,5}[ ,.，][0-9]{3}|[1-9][0-9]{0,2}[ ,.，][0-9]{6})", raw):
                     return None
                 partial_groups += 1
             digits = re.sub(r"\D", "", raw)
@@ -1611,8 +1732,36 @@ class ScreenshotRecognizer:
                     return None
                 reads.append(dict(digits=digits, confidence=rows[0].confidence, crop="glyphs"))
             confidence = min(row["confidence"] for row in reads[2:])
-        if partial_groups and (partial_groups != 1 or confidence < .95 or original.confidence < .90
-                               or int(digits) != parse_resource_number(original.text)):
+        if color_dash:
+            # A bright background between triplets can look like a dash. A
+            # dashed string never supplies an amount. Require blank glyph gaps,
+            # two clean binary rows and both independent reads of every group.
+            if (partial_groups != 1 or not .90 <= original.confidence <= 1 or reads[1]["confidence"] < .98
+                    or not re.fullmatch(r"[1-9][0-9]{3}[ -][0-9]{3}", original.text.strip())
+                    or not re.fullmatch(r"[1-9](?: [0-9]{3}){2}", raw)
+                    or int(digits) != parse_resource_number(original.text)):
+                return None
+            checked = self._seven_digit_groups(patch, white, glyphs)
+            if checked is None or checked[0] != digits:
+                return None
+            left, right = glyphs[0][0]-4, glyphs[-1][0]+glyphs[-1][2]+4
+            top = min(y for _, y, _, _ in glyphs)-4
+            bottom = max(y+h for _, y, _, h in glyphs)+4
+            strict = (patch[top:bottom, left:right].min(axis=2) > 220).astype(np.uint8)*255
+            try:
+                rows = read(strict)
+            except (OCRError, cv2.error, OSError, ValueError):
+                return None
+            if (len(rows) != 1 or not max(.98, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1
+                    or not re.fullmatch(r"[1-9](?: [0-9]{3}){2}|[1-9][0-9]{6}", rows[0].text.strip())
+                    or rows[0].text.strip().replace(" ", "") != digits):
+                return None
+            reads.append(dict(digits=digits, confidence=rows[0].confidence, crop="strict"))
+            reads.extend(dict(group, crop="triplet" if len(group["digits"]) == 3 else "leading")
+                         for group in checked[1])
+            confidence = min(row["confidence"] for row in reads[1:])
+        elif partial_groups and (partial_groups != 1 or confidence < .95 or original.confidence < .90
+                                 or int(digits) != parse_resource_number(original.text)):
             return None
         if int(digits) != parse_resource_number(original.text) and (original.confidence >= .90 or confidence < .98):
             return None

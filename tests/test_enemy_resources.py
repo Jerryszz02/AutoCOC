@@ -173,6 +173,95 @@ class EnemyResourceTests(unittest.TestCase):
                 self.assertIsNone(values["dark_elixir"])
                 self.assertEqual(evidence["dark_elixir"]["source"], "unverified_scout_amount")
 
+    @staticmethod
+    def grouped_image(*, fault=""):
+        image = np.zeros((60, 230, 3), dtype=np.uint8)
+        for i, x in enumerate((12, 48, 72, 96, 132, 156, 180)):
+            if fault == "missing" and i == 2:
+                continue
+            if fault == "shift" and i == 4:
+                x -= 7
+            top = 19 if fault == "misaligned" and i == 2 else 12
+            image[top:top+30, x:x+20] = 255
+        if fault == "dash":
+            image[25:28, 118:130] = 255
+        if fault == "extra":
+            image[12:42, 206:220] = 255
+        return image
+
+    def test_native_dash_artifact_requires_empty_gaps_two_rows_and_all_group_pairs(self):
+        self.recognizer.client_version = "19.32.21"
+        box = (0, 0, 115, 30)
+        read = self.provider.recognize_line_image
+        for fault in ("", "strong", "dash", "missing", "extra", "shift", "misaligned", "original", "binary",
+                      "weak", "bad_triplet", "exception", "strict", "partial", "extra_read", "nan", "colour"):
+            with self.subTest(fault=fault):
+                image = self.grouped_image(fault=fault)
+                text = {"strong": "1234-567", "original": "1234 568"}.get(fault, "1234 567")
+                original = OCRText(text, .96 if fault == "strong" else .92, box)
+                rows = [[OCRText(s, .999)] for s in
+                        ("1234-567", "1 234 567", "1", "1", "234", "234", "567", "567", "1234567")]
+                if fault in ("colour", "binary", "weak", "bad_triplet", "exception", "strict",
+                             "partial", "extra_read", "nan"):
+                    index, replacement = {
+                        "colour": (0, [OCRText("1234-568", .92)]), "binary": (1, [OCRText("1 234 568", .99)]),
+                        "weak": (5, [OCRText("234", .97)]), "bad_triplet": (7, [OCRText("568", .99)]),
+                        "exception": (4, ValueError()), "strict": (8, [OCRText("1234568", .999)]),
+                        "partial": (1, [OCRText("1234 567", .999)]), "extra_read": (2, rows[2]*2),
+                        "nan": (8, [OCRText("1234567", float("nan"))])}[fault]
+                    rows[index] = replacement
+                read.side_effect = rows
+                result = self.recognizer._confirm_scout_amount(image, box, original)
+                if fault in ("", "strong"):
+                    self.assertEqual(result[0].text, "1234567")
+                    self.assertEqual(len(result[1]), 9)
+                else:
+                    self.assertIsNone(result)
+
+    def test_split_gold_outer_fragments_never_supply_the_missing_middle_digits(self):
+        self.write_hud(resolution=(2560, 1440))
+        self.recognizer.client_version = "19.32.21"
+        image = cv2.imdecode(np.fromfile(self.path, dtype=np.uint8), cv2.IMREAD_COLOR)
+        image[188:248, 120:350] = self.grouped_image()
+        cv2.imencode(".png", image)[1].tofile(self.path)
+        for fault in ("", "head", "tail", "clash", "low", "other", "no_scout", "move", "colour", "binary",
+                      "triplet", "extra", "no_read", "io", "nan"):
+            with self.subTest(fault=fault):
+                self.recognizer.client_version = "18.647.2" if fault == "other" else "19.32.21"
+                head = OCRText("2" if fault == "head" else "1", .97 if fault == "low" else .99, (65, 99, 79, 118))
+                tail = OCRText("568" if fault == "tail" else "567", .99,
+                               (102 if fault == "move" else 123, 96, 164, 122))
+                texts = [head, tail]
+                if fault == "clash":
+                    texts.append(OCRText("290", .99, (87, 96, 114, 122)))
+                rows = [[OCRText(s, .999)] for s in ("1", "1", "234", "234", "567", "567", "1234567", "1 234 567")]
+                if fault in ("colour", "binary", "triplet", "extra", "no_read", "io", "nan"):
+                    index, replacement = {
+                        "colour": (6, [OCRText("1233567", .999)]), "binary": (7, [OCRText("1 235 567", .999)]),
+                        "triplet": (3, [OCRText("235", .999)]), "extra": (7, rows[7]*2), "no_read": (7, []),
+                        "io": (6, OSError()), "nan": (2, [OCRText("234", float("nan"))])}[fault]
+                    rows[index] = replacement
+                self.provider.recognize_line_image.side_effect = rows
+                values, evidence = self.recognizer._enemy_resources(self.path, texts, (2560, 1440),
+                                                                   scout=fault != "no_scout")
+                if fault:
+                    self.assertIsNone(values["gold"])
+                else:
+                    self.assertEqual(values["gold"], 1234567)
+                    self.assertEqual(len(evidence["gold"]["group_reads"]), 6)
+                    self.assertEqual(len(evidence["gold"]["native_reads"]), 2)
+
+    def test_clean_native_rows_keep_their_independent_separator_check(self):
+        self.recognizer.client_version = "19.32.21"
+        box = (0, 0, 115, 30)
+        original = OCRText("1234-567", .93, box)
+        read = self.provider.recognize_line_image
+        for final in ("1 234.567", "1 234.568"):
+            with self.subTest(final=final):
+                read.side_effect = [[OCRText("1234.567", .97)], [OCRText(final, .96)]]
+                result = self.recognizer._confirm_scout_amount(self.grouped_image(), box, original)
+                self.assertEqual(result[0].text if result else None, "1234567" if final.endswith("7") else None)
+
     def test_active_battles_and_strong_reads_never_correct_from_the_crop(self):
         for options in [dict(scout=False), dict(confidence=.99)]:
             values, evidence = self.weak_scout(**options)
