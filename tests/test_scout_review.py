@@ -232,6 +232,34 @@ def test_no_attack_review_requires_distinct_scouts_and_exact_controls(tmp_path, 
             s.scout_sequence(tmp_path, "run", metrics, views, controls)
 
 
+@pytest.mark.parametrize("seconds,fault", [(None, ""), (624, ""), (124, ""), (624, "no_repair"),
+                                           (624, "mismatch"), (624, "missing"), (124, "strong")])
+def test_active_timer_replay_recomputes_weak_and_missing_clocks(monkeypatch, seconds, fault):
+    from autococ import ground_review as g
+
+    hud = dict(phase="active", countdown_seconds=seconds,
+               countdown_evidence=dict(confidence=.99 if fault == "strong" else .81))
+    shot = SimpleNamespace(observations=dict(battle=hud))
+    event = dict(source="active_clock_pair", frame="shot", seconds=124, confidence=.99)
+    pending = [] if fault == "missing" else [dict(event, kind="hybrid_timer_verified", time=1)]
+    audit = s.Evidence(Path("frames"), [], pending)
+    monkeypatch.setattr(audit, "snapshot", lambda *a: shot)
+    def repair(session, frame):
+        if fault != "no_repair":
+            proof = dict(event, seconds=123 if fault == "mismatch" else 124)
+            hud.update(countdown_seconds=proof["seconds"], countdown_evidence=proof)
+    monkeypatch.setattr(g.battle, "_verify_active_clock", repair)
+    monkeypatch.setattr(g.battle, "_same_opponent", lambda *a, **kw: None)
+    monkeypatch.setattr(g.battle, "_motion", lambda *a: True)
+    monkeypatch.setattr(g.battle, "_confirm_card", lambda *a, **kw: None)
+    if fault in ("no_repair", "missing", "mismatch"):
+        with pytest.raises(s.Refused):
+            g._active(audit, "shot", None, None, None, None, 8)
+    else:
+        assert g._active(audit, "shot", None, None, None, None, 8) is shot
+        assert bool(audit.controls) == (fault == "strong")
+
+
 @pytest.mark.parametrize("fault", ["", "wrong_point", "wrong_count", "no_timeout", "time", "extra", "missing",
                                    "grass", "choice", "sequence", "pair", "other", "flank", "third", "timer"])
 def test_two_flank_failure_needs_complete_prefix_and_ground_veto(tmp_path, monkeypatch, fault):

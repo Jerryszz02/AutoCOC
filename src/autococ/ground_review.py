@@ -31,12 +31,13 @@ def _active(audit, name, scout, edge, session, card, count):
     frame = audit.snapshot(name, "battle")
     hud = frame.observations["battle"]
     require(hud["phase"] == "active")
-    if hud.get("countdown_seconds") is None:
+    confidence = (hud.get("countdown_evidence") or {}).get("confidence", 0)
+    if hud.get("countdown_seconds") is None or not .9 <= confidence <= 1:
         event = audit.take("hybrid_timer_verified")
         battle._verify_active_clock(session, frame)
         proof = hud.get("countdown_evidence")
-        require(proof and proof["source"] == "active_clock_pair" and proof["frame"] == name
-                and all(event[k] == v for k, v in proof.items()))
+        require(proof and proof.get("source") == "active_clock_pair" and proof.get("frame") == name
+                and all(k in event and event[k] == v for k, v in proof.items()))
     require(type(hud["countdown_seconds"]) is int and 1 <= hud["countdown_seconds"] <= 180
             and .9 <= hud["countdown_evidence"]["confidence"] <= 1)
     battle._same_opponent(scout, frame, active=True)
