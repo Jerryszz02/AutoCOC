@@ -52,6 +52,17 @@ def closed_proof(path, rows):
                 background=backdrop, score=score, sha256=campaign.digest(path))
 
 
+def _rising(image, rarity):
+    """Measure a short upward bounce only. Never return a target or adjust the strike."""
+    template = cv2.imread(str(rewards._TEMPLATES/f"battle_chest_{rarity}_18_647_2.png"))
+    if template is None or template.shape[:2] != (230, 240):
+        return False
+    x, y, right, bottom = rewards._CHEST_ROI
+    patch = image[y-24:bottom, x-2:right+2]
+    _, peak, _, (_, top) = cv2.minMaxLoc(cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED))
+    return .68 <= peak <= 1 and 0 < top <= 16
+
+
 def animation(frame):
     """A bouncing chest or flashing prompt can only authorize another observation."""
     obs = frame.observations
@@ -74,7 +85,8 @@ def animation(frame):
     score = rewards._score(image, "battle_chest_"+rarity, rewards._CHEST_ROI)
     _need(rewards._score(image, "battle_chest_background", rewards._BACKGROUND_ROI) >= .99
           and hammers and 1 <= hammers[0] <= 4 and (rarity == "ordinary" or hammers[0] < 4)
-          and score >= .6 and ("点击！" not in labels or score < .98))
+          and ("点击！" not in labels or score < .98)
+          and (score >= .6 or score >= .35 and _rising(image, rarity)))
     return dict(rarity=rarity, remaining=hammers[0], sha256=campaign.digest(frame.screenshot_path))
 
 
