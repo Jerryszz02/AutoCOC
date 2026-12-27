@@ -2937,16 +2937,23 @@ class ScreenshotRecognizer:
                     if previous.confidence >= item.confidence:
                         continue
                 candidates[name] = item
+            line_reader = None
             for name, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272)):
                 item = candidates.get(name)
                 if item is None or item.confidence >= .95:
                     continue
                 native = self._native_amount(path, center, 2440, hud=True)
-                if native and native[0].confidence >= .95:
+                if native and (native[0].confidence >= .95 or split and name == "gold"):
                     if parse_resource_number(item.text) != parse_resource_number(native[0].text):
                         return None
-                    candidates[name] = native[0]
-            anchors = _current_home_full_ocr_resources(list(candidates.values()), path, resolution, None)
+                    if native[0].confidence >= .95:
+                        candidates[name] = native[0]
+                    elif .9 <= native[0].confidence < .95:
+                        # The split dark row already has independent strong reads.
+                        # For weak gold, require both glyph-counted native reads
+                        # plus the same fixed-ROI proof as a regular full frame.
+                        line_reader = getattr(self.provider, "recognize_line", None)
+            anchors = _current_home_full_ocr_resources(list(candidates.values()), path, resolution, line_reader)
             if anchors:
                 break
         else:
