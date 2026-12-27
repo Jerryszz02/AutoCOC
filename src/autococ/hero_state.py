@@ -329,17 +329,19 @@ def recognize_hero_state(
                 "template_source": WARDEN_USED_TEMPLATE_SOURCE,
             }
         elif health is None and unit_id == "grand_warden":
-            # Low health can remove the green fill before the next observation.
-            # Three independent current-card anchors must still prove this exact
-            # ready layout; a red bar or a selected border alone proves nothing.
+            # The first post-click flash can retain all three ready anchors
+            # while obscuring the green HP frame. Only an independently closed
+            # low-HP bar permits this legacy fallback.
             phase_portrait = evidence.get("phase_portrait") or _hero_phase_portrait(image, box, unit_id)
             evidence["phase_portrait"] = phase_portrait
-            if (phase_portrait is not None and phase_portrait["phase"] == "ready"
+            low_hp = _legacy_warden_low_hp(hsv, box, pet["bbox"])
+            if (low_hp is not None and phase_portrait is not None and phase_portrait["phase"] == "ready"
                     and active is not None and glow is not None
                     and used_book is None and used_card is None):
                 result.update(state="ability_ready", deployed=True, ability_ready=True, ability_used=False)
                 evidence["ability_ready"] = {
                     "hero": "grand_warden", "equipment_layout": "observed_gold_book_low_health",
+                    "low_hp": low_hp,
                     "phase_portrait": phase_portrait, "active_equipment": active, "card_book_glow": glow,
                     "gray_equipment": used_book, "gray_card_book": used_card,
                     "template_source": WARDEN_TEMPLATE_SOURCE,
@@ -683,6 +685,32 @@ def _yellow_health_bar(hsv, gray, pet_bbox: list[int], *, frame_width: int = 78)
                 "frame_support": [top_support, bottom_support, *sides],
                 "fill_density": round(float(area / (width * height)), 5)}
     return None
+
+
+def _legacy_warden_low_hp(hsv, box, pet_bbox) -> dict | None:
+    """Require the 18.600.7 Warden's short red fill inside its blinking red frame."""
+    import numpy as np
+
+    # The stable pet anchor fixes the HP span independently of selection zoom.
+    x, y = pet_bbox[0] + 1, pet_bbox[1] - 13
+    if not (box[0] <= x and x + 75 <= box[2] and 0 <= y and y + 11 <= box[1]):
+        return None
+    roi = hsv[y:y + 11, x:x + 75]
+    red = (((roi[:, :, 0] <= 10) | (roi[:, :, 0] >= 170))
+           & (roi[:, :, 1] >= 170) & (roi[:, :, 2] >= 130))
+    edges = [float(red[0, 1:-1].mean()), float(red[-1, 1:-1].mean()),
+             float(red[2:-2, :2].any(axis=1).mean()), float(red[2:-2, -2:].any(axis=1).mean())]
+    if min(edges) < .95:
+        return None
+    inside = red[2:-2, 2:-2]
+    gaps = np.flatnonzero(~inside.all(axis=0))
+    if not gaps.size:
+        return None
+    width = int(gaps[0])
+    if not 3 <= width <= 30 or float(inside[:, width + 2:].mean()) > .10:
+        return None
+    return {"frame_span": [x, y, x + 75, y + 11], "frame_support": edges,
+            "fill_bbox": [x + 2, y + 2, x + 2 + width, y + 9]}
 
 
 def _current_warden_red_health_bar(hsv, gray, box: tuple[int, int, int, int]) -> dict | None:
