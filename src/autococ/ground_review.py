@@ -1,29 +1,31 @@
-"""Reconcile a failed attack after the two verified flank placements, with no new input."""
+"""Reconcile interrupted attacks against the original observations and input ledger."""
+from copy import deepcopy
 from types import SimpleNamespace
 
 from . import hybrid_battle as battle
 from .campaign_frames import frame_directory
 from .config import OCRConfig
-from .scout_review import Evidence, require
+from .scout_review import GROUND_VETO, Evidence, ground_opening, require
 from .single_round import PRICE
 from .vision import ScreenshotRecognizer
 
-GROUND_VETO = "Planned deployment ground no longer clear"
 
-
-def _placement(audit, frame, point):
+def _placement(audit, frame, point, unit="electro_dragon"):
     tap = audit.take("tap")
     require(tap["scene"] == frame.scene and tap["frame"] == str(frame.screenshot_path)
-            and tap["reason"] == "Place hybrid electro_dragon" and tap["point"] == point)
+            and tap["reason"] == "Place hybrid "+unit and tap["point"] == point)
     audit.pair("tap", [2*x for x in point])
 
 
-def _consumption(audit, deploy, card, number, before, after, point):
+def _consumption(audit, deploy, card, number, before, after):
     event = audit.take("hybrid_batch")
-    action = dict(action="deploy_troop", unit_id="electro_dragon", source="army",
+    index, old, new, positions = battle.BATCHES[number-1]
+    points = [deploy["line"][i] for i in positions]
+    require(battle.ROSTER[index][0] == card["unit_id"])
+    action = dict(action="deploy_troop", unit_id=card["unit_id"], source="army",
                   before_frame=str(before.screenshot_path), after_frame=str(after.screenshot_path),
-                  before_count=11-number, after_count=10-number, consumed=1, card_bbox=card["bbox"],
-                  attempted_placements=1, issued_placements=1, points=[point], issued_points=[point])
+                  before_count=old, after_count=new, consumed=old-new, card_bbox=card["bbox"],
+                  attempted_placements=old-new, issued_placements=old-new, points=points, issued_points=points)
     require(deploy["actions"][number-1] == action and event["batch"] == number
             and all(event[k] == v for k, v in action.items()))
 
@@ -43,7 +45,7 @@ def _active(audit, name, scout, edge, session, card, count):
             and .9 <= hud["countdown_evidence"]["confidence"] <= 1)
     battle._same_opponent(scout, frame, active=True)
     require(battle._motion(edge, frame))
-    battle._confirm_card(session, frame, card, count, selected=True)
+    battle._confirm_card(session, frame, card, count, selected=count > 0)
     return frame
 
 
@@ -85,13 +87,27 @@ def ground_sequence(root, run, metrics, views, controls):
     edge = audit.scout(names[3])
     battle._same_opponent(scout, edge)
     require(battle._motion(zoom, edge))
+    _through_flanks(audit, deploy, scout, zoom, edge)
+    audit.tap("settlement", "return_home")
+    require(not audit.controls)
+    return audit.hashes
+
+
+def _through_flanks(audit, deploy, scout, zoom, edge, *, continued=False):
+    names = deploy["evidence"][deploy["evidence"].index(str(edge.screenshot_path)):]
+    flanks = deploy["flank_observations"]
+    cards = battle._roster(zoom)
+    card = cards[0]
     reader = ScreenshotRecognizer(OCRConfig(max_side_len=1280))
     reader.client_version = "19.32.21"
     reader.battle_observer.remember(zoom)
     session = SimpleNamespace(recognizer=reader, client_version=reader.client_version, event=lambda *a, **k: None)
     selected = audit.take("selection_verified")
-    require(selected["unit"] == card["unit_id"] == "electro_dragon" and selected["frame"] == names[3])
+    require(selected["unit"] == card["unit_id"] == "electro_dragon" and selected["frame"] == names[0])
     battle._confirm_card(session, edge, card, 10, selected=True)
+    if continued:
+        for other in cards[1:]:
+            battle._confirm_card(session, edge, other, other["count"])
     reference = battle.image_at(edge.screenshot_path)
     entry = deploy["advice"]["entry"]
     options = battle.boundary_options(reference, edge.screenshot_path, entry, deploy.get("boundary_scan"))
@@ -104,13 +120,14 @@ def ground_sequence(root, run, metrics, views, controls):
     require(deploy["flank_boxes"] == boxes)
     battle.validate_ground(reference, line)
     _placement(audit, edge, line[0])
-    after = _active(audit, names[4], scout, edge, session, card, 9)
-    _consumption(audit, deploy, card, 1, edge, after, line[0])
-    before = _active(audit, names[5], scout, edge, session, card, 9)
+    after = _active(audit, names[1], scout, edge, session, card, 9)
+    _consumption(audit, deploy, card, 1, edge, after)
+    before = _active(audit, names[2], scout, edge, session, card, 9)
     battle.validate_ground(battle.image_at(before.screenshot_path), [line[-1]])
     _placement(audit, before, line[-1])
-    after = _active(audit, names[6], scout, edge, session, card, 8)
-    _consumption(audit, deploy, card, 2, before, after, line[-1])
+    after = _active(audit, names[3], scout, edge, session, card, 8)
+    _consumption(audit, deploy, card, 2, before, after)
+    require(flanks and [row["frame"] for row in flanks] == names[4:4+len(flanks)])
     start = audit.last
     elapsed, cleared = 0, False
     for row in flanks:
@@ -124,10 +141,110 @@ def ground_sequence(root, run, metrics, views, controls):
         require(not (cleared and both and elapsed < battle.OBSERVE_SEC))
         cleared = both
     require(elapsed >= battle.OBSERVE_SEC)
-    try:
+    if continued:
         battle.validate_ground(image, line[1:-1])
+        return session, shot, cards, iter(names[4+len(flanks):])
+    _obscured(image, line[1:-1])
+
+
+def _obscured(image, points):
+    try:
+        battle.validate_ground(image, points)
     except battle.ObscuredGrass:
-        audit.tap("settlement", "return_home")
-        require(not audit.controls)
-        return audit.hashes
+        return
     require(False)
+
+
+def support_sequence(root, run, metrics, views, controls):
+    """Prove five spent batches and two vetoes on the final card. Never grant a pass."""
+    deploy = metrics["deployment"]
+    require(deploy["verified"] is False and deploy["completed"] is False and "support_ground" not in deploy
+            and battle._batch_receipts(deploy, battle.BATCHES[:5]) and deploy["funnel"] == "timeout"
+            and 0 <= deploy["decision_sec"] < deploy["decision_window_sec"] <= 25
+            and deploy["first_input_remaining_sec"] > 1.5)
+    audit, scout, zoom, edge = ground_opening(root, run, metrics, deepcopy(views), controls)
+    session, before, cards, names = _through_flanks(audit, deploy, scout, zoom, edge, continued=True)
+    history = []
+    for number in range(3, 7):
+        index, old, new, positions = battle.BATCHES[number-1]
+        card = cards[index]
+        points = [deploy["line"][i] for i in positions]
+        if index:
+            battle._confirm_card(session, before, card, old)
+            audit.tap("battle", "Select hybrid "+card["unit_id"], frame=str(before.screenshot_path), card=card)
+            before = _active(audit, next(names), scout, edge, session, card, old)
+            selected = audit.take("selection_verified")
+            require(selected["unit"] == card["unit_id"] and selected["frame"] == str(before.screenshot_path))
+            if audit.controls[0]["kind"] == "hybrid_ground_reread":
+                _obscured(battle.image_at(before.screenshot_path), points)
+                reread = audit.take("hybrid_ground_reread")
+                require(reread["batch"] == number and reread["frame"] == str(before.screenshot_path))
+                first = before
+                before = _active(audit, next(names), scout, edge, session, card, old)
+                require(before.observations["battle"]["countdown_seconds"] <= first.observations["battle"]["countdown_seconds"])
+                if number == 6:
+                    _obscured(battle.image_at(before.screenshot_path), points)
+                    require(next(names, None) is None)
+                    battle.verify_support_ground(history+[first, before], points, deploy["direction"])
+                    audit.tap("settlement", "return_home")
+                    require(not audit.controls)
+                    return audit.hashes
+            battle.validate_ground(battle.image_at(before.screenshot_path), points)
+        require(number < 6)
+        for point in points:
+            _placement(audit, before, point, card["unit_id"])
+        after = _active(audit, next(names), scout, edge, session, card, new)
+        _consumption(audit, deploy, card, number, before, after)
+        history = [before, after]
+        before = after
+    require(False)
+
+
+def check_support(root, run, deploy, events):
+    """Recompute any final-pair exception before crediting a complete deployment."""
+    witnesses = [e for e in events if e["kind"] == "hybrid_support_ground_verified"]
+    proof = deploy.get("support_ground")
+    if not witnesses and proof is None:
+        if any(e["kind"] == "hybrid_ground_reread" and e["batch"] == 6 for e in events):
+            last = deploy["actions"][-1]
+            battle.validate_ground(battle.image_at(last["before_frame"]), last["issued_points"])
+        return
+    require(len(witnesses) == 1 and isinstance(proof, dict) and battle._verified_batches(deploy))
+    wizard, archer = deploy["actions"][-2:]
+    steps = deploy["evidence"]
+    start = steps.index(wizard["before_frame"])
+    paths = steps[start:start+4]
+    require(len(paths) == 4 and paths[:2] == [wizard["before_frame"], wizard["after_frame"]]
+            and paths[-1] == archer["before_frame"] and wizard["issued_points"] == archer["issued_points"])
+    views = [e for e in events if e["kind"] == "observation"]
+    audit = Evidence(frame_directory(root/run), deepcopy(views), [])
+    zoom = audit.scout(deploy["minimum_zoom"]["frame"])
+    cards = battle._roster(zoom)
+    reader = ScreenshotRecognizer(OCRConfig(max_side_len=1280))
+    reader.client_version = "19.32.21"
+    reader.battle_observer.remember(zoom)
+    session = SimpleNamespace(recognizer=reader, client_version=reader.client_version, event=lambda *a, **k: None)
+    frames = [audit.snapshot(path, "battle") for path in paths]
+    for f, index, count in zip(frames, (2, 2, 3, 3), (2, 0, 2, 2)):
+        hud = f.observations["battle"]
+        if hud.get("countdown_seconds") is None or not .9 <= (hud.get("countdown_evidence") or {}).get("confidence", 0) <= 1:
+            battle._verify_active_clock(session, f)
+            clock = hud.get("countdown_evidence") or {}
+            require(clock.get("source") == "active_clock_pair" and any(
+                e["kind"] == "hybrid_timer_verified" and all(e.get(k) == v for k, v in clock.items()) for e in events))
+        battle._same_opponent(zoom, f, active=True)
+        battle._confirm_card(session, f, cards[index], count, selected=count > 0)
+    for f in frames[2:]:
+        _obscured(battle.image_at(f.screenshot_path), archer["issued_points"])
+    expected = battle.verify_support_ground(frames, archer["issued_points"], deploy["direction"])
+    require(proof == expected and all(witnesses[0][k] == v for k, v in expected.items()))
+    begin = events.index(audit.views[paths[0]])
+    end = events.index(audit.views[archer["after_frame"]])
+    span = events[begin:end]
+    require([e["frame"] for e in span if e["kind"] == "observation"] == paths
+            and [e["frame"] for e in span if e["kind"] == "hybrid_ground_reread"] == [paths[2]]
+            and [e["kind"] for e in span if e["kind"] in {"input_returned", "hybrid_support_ground_verified"}]
+            == ["input_returned"]*3+["hybrid_support_ground_verified"]+["input_returned"]*2
+            and [(e["frame"], e["point"]) for e in span if e["kind"] == "tap"] ==
+            [(paths[0], p) for p in wizard["issued_points"]]+[(paths[1], cards[3]["point"])]
+            +[(paths[3], p) for p in archer["issued_points"]])

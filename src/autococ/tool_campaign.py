@@ -15,7 +15,7 @@ from . import hybrid_acceptance as prior
 from .campaign_frames import RUN, frame_directory, preflight_frames, reserve_frames, verify_frames
 from .config import load_config
 from .deepseek_client import RESERVE_CNY
-from .ground_review import GROUND_VETO, ground_sequence
+from .ground_review import GROUND_VETO, check_support, ground_sequence, support_sequence
 from .hybrid_battle import verified_hybrid_battle
 from .preflight import offline
 from .queue_lock import live_guard
@@ -335,6 +335,8 @@ def audit(root, plan, run):
             or [e["battle_id"] for e in of("battle_round_verified")] != [metrics["battle_id"]]
             or [e["batch"] for e in of("hybrid_batch")] != (list(range(1, 7)) if hybrid else [])):
         raise REFUSED("动作事件不完整")
+    if hybrid:
+        check_support(root, run, metrics["deployment"], events)
     if plan["games"]:
         games, = [r["metrics"] for r in rows if r["metrics"].get("receipt_kind") == "clan_games"]
         if (games["battle_ids"] != [metrics["battle_id"]] or games["games_mode"] != plan["games"]
@@ -740,16 +742,17 @@ def _failed_scout(root, step, run):
     records = proof["hybrid_ai"]["records"]
     first_tap = trial["reason"] == "Active hybrid timer not verified"
     ground = trial["reason"] == GROUND_VETO
+    support = ground and len(deploy["actions"]) == 5
     disputed = trial["reason"] == AMOUNT_DISPUTE
     zoom_dispute = disputed and "minimum_zoom" not in deploy
     heading = trial["reason"] == HEADER_CHANGED and "minimum_zoom" not in deploy
     sequence = zoom_dispute or trial["reason"] in (MISSING_CLOCK, NO_LINE, MODEL_SKIP) or (
         trial["reason"] == HEADER_CHANGED and not heading)
-    count = metrics["search_count"] if sequence else 1
+    count = metrics["search_count"] if sequence or support else 1
     if type(count) is not int or count not in (1, 2):
         raise REFUSED("搜敌次数不符")
     charge = count * PRICE
-    attempts = 2 if ground else int(first_tap)
+    attempts = 15 if support else 2 if ground else int(first_tap)
     verify_ledger(metrics, summary)
     if (report["run_id"] != run or report["events_path"] != str(log)
             or report["mode"] != "live" or report["profile"] != "daily"
@@ -771,8 +774,8 @@ def _failed_scout(root, step, run):
             or metrics.get("battle_reward") or metrics.get("star_bonus")
             or any(metrics[k] != 0 for k in ("stars", "search_cost_elixir", "search_cost_dark_elixir"))
             or not 0 <= metrics["percentage"] < 50 or not attempts and metrics["percentage"] != 0
-            or deploy["completed"] is not False or len(deploy["actions"]) != attempts
-            or deploy["deployed_units"] != (2 if ground else 0)
+            or deploy["completed"] is not False or len(deploy["actions"]) != (5 if support else attempts)
+            or deploy["deployed_units"] != (attempts if ground else 0)
             or any(deploy[k] != attempts for k in ("attempted_placements", "issued_placements"))):
         raise REFUSED("无法核实单次搜敌、投放次数及自然回村")
     home = review["home"]
@@ -812,10 +815,13 @@ def _failed_scout(root, step, run):
     result = dict(failed=run, source=proof["source_fingerprint_sha256"], receipt=digest(receipt),
                   ended=events[-1]["time"], searches=count, gold=charge, retained_cny=step["cny"])
     if ground:
-        _scout_call(records, deploy, metrics, offensive_actions=2)
-        if (records[0]["sequence"] != 1 or records[0]["opponent"] != 1
-                or review["ground_frames"] != ground_sequence(root, run, metrics, views, controls)):
-            raise REFUSED("未核清两端投放与后续落点遮挡")
+        replay = support_sequence if support else ground_sequence
+        for record in records:
+            _scout_call([record], deploy, metrics, offensive_actions=attempts)
+        if (any(r["sequence"] != i or type(r["opponent"]) is not int or r["opponent"] != 2-i
+                for i, r in enumerate(records, 1))
+                or review["ground_frames"] != replay(root, run, metrics, views, controls)):
+            raise REFUSED("未核清已投放的批次与后续落点遮挡")
         return result
     if sequence:
         discarded = zoom_dispute and records[-1]["outcome"] == "invalid response"

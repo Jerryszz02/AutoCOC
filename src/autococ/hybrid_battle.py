@@ -18,6 +18,7 @@ from .hybrid_battle_map import (ObscuredGrass, flank_boxes, flank_state, image_a
                                 native_options, validate_ground)
 from .prepared_battle import _remaining_seconds
 from .single_round import PRICE, ROSTER, verify_toolbar
+from .support_ground import verify_support_ground
 from .terrain import measure_camera_motion, measure_cloud_cover
 
 DIRECTIONS = {"A": (.25, .30), "B": (.25, .60)}
@@ -61,20 +62,25 @@ def boundary_options(image, path, entry, scan):
 
 
 def _verified_batches(deploy):
+    return _batch_receipts(deploy, BATCHES)
+
+
+def _batch_receipts(deploy, batches):
     actions, line = deploy.get("actions"), deploy.get("line")
     evidence = deploy.get("evidence")
+    total = sum(len(row[3]) for row in batches)
     if (deploy.get("strategy") != "edrag_hybrid" or not _valid_line(deploy.get("direction"), line)
-            or type(actions) is not list or len(actions) != len(BATCHES)
+            or type(actions) is not list or len(actions) != len(batches)
             or type(evidence) is not list or any(type(p) is not str or not p for p in evidence)
             or len(set(evidence)) != len(evidence)
             or deploy.get("funnel") not in ("both_observed", "timeout")
-            or any(type(deploy.get(k)) is not int or deploy[k] != 17 for k in
+            or any(type(deploy.get(k)) is not int or deploy[k] != total for k in
                    ("attempted_placements", "issued_placements", "deployed_units", "offensive_actions"))
             or any(deploy.get(k) != 0 for k in ("spells_used", "hero_abilities", "siege_deployed"))):
         return False
     last = -1
     cards = {}
-    for action, (index, old, new, positions) in zip(actions, BATCHES):
+    for action, (index, old, new, positions) in zip(actions, batches):
         if not isinstance(action, dict):
             return False
         card = action.get("card_bbox")
@@ -93,7 +99,7 @@ def _verified_batches(deploy):
             if type(frame) is not str or frame not in evidence or evidence.index(frame) <= last:
                 return False
             last = evidence.index(frame)
-    return all(cards[i][2] <= cards[i+1][0] for i in range(3))
+    return all(cards[i][2] <= cards[i+1][0] for i in range(len(cards)-1))
 
 
 def _verified_observations(deploy):
@@ -856,7 +862,26 @@ class _Attack:
         if (not unchanged(self.frame) or time.monotonic() >= deadline
                 or self.frame.observations["battle"]["countdown_seconds"] > before.observations["battle"]["countdown_seconds"]):
             raise FlowError("Ground observation changed or expired")
-        validate_ground(image, points)
+        try:
+            validate_ground(image, points)
+        except ObscuredGrass:
+            if number != 5 or not _batch_receipts(self.receipt, BATCHES[:5]):
+                raise
+            wizard, after, generation_at_wizard = self.wizard_pair
+            frames = [wizard, after, before, self.frame]
+            action = self.receipt["actions"][-1]
+            paths = [str(f.screenshot_path) for f in frames]
+            if (points != action["issued_points"] or paths != self.receipt["evidence"][-4:]
+                    or paths[:2] != [action["before_frame"], action["after_frame"]]
+                    or any(type(v) is not int for v in generation_at_wizard)
+                    or generation != tuple(v+3 for v in generation_at_wizard)):
+                raise
+            proof = verify_support_ground(frames, points, self.receipt["direction"])
+            _capture(wizard)
+            if not unchanged(self.frame) or time.monotonic() >= deadline:
+                raise FlowError("Ground observation changed or expired")
+            self.receipt["support_ground"] = proof
+            session.event("hybrid_support_ground_verified", **proof)
         if number == 2:
             states = [flank_state(self.reference, image, box) for box in self.boxes]
             elapsed = time.monotonic() - self.funnel_started
@@ -897,6 +922,9 @@ class _Attack:
                   "points": points, "attempted_placements": 0, "issued_placements": 0,
                   "issued_points": [], "consumed": 0}
         self.receipt["actions"].append(action)
+        if number == 4:
+            wizard = self.frame
+            generation = (session.action_count, getattr(session, "_input_attempt_generation", None))
         self.check(2+len(points)*.5)
         deadline = min(self.end, deadline)
         if not number:
@@ -917,6 +945,8 @@ class _Attack:
         self.receipt["deployed_units"] += old-new
         self.receipt["offensive_actions"] += old-new
         session.event("hybrid_batch", batch=number+1, **action)
+        if number == 4:
+            self.wizard_pair = wizard, self.frame, generation
 
     def run(self, previous, client):
         self.check()
