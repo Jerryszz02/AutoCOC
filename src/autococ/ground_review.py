@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 
 from . import hybrid_battle as battle
+from .campaign_frames import frame_directory
 from .config import OCRConfig
 from .scout_review import Evidence, require
 from .single_round import PRICE
@@ -62,7 +63,7 @@ def ground_sequence(root, run, metrics, views, controls):
             and [row["frame"] for row in flanks] == names[7:]
             and 0 <= deploy["decision_sec"] < deploy["decision_window_sec"] <= 25
             and deploy["first_input_remaining_sec"] > 1.5)
-    audit = Evidence(root/run/"frames", views, controls)
+    audit = Evidence(frame_directory(root/run), views, controls)
     audit.tap("village", "attack")
     audit.tap("search", "find_match_regular")
     audit.reserve(1)

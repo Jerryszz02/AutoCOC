@@ -124,6 +124,8 @@ $h = Join-Path $HOME '.autococ\hybrid-acceptance-20261225'
 & $python -B $entry short-1 --config $config --reviewed $readonlyId --live --allow-scout
 ```
 
+   系统盘空间有限时，可在战斗预检和同一场实机命令同时添加 `--project-frames`。先在主项目内预建仅当前用户可读写、已被 Git 忽略的 `reports/tool-acceptance-20261226`，预检确认可写且至少剩余 1 GiB。仅新战斗原图写入此目录下对应运行编号的 `frames`。用户目录中的唯一台账、事件和回村凭据保留原位，原运行目录通过 `project-frames` 文件记录所属编号。禁止重定向、混用两处截图或迁移历史数据。只读和读板不使用此选项。
+
 3. 每场结束回看本机报告、画面与动作。核对候选身份、选边、真实落点、17 次投放、六批余量、自然结算、回村库存、搜敌费用和宝石零变化。胜负不决定工具通过。首场通过后逐次复核 `short-2`、`short-3`、`short-4`，每次只传上一场通过的运行编号。入口重新审核此前所有报告、事件摘要和版本。其后同条件交替对照，旧单边按四个兵种核对，禁止模型选边。不得把以下命令串成循环。
 
 ```powershell
