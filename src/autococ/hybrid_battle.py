@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from .battle_vision import BattleObserver, selected_card_bbox
 from .deployment import _minimum_zoom_motion, _remaining, _verified_line_card_reading
-from .errors import DeploymentError, FlowError
+from .errors import DeploymentError, FlowError, OCRError
 from .hybrid_battle_map import flank_boxes, flank_state, image_at, line_options, validate_ground
 from .prepared_battle import _remaining_seconds
 from .single_round import PRICE, ROSTER, verify_toolbar
@@ -333,6 +333,64 @@ def retry_preview(session, scout, partial, evidence):
     return frame
 
 
+def _verify_active_clock(session, frame):
+    """Corroborate a missing or weak active clock from the current image only."""
+    import cv2
+    import numpy as np
+    from .images import read_frame
+    from .vision import parse_countdown
+
+    hud = frame.observations["battle"]
+    old = hud.get("countdown_seconds")
+    confidence = (hud.get("countdown_evidence") or {}).get("confidence", 0)
+    reader = getattr(getattr(getattr(session, "recognizer", None), "provider", None),
+                     "recognize_line_image", None)
+    if (frame.scene != "battle" or hud.get("phase") != "active" or frame.observations.get("repeated_pixels")
+            or (frame.observations.get("cloud_cover") or {}).get("obscured")
+            or getattr(session, "client_version", None) != "19.32.21" or not callable(reader)
+            or tuple(frame.observations.get("source_resolution", ())) != (2560, 1440)
+            or tuple(frame.observations.get("baseline_resolution", ())) != (1280, 720)
+            or old is not None and (type(old) is not int or old <= 0 or not 0 <= confidence < .90)):
+        return
+    image = read_frame(frame.screenshot_path)
+    if image is None or image.shape != (1440, 2560, 3):
+        return
+    crop = image[66:166, 1060:1500]
+    white = (crop.min(axis=2) > 195).astype(np.uint8)*255
+    glyphs = [(x, y, w, h) for x, y, w, h, area in cv2.connectedComponentsWithStats(white)[2][1:]
+              if h >= 36 and area > 160]
+    if (not 2 <= len(glyphs) <= 6 or any(not (4 < x and x+w < 436 and 12 <= y <= 30
+                                             and h <= 62 and y+h < 90) for x, y, w, h in glyphs)
+            or abs(min(g[0] for g in glyphs) + max(g[0]+g[2] for g in glyphs) - 440) > 54):
+        return
+    values, scores = [], []
+    gray = False
+    for index, view in enumerate((crop, white)):
+        try:
+            rows = reader(view)
+            if (index == 0 and len(rows) == 1 and 0 <= rows[0].confidence < .97
+                    and parse_countdown(rows[0].text) is None):
+                # Use luminance only when the colour read has no parseable
+                # time. Never vote away an existing value or a disagreement.
+                gray = True
+                rows = reader(cv2.cvtColor(view, cv2.COLOR_BGR2GRAY))
+        except (OCRError, OSError, ValueError, cv2.error):
+            return
+        if len(rows) != 1 or not .97 <= rows[0].confidence <= 1:
+            return
+        seconds = parse_countdown(rows[0].text)
+        if seconds is None or not 1 <= seconds <= 180:
+            return
+        values.append(seconds)
+        scores.append(rows[0].confidence)
+    if values[0] != values[1] or old is not None and old <= 180 and old != values[0]:
+        return
+    proof = dict(source="active_clock_pair", frame=str(frame.screenshot_path), confidence=min(scores),
+                 seconds=values[0], scores=scores, grayscale=gray, roi=[1060, 66, 1500, 166])
+    session.event("hybrid_timer_verified", **proof)
+    hud.update(countdown_seconds=values[0], countdown_evidence=proof)
+
+
 class _Attack:
     def __init__(self, session, scout, receipt, screened_at):
         self.session = session
@@ -494,6 +552,9 @@ class _Attack:
         if (frame.scene != "battle" or not .8 <= frame.confidence <= 1
                 or battle.get("phase") != "active"):
             raise FlowError("Active hybrid battle not verified")
+        if seconds is None or not .9 <= (battle.get("countdown_evidence") or {}).get("confidence", 0) <= 1:
+            _verify_active_clock(self.session, frame)
+            seconds = battle.get("countdown_seconds")
         if seconds is None and not authorize:
             # A missing timer can never authorize another input. This frame
             # may only prove consumption. The next action needs its own read.

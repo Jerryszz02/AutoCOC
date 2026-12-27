@@ -462,8 +462,63 @@ def _scout_selection(records, deploy, metrics, events):
     return frame
 
 
+def _first_card_receipt(root, run, deploy, controls, views, zoom):
+    """Recheck one lost clock after the first tap, never credit the incomplete attack."""
+    from types import SimpleNamespace
+    from . import hybrid_battle as battle
+    from .config import OCRConfig
+    from .scene import SceneSnapshot
+    from .vision import ScreenshotRecognizer
+
+    selected, placement = controls[17:19]
+    action, = deploy["actions"]
+    if (len(deploy["evidence"]) != 5 or deploy["evidence"][2] != zoom
+            or not battle._valid_line(deploy["direction"], deploy["line"])
+            or deploy["direction"] not in deploy["advice"]["entry"]
+            or deploy["direction"] not in deploy["boundary_candidates"]
+            or deploy["first_input_remaining_sec"] <= 1.5
+            or selected["unit"] != "electro_dragon" or selected["frame"] != placement["frame"]
+            or placement["frame"] != deploy["evidence"][3] or placement["point"] != deploy["line"][0]
+            or action["unit_id"] != "electro_dragon" or action["action"] != "deploy_troop" or action["source"] != "army"
+            or action["before_count"] != 10 or action["before_frame"] != placement["frame"]
+            or action["issued_points"] != [placement["point"]] or action["points"] != action["issued_points"]
+            or action["attempted_placements"] != 1 or action["issued_placements"] != 1 or action["consumed"] != 0):
+        raise REFUSED("首次投放位置或选卡记录不符")
+    frames = []
+    for name in deploy["evidence"][2:]:
+        view, = [v for v in views if v["frame"] == name]
+        image = Path(name)
+        if image.parent != root/run/"frames" or image.resolve() != image or not image.is_file():
+            raise REFUSED("首次投放原图缺失")
+        frames.append(SceneSnapshot(view["scene"], view["confidence"], image, view["observations"]))
+    base, before, after = frames
+    hud = after.observations["battle"]
+    end, = [v for v in views if v["frame"] == str(after.screenshot_path)]
+    if ([f.scene for f in frames] != ["enemy_village", "enemy_village", "battle"]
+            or not controls[20]["time"] <= end["time"] < controls[21]["time"]
+            or hud["phase"] != "active" or hud["countdown_seconds"] <= 180
+            or not 0 <= hud["countdown_evidence"]["confidence"] < .90):
+        raise REFUSED("无法确认首批后的计时异常")
+    reader = ScreenshotRecognizer(OCRConfig(max_side_len=1280))
+    reader.client_version = "19.32.21"
+    reader.battle_observer.remember(base)
+    check = SimpleNamespace(recognizer=reader, client_version=reader.client_version)
+    card = battle._roster(base)[0]
+    for frame in (before, after):
+        battle._same_opponent(base, frame, active=frame is after)
+        battle._motion(base, frame)
+        battle._clear_view(frame)
+    if (card["bbox"] != action["card_bbox"]
+            or battle.line_options(battle.image_at(before.screenshot_path)).get(deploy["direction"]) != deploy["line"]):
+        raise REFUSED("投放前地图或兵卡无法复核")
+    battle._confirm_card(check, before, card, 10, selected=True)
+    battle._confirm_card(check, after, card, 9, selected=True)
+    return dict(before=digest(before.screenshot_path), after=digest(after.screenshot_path),
+                before_count=10, after_count=9)
+
+
 def _failed_scout(root, step, run):
-    """Reconcile a paid pre-deployment scout failure without granting a pass."""
+    """Reconcile a known early interruption without granting a pass."""
     if not re.fullmatch(RUN, run) or step["games"] or step["strategy"] != "edrag_hybrid":
         raise REFUSED("不支持该失败类型或阶段")
     path = root/f"run-{run}.json"
@@ -479,6 +534,8 @@ def _failed_scout(root, step, run):
     deploy = metrics["deployment"]
     initial, final = summary["initial"], summary["final"]
     records = proof["hybrid_ai"]["records"]
+    first_tap = trial["reason"] == "Active hybrid timer not verified"
+    attempts = int(first_tap)
     verify_ledger(metrics, summary)
     if (report["run_id"] != run or report["events_path"] != str(log)
             or report["mode"] != "live" or report["profile"] != "daily"
@@ -487,25 +544,30 @@ def _failed_scout(root, step, run):
             or not re.fullmatch("[a-f0-9]{64}", proof["source_fingerprint_sha256"])
             or summary["core_complete"] is not False or summary["completed"] != ["launch"]
             or launch["task"] != "launch" or launch["status"] != "succeeded"
-            or (trial["task"], trial["status"], trial["reason"]) != ("trial", "failed", "Scout identity changed")
+            or (trial["task"], trial["status"]) != ("trial", "failed")
+            or (not first_tap and trial["reason"] != "Scout identity changed")
+            or (first_tap and len(records) != 1)
             or metrics["deployment_error"] != trial["reason"] or metrics["strategy"] != step["strategy"]
             or metrics["receipt_kind"] != "battle" or metrics["rounds_completed"] != 1
             or metrics["returned_home"] is not True or metrics["inventory_reconciled"] is not True
             or metrics["resources_before"] != initial or metrics["resources_after"] != final
-            or final != dict(initial, gold=initial["gold"]-PRICE)
+            or not first_tap and final != dict(initial, gold=initial["gold"]-PRICE)
             or metrics["search_count"] != 1 or [s["search_cost_gold"] for s in metrics["searches"]] != [PRICE]
             or metrics["search_cost_gold"] != PRICE or metrics["confirmed_search_cost_gold"] != PRICE
             or metrics.get("battle_reward") or metrics.get("star_bonus")
-            or any(metrics[k] != 0 for k in ("stars", "percentage", "search_cost_elixir", "search_cost_dark_elixir"))
-            or deploy["completed"] is not False or deploy["actions"] != []
-            or any(deploy[k] != 0 for k in ("attempted_placements", "issued_placements", "deployed_units"))):
-        raise REFUSED("无法核实单次搜敌、未投放及自然回村")
+            or any(metrics[k] != 0 for k in ("stars", "search_cost_elixir", "search_cost_dark_elixir"))
+            or not 0 <= metrics["percentage"] < 50 or not first_tap and metrics["percentage"] != 0
+            or deploy["completed"] is not False or len(deploy["actions"]) != attempts
+            or deploy["deployed_units"] != 0
+            or any(deploy[k] != attempts for k in ("attempted_placements", "issued_placements"))):
+        raise REFUSED("无法核实单次搜敌、投放次数及自然回村")
     home = review["home"]
+    extra = {"first_card": review["first_card"]} if first_tap else {}
     if (read(pending) != dict(run=run, action="battle")
             or review != dict(run=run, stage=step["stage"], passed=False, paid_searches=1,
-                              game_gold=PRICE, gems_spent=0, deployments=0, calls=len(records), completed=False,
+                              game_gold=PRICE, gems_spent=0, deployments=attempts, calls=len(records), completed=False,
                               initial=initial, final=final, home=home, pending_sha256=digest(pending),
-                              events_sha256=digest(log), report_sha256=digest(path))
+                              events_sha256=digest(log), report_sha256=digest(path), **extra)
             or len(home) != 2 or home[0]["sha256"] == home[1]["sha256"]):
         raise REFUSED("独立收支凭据或归档记录不符")
     for i, item in enumerate(home, 1):
@@ -527,6 +589,9 @@ def _failed_scout(root, step, run):
         zoom_frame = _scout_selection(records, deploy, metrics, events)
         expected += ["input_prepared", "input_returned", "zoom_observed", "line_minimum_zoom"] + kinds
         buttons.append(("enemy_village", "Reveal hybrid troop boundary"))
+    if first_tap:
+        expected += ["selection_verified"] + kinds
+        buttons.append(("enemy_village", "Place hybrid electro_dragon"))
     expected += kinds
     buttons.append(("settlement", "Recognized return_home"))
     if (events[0]["kind"] != "session_connected" or events[0]["client_version"] != "19.32.21"
@@ -559,6 +624,8 @@ def _failed_scout(root, step, run):
                 or len(tap["point"]) != 2 or any((e["operation"], e["input_id"], e["point"])
                     != ("tap", i, [2*n for n in tap["point"]]) for e in (prepared, returned))):
             raise REFUSED("点击和回执不符")
+    if first_tap and review["first_card"] != _first_card_receipt(root, run, deploy, controls, views, zoom_frame):
+        raise REFUSED("首次投放后兵数未核清")
     return dict(failed=run, source=proof["source_fingerprint_sha256"], receipt=digest(receipt),
                 ended=events[-1]["time"], searches=1, gold=PRICE, retained_cny=step["cny"])
 
