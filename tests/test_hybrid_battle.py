@@ -162,6 +162,54 @@ def test_scout_substitution_requires_full_glyphs_and_one_strong_read(monkeypatch
 
 
 @pytest.mark.parametrize("fault", [
+    "", "right", "reverse", "middle", "both", "weak", "letter", "lost", "mark", "rim", "dot", "active",
+    "contradiction", "darker", "added", "no_evidence", "wrong_count", "shift",
+])
+def test_spurious_outer_punctuation_needs_a_complete_unchanged_run(monkeypatch, fault):
+    from autococ import images
+
+    a = frame("scout", 98., 24)
+    b = frame("edge", 108., 14, fault == "active")
+    text = {"right": "ruby!", "middle": "ru!by", "both": "!ruby!", "letter": "Xruby"}.get(fault, "!ruby")
+    for shot, label, score in ((a, "ruby", .89), (b, text, .89 if fault == "weak" else .91)):
+        shot.observations.update(source_resolution=[2560, 1440], baseline_resolution=[1280, 720],
+                                 ocr=[dict(text=label, confidence=score, bbox=[61, 12, 148, 42])])
+        shot.observations["resources"]["dark_elixir"] = 27
+    if fault == "contradiction":
+        b.observations["resources"]["dark_elixir"] += 1
+    if fault == "no_evidence":
+        del b.observations["resources"]["dark_elixir"]
+    image = np.zeros((1440, 2560, 3), np.uint8)
+    for i in range(3 if fault == "wrong_count" else 4):
+        image[43:78, 139+i*38:169+i*38] = 255
+    image[32:38, 189:194] = 255  # detached dot within a letter
+    if fault == "mark":
+        image[58:65, 124:129] = 255
+    if fault == "rim":
+        image[57:65, 124:129] = 237
+    if fault == "dot":
+        image[70, 286] = 255
+    changed = image.copy()
+    if fault == "lost":
+        changed[48, 150] = 254
+    if fault == "darker":
+        changed[39, 175] = 230
+    if fault == "added":
+        changed[70, 285] = 255
+    monkeypatch.setattr(images, "read_frame", lambda p: image if p == a.screenshot_path else changed)
+    def motion(*args, **kwargs):
+        if fault == "shift":
+            raise FlowError("shift")
+        return False
+    monkeypatch.setattr(h, "_motion", motion)
+    if fault in ("", "right", "reverse"):
+        h._same_opponent(*(b, a) if fault == "reverse" else (a, b))
+    else:
+        with pytest.raises(FlowError):
+            h._same_opponent(a, b, active=fault == "active")
+
+
+@pytest.mark.parametrize("fault", [
     "", "suffix", "label", "strong", "different", "duplicate", "weak", "clock", "old", "shape",
     "repeat", "phase", "version", "absent", "contradiction", "unknown", "wrong_count", "more",
 ])

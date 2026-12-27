@@ -193,6 +193,47 @@ def two_searches(tmp_path, monkeypatch, clock=False, skipped_candidates=()):
     return metrics, views, controls
 
 
+@pytest.mark.parametrize("fault", [
+    "", "same", "changed", "partial", "card", "zoom", "line", "attempt", "unknown", "veto", "retry", "raw",
+])
+def test_heading_dispute_replays_the_switch_and_selection(tmp_path, monkeypatch, fault):
+    from autococ import combat
+
+    metrics, views, controls = two_searches(tmp_path, monkeypatch)
+    metrics["deployment_error"] = s.HEADER_CHANGED
+    metrics["searches"][1].pop("preflight_rejection")
+    metrics["preflight_rejections"].pop()
+    veto = next(e for e in controls if e["kind"] == "battle_preflight_rejected" and e["candidate"] == 2)
+    if fault != "veto":
+        controls.remove(veto)
+    deploy = metrics["deployment"]
+    names = deploy["evidence"]
+    deploy.pop("boundary_candidates")
+    deploy.update(retryable=fault == "retry", minimum_zoom=dict(frame=names[2], gesture_count=1, verified=True),
+                  zoom_probes=[dict(frame=names[2], converged=fault != "zoom")])
+
+    def identity(frame):
+        edge = str(frame.screenshot_path) == names[-1]
+        amount = None if fault == "partial" else 1+int(edge and fault == "changed")
+        return (amount, 2, 3), ("!ruby" if edge and fault != "same" else "ruby",)
+
+    monkeypatch.setattr(combat, "_candidate_identity", identity)
+    if fault == "card":
+        monkeypatch.setattr(s, "selected_card_bbox", lambda *a: None)
+    if fault == "line":
+        deploy["line"] = []
+    if fault == "attempt":
+        controls.insert(-3, dict(kind="tap", frame=names[-1], scene="enemy_village", time=veto["time"],
+                                 reason="Place hybrid electro_dragon", point=[200, 310]))
+    if fault in ("raw", "unknown"):
+        controls.insert(-3, dict(kind="tap" if fault == "raw" else "input_unknown", time=veto["time"]))
+    if fault:
+        with pytest.raises(s.Refused):
+            s.scout_sequence(tmp_path, "run", metrics, views, controls)
+    else:
+        assert len(s.scout_sequence(tmp_path, "run", metrics, views, controls)) == 9
+
+
 @pytest.mark.parametrize("skipped", [(1,), (2,), (1, 2)])
 @pytest.mark.parametrize("fault", ["", "marker", "late", "mismatch", "receipt", "wrong_tap", "placement"])
 def test_verified_skips_cannot_hide_input_or_change_the_next_opponent(tmp_path, monkeypatch, skipped, fault):

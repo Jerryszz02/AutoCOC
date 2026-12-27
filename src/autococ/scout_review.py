@@ -20,6 +20,7 @@ from .vision import ScreenshotRecognizer
 MISSING_CLOCK = "Current preparation countdown is unavailable"
 NO_LINE = "No continuous hybrid sweep on a recommended flank"
 MODEL_SKIP = "Hybrid scout skipped by model"
+HEADER_CHANGED = "Opponent changed"
 
 
 def require(condition):
@@ -53,6 +54,7 @@ class Evidence:
 
     def tap(self, scene, reason, *, frame=None, card=None):
         tap = self.take("tap")
+        require(tap.get("frame") in self.views)
         view = self.views[tap["frame"]]
         require(tap["scene"] == view["scene"] == scene and view["time"] <= tap["time"])
         require(frame is None or frame == tap["frame"])
@@ -250,10 +252,12 @@ def scout_sequence(root, run, metrics, views, controls):
     searches = metrics["searches"]
     deployment = metrics["deployment"]
     clock = metrics["deployment_error"] == MISSING_CLOCK
-    expired = not clock and len(searches) == 1
-    require(metrics["deployment_error"] in {MISSING_CLOCK, NO_LINE, MODEL_SKIP} and len(searches) in (1, 2))
+    heading = metrics["deployment_error"] == HEADER_CHANGED
+    expired = not (clock or heading) and len(searches) == 1
+    require(metrics["deployment_error"] in {MISSING_CLOCK, NO_LINE, MODEL_SKIP, HEADER_CHANGED}
+            and len(searches) in (1, 2))
     require(bool(metrics.get("preflight_retry_error")) == expired)
-    require(len(metrics["preflight_rejections"]) == len(searches)-int(clock))
+    require(len(metrics["preflight_rejections"]) == len(searches)-int(clock or heading))
     audit = Evidence(frame_directory(root/run), views, controls)
     audit.tap("village", "attack")
     audit.tap("search", "find_match_regular")
@@ -262,10 +266,15 @@ def scout_sequence(root, run, metrics, views, controls):
     retry = None
     for i, search in enumerate(searches, 1):
         failed_timer = i == len(searches) and clock
+        failed_heading = i == len(searches) and heading
         rejected = search.get("preflight_rejection")
         skipped = (rejected or {}).get("reason") == MODEL_SKIP
         require(search["candidate"] == i and search["search_cost_gold"] == PRICE)
-        if failed_timer:
+        if failed_heading:
+            require(not rejected and not deployment.get("retryable") and "boundary_candidates" not in deployment
+                    and "line" not in deployment and "direction" not in deployment)
+            names = deployment["evidence"]
+        elif failed_timer:
             require(not rejected and "minimum_zoom" not in deployment and not deployment.get("retryable"))
             names = deployment["evidence"]
         else:
@@ -327,6 +336,18 @@ def scout_sequence(root, run, metrics, views, controls):
         battle._same_opponent(scout, edge)
         require(battle._motion(before, edge) and selected_card_bbox(edge.screenshot_path, card["bbox"]) is not None)
         options = battle.line_options(battle.image_at(edge.screenshot_path))
+        if failed_heading:
+            from .combat import _candidate_identity
+            # The post-selection comparison already succeeded above. Ensure
+            # this was really a disputed heading, not an unrelated refusal.
+            resources, initial = _candidate_identity(scout)
+            current, changed = _candidate_identity(edge)
+            require(initial and changed and initial != changed and resources == current
+                    and all(type(value) is int and value >= 0 for value in current)
+                    and deployment["minimum_zoom"] == dict(frame=zoom_names[-1], verified=True,
+                                                           gesture_count=len(zoom_names))
+                    and deployment["zoom_probes"] == probes)
+            continue
         _review_flanks(options, rejected, deployment if i == len(searches) else None)
         veto = audit.take("battle_preflight_rejected")
         require(all(veto[k] == v for k, v in rejected.items()))
