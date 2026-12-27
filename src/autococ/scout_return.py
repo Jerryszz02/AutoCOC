@@ -132,6 +132,45 @@ def available(root, run):
     return recovery.pending(root, run)
 
 
+def verify_return(folder, evidence, *, recognize):
+    """Bind both zero-loot screens and the single acknowledged input to this interruption."""
+    path = folder/f"{STAGE}-intent.json"
+    saved = campaign.read(path)
+    source = saved["evidence"]["recovery_source"]
+    _need(re.fullmatch("[a-f0-9]{64}", source)
+          and saved["evidence"] == dict(evidence, recovery_source=source)
+          and re.fullmatch(STAGE+"-[a-f0-9]{32}", saved["session"]))
+    directory = folder/saved["session"]
+    ack = folder/f"{STAGE}-returned.json"
+    events = defense.events_for(directory, evidence, evidence["ended"])
+    log = directory/"events.jsonl"
+    _need(campaign.read(ack) == dict(intent=campaign.digest(path), events=campaign.digest(log))
+          and not events[0]["reused_foreground"]
+          and [e["kind"] for e in events] == ["session_connected", "observation", "observation",
+                                              "tap", "input_prepared", "input_returned"])
+    if recognize:
+        reader = recovery.ScreenshotRecognizer(recovery.OCRConfig(max_side_len=1280))
+        reader.client_version = "19.32.21"
+    items = []
+    for index in (1, 2):
+        frame = defense.native(directory, events[index], index, STAGE)
+        target = point(frame, evidence["final"])
+        if recognize:
+            _need(point(reader.recognize(frame.screenshot_path), evidence["final"]) == target)
+        items.append(dict(sha256=campaign.digest(frame.screenshot_path), point=target,
+                          captured=frame.observations["observed_at_monotonic"]))
+    center = defense.pair(items)
+    tap, prepared, returned = events[3:]
+    _need(saved["frames"] == items and tap["reason"] == REASON and tap["scene"] == "settlement"
+          and tap["frame"] == events[2]["frame"] and tap["point"] == center
+          and returned["simulated"] is False
+          and all((e["input_id"], e["operation"], e["point"]) == (1, "tap", [2*n for n in center])
+                  for e in (prepared, returned)))
+    return dict(session=saved["session"], source=source, intent=campaign.digest(path),
+                returned=campaign.digest(ack), events=campaign.digest(log),
+                frames=[item["sha256"] for item in items], ended=returned["time"])
+
+
 def leave(session, root, evidence):
     run = evidence["run"]
     folder = root/f"review-{run}"

@@ -11,14 +11,16 @@ from .ground_review import GROUND_VETO, support_sequence
 from .hybrid_acceptance import _save
 from .queue_lock import run_lock
 from .scene import SceneSnapshot
-from .scout_review import ZOOM_DEADLINE, scout_sequence
+from .scout_review import AMOUNT_DISPUTE, ZOOM_DEADLINE, scout_sequence
 from .single_round import PRICE
 
 STAGE = "ground-reconcile"
 KIND = "returned_wizard_veto"
 ZOOM_KIND = "returned_zoom_deadline"
 SUPPORT_KIND = "returned_support_veto"
-KINDS = (KIND, ZOOM_KIND, SUPPORT_KIND)
+SCOUT_STAGE = "scout-reconcile"
+SCOUT_KIND = "returned_unconfirmed_scout"
+KINDS = (KIND, ZOOM_KIND, SUPPORT_KIND, SCOUT_KIND)
 
 
 def _transition(view, reference, balances):
@@ -121,6 +123,23 @@ def replay(root, run, *, pending):
     source, summary = proof["source_fingerprint_sha256"], proof["single_round"]
     launch, trial = data["task_results"]
     m = trial["metrics"]
+    if trial["reason"] == AMOUNT_DISPUTE and m.get("deployment") is None:
+        from . import scout_return
+        # No candidate was accepted, so the original report has zero completed
+        # searches. A separate paid reservation, HUD and closing inventory prove
+        # the single charge without modifying that original incomplete report.
+        evidence = scout_return.proof(root, run, marker)
+        action = scout_return.verify_return(folder, evidence, recognize=pending)
+        closing = _closing(folder, evidence["display"], action["ended"], campaign.reference_home().read_bytes(),
+                           evidence["final"], recognize=pending)
+        _need(campaign.digest(report) == evidence["report"] == report_digest
+              and campaign.digest(log) == evidence["events"] == events_digest)
+        return dict(kind=SCOUT_KIND, run=run, stage="short-1", passed=False, completed=False,
+                    source=evidence["source"], origin=evidence["origin"], paid_searches=1, game_gold=PRICE,
+                    deployments=0, calls=0, gems_spent=0, initial=evidence["initial"], final=evidence["final"],
+                    display=evidence["display"], closing=closing, pending_sha256=marker,
+                    report_sha256=report_digest, events_sha256=events_digest,
+                    scout_frames=evidence["scout_frames"], separate_return=action)
     deploy = m["deployment"]
     initial, final = summary["initial"], summary["final"]
     calls = proof["hybrid_ai"]["records"]
@@ -215,7 +234,8 @@ def archive(root, record):
     _need(not source.exists() and campaign.digest(target) == record["pending_sha256"])
 
 
-def run(path, reviewed, *, live, check_ledger):
+def run(path, reviewed, *, live, check_ledger, stage=STAGE):
+    _need(stage in (STAGE, SCOUT_STAGE))
     _need(reviewed and re.fullmatch(RUN, reviewed) and live != check_ledger)
     root = campaign.directory()
     config, _ = campaign.prior._config(path, "board", live=live, allow_redacted=False)
@@ -224,6 +244,7 @@ def run(path, reviewed, *, live, check_ledger):
     campaign.historical(campaign.prior._campaign_directory())
     with run_lock():
         record = replay(root, reviewed, pending=True)
+        _need((stage == SCOUT_STAGE) == (record["kind"] == SCOUT_KIND))
         if live:
             archive(root, record)
-    return dict(stage=STAGE, run=reviewed, archived=live, device=False, inputs=0, requests=0, checks=dict(blockers=[]))
+    return dict(stage=stage, run=reviewed, archived=live, device=False, inputs=0, requests=0, checks=dict(blockers=[]))

@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from autococ import scout_return as sr
 from autococ.hybrid_acceptance import Refused
@@ -100,6 +100,77 @@ class ScoutReturnTests(unittest.TestCase):
             sr.available(self.root, self.run_id)
         self.assertFalse((self.folder/"scout-return-returned.json").exists())
         self.assertTrue(self.pending.exists())
+
+    def test_independent_replay_requires_both_images_and_the_exact_return(self):
+        session = self.folder/("scout-return-" + "a"*32)
+        session.mkdir()
+        (session/"events.jsonl").write_bytes(b"events")
+        evidence = dict(self.data, display=[3, "test"], ended=1)
+        frames = [self.frame(i) for i in (1, 2)]
+        items = [dict(sha256=sr.campaign.digest(f.screenshot_path), point=[641, 619],
+                      captured=f.observations["observed_at_monotonic"]) for f in frames]
+        intent = self.folder/"scout-return-intent.json"
+        intent.write_text(json.dumps(dict(evidence=dict(evidence, recovery_source="1"*64),
+                                          session=session.name, frames=items)))
+        ack = self.folder/"scout-return-returned.json"
+        ack.write_text(json.dumps(dict(intent=sr.campaign.digest(intent),
+                                       events=sr.campaign.digest(session/"events.jsonl"))))
+        tap = dict(kind="tap", scene="settlement", point=[641, 619], reason=sr.REASON, frame="second")
+        prepared = dict(kind="input_prepared", input_id=1, operation="tap", point=[1282, 1238])
+        returned = dict(prepared, kind="input_returned", time=3, simulated=False)
+        events = [dict(kind="session_connected", reused_foreground=False),
+                  dict(kind="observation", frame="first"), dict(kind="observation", frame="second"),
+                  tap, prepared, returned]
+        with patch.object(sr.defense, "events_for", return_value=events), patch.object(
+                sr.defense, "native", side_effect=lambda d, e, i, label: frames[i-1]):
+            def replay():
+                return sr.verify_return(self.folder, evidence, recognize=False)
+
+            self.assertEqual(replay()["ended"], 3)
+            for item, changes in ((tap, {"frame": "first"}), (tap, {"reason": "unrelated"}),
+                                  (tap, {"point": [1, 2]}), (prepared, {"operation": "zoom_out"}),
+                                  (returned, {"simulated": True}), (returned, {"input_id": 2}),
+                                  (returned, {"point": [1238, 1282]}), (events[0], {"reused_foreground": True})):
+                with self.subTest(change=changes), patch.dict(item, changes), self.assertRaises(Refused):
+                    replay()
+            with patch.dict(evidence, pending="other"), self.assertRaises(Refused):
+                replay()
+            events.append(returned)
+            with self.assertRaises(Refused):
+                replay()
+            events.pop()
+            frames[0].screenshot_path.write_bytes(b"changed")
+            with self.assertRaises(Refused):
+                replay()
+            frames[0].screenshot_path.write_bytes(b"1")
+            (session/"events.jsonl").write_bytes(b"changed")
+            with self.assertRaises(Refused):
+                replay()
+
+    def test_reconciliation_cannot_accept_other_stages_or_model_access(self):
+        from autococ import returned_ground as rg
+        for options in (dict(games="current"), dict(allow_games=True), dict(allow_scout=True),
+                        dict(project_frames=True), dict(replace_failed=self.run_id)):
+            with self.subTest(options=options), self.assertRaises(Refused):
+                sr.campaign.run(rg.SCOUT_STAGE, Path("unused"), reviewed=self.run_id, live=True, **options)
+        with patch.object(rg.campaign, "directory", return_value=self.root), patch.object(
+                rg.campaign.prior, "_config", return_value=(Mock(), None)), patch.object(
+                rg, "replace", return_value=Mock()), patch.object(rg.recovery, "offline", return_value=dict(
+                blockers=["存在未核清的操作"], fingerprint="1"*64)), patch.object(
+                rg.campaign, "historical"), patch.object(rg, "run_lock"), patch.object(
+                rg, "replay") as replay, patch.object(rg, "archive") as archive:
+            for stage, kind in ((rg.STAGE, rg.SCOUT_KIND), (rg.SCOUT_STAGE, rg.ZOOM_KIND)):
+                replay.return_value = {"kind": kind}
+                with self.subTest(stage=stage), self.assertRaises(Refused):
+                    rg.run(Path("unused"), self.run_id, stage=stage, live=True, check_ledger=False)
+            replay.return_value = {"kind": rg.SCOUT_KIND}
+            check = rg.run(Path("unused"), self.run_id, stage=rg.SCOUT_STAGE, live=False, check_ledger=True)
+            self.assertFalse(check["archived"])
+            archive.assert_not_called()
+            saved = rg.run(Path("unused"), self.run_id, stage=rg.SCOUT_STAGE, live=True, check_ledger=False)
+            self.assertFalse(saved["device"])
+            self.assertEqual(saved["inputs"], 0)
+            archive.assert_called_once_with(self.root, replay.return_value)
 
     def test_cli_refuses_other_operations_and_no_mode(self):
         for extra in (dict(allow_scout=True), dict(allow_games=True), dict(games="current"),
