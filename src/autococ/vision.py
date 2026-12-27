@@ -1555,6 +1555,7 @@ class ScreenshotRecognizer:
             x, _, w, _ = glyphs[-1]
             patch, white = patch[:, :x+w+12], white[:, :x+w+12]
         reads = []
+        partial_groups = 0
         for view in (patch, white):
             try:
                 rows = read(view)
@@ -1564,12 +1565,20 @@ class ScreenshotRecognizer:
                 return None
             raw = rows[0].text.strip()
             if not re.fullmatch(r"(?:0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:[ ,.，][0-9]{3})+)", raw):
-                return None
+                # A single missing separator in a seven-to-nine digit amount.
+                # Keep only a correctly positioned thousands/millions boundary,
+                # with an independent complete read and the original agreeing.
+                if not re.fullmatch(r"(?:[1-9][0-9]{3,5}[ ,.，][0-9]{3}|[1-9][0-9]{0,2}[ ,.，][0-9]{6})", raw):
+                    return None
+                partial_groups += 1
             digits = re.sub(r"\D", "", raw)
             if len(digits) != len(glyphs) or reads and reads[0]["digits"] != digits:
                 return None
             reads.append(dict(digits=digits, confidence=rows[0].confidence))
         confidence = min(row["confidence"] for row in reads)
+        if partial_groups and (partial_groups != 1 or confidence < .95 or original.confidence < .90
+                               or int(digits) != parse_resource_number(original.text)):
+            return None
         if int(digits) != parse_resource_number(original.text) and (original.confidence >= .90 or confidence < .98):
             return None
         return OCRText(digits, confidence, original.bbox), reads

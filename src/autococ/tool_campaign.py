@@ -535,6 +535,7 @@ def _failed_scout(root, step, run):
     initial, final = summary["initial"], summary["final"]
     records = proof["hybrid_ai"]["records"]
     first_tap = trial["reason"] == "Active hybrid timer not verified"
+    disputed = trial["reason"] == "Unconfirmed scout resource reading"
     attempts = int(first_tap)
     verify_ledger(metrics, summary)
     if (report["run_id"] != run or report["events_path"] != str(log)
@@ -545,8 +546,8 @@ def _failed_scout(root, step, run):
             or summary["core_complete"] is not False or summary["completed"] != ["launch"]
             or launch["task"] != "launch" or launch["status"] != "succeeded"
             or (trial["task"], trial["status"]) != ("trial", "failed")
-            or (not first_tap and trial["reason"] != "Scout identity changed")
-            or (first_tap and len(records) != 1)
+            or (not first_tap and not disputed and trial["reason"] != "Scout identity changed")
+            or ((first_tap or disputed) and len(records) != 1)
             or metrics["deployment_error"] != trial["reason"] or metrics["strategy"] != step["strategy"]
             or metrics["receipt_kind"] != "battle" or metrics["rounds_completed"] != 1
             or metrics["returned_home"] is not True or metrics["inventory_reconciled"] is not True
@@ -616,6 +617,20 @@ def _failed_scout(root, step, run):
         if ([(s["unit_id"], s["count"]) for s in troops] != list(ROSTER)
                 or taps[3]["point"] != troops[0]["point"]):
             raise REFUSED("无法核实仅选中了第一张兵卡")
+        if disputed:
+            # Bind the failed comparison to the actual post-selection view.
+            # This still requires a zero-placement ledger and a new build.
+            from .combat import _unverified_scout_amount
+            from .scene import SceneSnapshot
+            frames = deploy.get("evidence")
+            if not isinstance(frames, list) or len(frames) != 4 or frames[-2] != zoom_frame:
+                raise REFUSED("选卡后的侦察画面序列不符")
+            boundary = [v for v in views if v["frame"] == frames[-1]]
+            if (len(boundary) != 1 or boundary[0]["scene"] != "enemy_village"
+                    or not controls[16]["time"] <= boundary[0]["time"] < controls[17]["time"]
+                    or not _unverified_scout_amount(SceneSnapshot(
+                        boundary[0]["scene"], boundary[0]["confidence"], Path(frames[-1]), boundary[0]["observations"]))):
+                raise REFUSED("选卡后的侦察资源争议缺少画面证据")
     pairs = [(e, controls[i+1], controls[i+2]) for i, e in enumerate(controls) if e["kind"] == "tap"]
     for index, (tap, prepared, returned) in enumerate(pairs, 1):
         i = index + int(bool(records) and index > 3)

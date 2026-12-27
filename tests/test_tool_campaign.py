@@ -424,6 +424,9 @@ def paid_scout(root, fault="", *, selected=False):
                   deployed_units=0, actions=[])
     amounts = dict(gold=0, elixir=0, dark_elixir=0)
     reason = "Scout identity changed" if fault != "reason" else "Unknown"
+    if fault.startswith("disputed"):
+        reason = "Unconfirmed scout resource reading"
+        deploy["evidence"] = ["candidate", "scout", "zoom", "boundary"]
     metrics = dict(receipt_kind="battle", rounds_completed=1, returned_home=True, inventory_reconciled=True,
                    battle_id="one", search_count=1, searches=[dict(search_cost_gold=1800)], search_cost_gold=1800,
                    confirmed_search_cost_gold=1800, search_cost_elixir=0, search_cost_dark_elixir=0, stars=0,
@@ -471,6 +474,10 @@ def paid_scout(root, fault="", *, selected=False):
                                   reason="Reveal hybrid troop boundary", point=[60, 650]),
                              dict(kind="input_prepared", **selection),
                              dict(kind="input_returned", simulated=False, **selection)])
+                if fault in {"disputed", "disputed_clean"}:
+                    tag = "unverified_scout_amount" if fault == "disputed" else "full_ocr"
+                    rows.append(dict(kind="observation", scene="enemy_village", frame="boundary", confidence=.95,
+                                     observations=dict(resource_evidence=dict(elixir=dict(source=tag)))))
                 i = 6
         sig = dict(input_id=i, operation="tap", point=[20, 40])
         rows.extend([dict(kind="observation", scene=scene, frame=str(i)),
@@ -509,7 +516,7 @@ def paid_scout(root, fault="", *, selected=False):
 
 
 @pytest.mark.parametrize("fault", ["gems", "placed", "model", "reason", "unknown", "mismatch", "changed",
-                                   "pending", "stale"])
+                                   "pending", "stale", "disputed"])
 def test_reject_incomplete_paid_review(config, fault):
     root = c.directory()
     plan = paid_scout(root, fault)
@@ -517,11 +524,12 @@ def test_reject_incomplete_paid_review(config, fault):
         c.check_history(root, plan, NEXT, AI, FIXED, Decimal(".80"), replace_failed=PAID)
 
 
-@pytest.mark.parametrize("fault", ["", "late", "wrong_card", "simulated", "unstable", "placed", "unknown"])
+@pytest.mark.parametrize("fault", ["", "late", "wrong_card", "simulated", "unstable", "placed", "unknown",
+                                   "disputed", "disputed_missing", "disputed_clean"])
 def test_only_confirmed_zoom_and_card_selection_can_precede_scout_failure(config, fault):
     root = c.directory()
     plan = paid_scout(root, fault, selected=True)
-    if not fault:
+    if fault in {"", "disputed"}:
         assert c.check_history(root, plan, NEXT, AI, FIXED, Decimal(".80"), replace_failed=PAID) == Decimal("1.10")
     else:
         with pytest.raises(c.REFUSED):
