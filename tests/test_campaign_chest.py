@@ -219,3 +219,25 @@ def test_unstruck_rejects_any_prior_input(tmp_path, kind):
     (directory/"events.jsonl").write_text(json.dumps(dict(kind=kind)))
     with pytest.raises(FlowError):
         b._unstruck(tmp_path, {}, 0, before_reload=True)
+
+
+@pytest.mark.parametrize("dy,dx,allowed", [(-14, 1, True), (-18, 0, True), (-14, 5, False),
+                                           (-24, 0, False), (-28, 0, False), (2, 0, False), (0, 0, False)])
+def test_rising_template_does_not_move_the_click(monkeypatch, dy, dx, allowed):
+    import numpy as np
+    template = np.random.default_rng(6).integers(0, 256, (230, 240, 3), dtype=np.uint8)
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    image[260+dy:490+dy, 520+dx:760+dx] = template
+    monkeypatch.setattr(b.cv2, "imread", lambda *a: template)
+    assert b._rising(image, "rare") is allowed
+
+
+def test_bounce_without_stable_proof_can_only_wait(frame, monkeypatch):
+    monkeypatch.setattr(b.rewards, "_score", lambda _, name, roi: .54 if "ordinary" in name else 1.)
+    monkeypatch.setattr(b, "_rising", lambda *a: True)
+    assert "button" not in b.animation(frame)
+    with pytest.raises(FlowError):
+        b.chest(frame)
+    monkeypatch.setattr(b, "_rising", lambda *a: False)
+    with pytest.raises(FlowError):
+        b.animation(frame)
