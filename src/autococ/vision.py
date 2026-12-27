@@ -2889,9 +2889,25 @@ class ScreenshotRecognizer:
         """Recover a single missing row from four independently located HUD labels."""
         regions = []
         candidates = {}
+        split = None
         for name, roi in RESOURCE_ROIS.items():
             original = [item for item in texts if item.bbox and self._in_observed_roi(item, roi)
                         and item.confidence >= .9]
+            if (name == "dark_elixir" and len(original) == 2 and self.client_version == "19.32.21"
+                    and resolution == (2560, 1440)):
+                # Whole-frame detection sometimes separates the thousands group.
+                # Require the glyph count, two native reads and a complete HUD row.
+                if not all(re.fullmatch("[0-9]{3}", item.text) and .95 <= item.confidence <= 1
+                           for item in original):
+                    return None
+                groups = _segmented_hud_number(
+                    [(item.confidence, int(item.text), item) for item in original], roi, .95)
+                native = self._native_amount(path, 272, 2440, hud=True)
+                if (not groups or not native or not .95 <= native[0].confidence <= 1
+                        or native[0].text != groups[0]):
+                    return None
+                split = groups[0]
+                continue
             if len(original) > 1 or (original and parse_resource_number(original[0].text) is None):
                 return None
             if original:
@@ -2911,6 +2927,9 @@ class ScreenshotRecognizer:
                 if len(located) != 1 or parse_resource_number(located[0].text) is None:
                     return None
                 item = located[0]
+                if split and name == "dark_elixir" and (
+                        item.confidence < .95 or str(parse_resource_number(item.text)) != split):
+                    return None
                 if name in candidates:
                     previous = candidates[name]
                     if parse_resource_number(previous.text) != parse_resource_number(item.text):
