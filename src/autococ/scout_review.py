@@ -139,6 +139,27 @@ def _expired_switch(audit, metrics, veto, first, scout, zoom, edge):
         require("countdown_seconds" not in retry.observations["battle"])
 
 
+def _review_flanks(options, rejected, final):
+    """Only a valid line on a recommended flank would contradict this veto."""
+    recorded = "recommended" in rejected or "detected" in rejected
+    if not recorded and final is None:
+        # Legacy non-final candidates did not record their advice. Never infer
+        # it from the other opponent or credit a veto if a line was available.
+        require(not options)
+        return
+    recommended = rejected.get("recommended")
+    detected = rejected.get("detected")
+    if final is not None:
+        prior = (final.get("advice") or {}).get("entry")
+        found = final.get("boundary_candidates")
+        require(not recorded or (recommended == prior and detected == found))
+        recommended, detected = prior, found
+    require(type(recommended) is list and 1 <= len(recommended) <= 2
+            and all(side in ("A", "B") for side in recommended) and len(set(recommended)) == len(recommended))
+    require(detected == list(options))
+    require(not any(side in options and battle._valid_line(side, options[side]) for side in recommended))
+
+
 def scout_sequence(root, run, metrics, views, controls):
     """Consume every control once. Only an unusable line can precede a paid switch."""
     searches = metrics["searches"]
@@ -201,9 +222,11 @@ def scout_sequence(root, run, metrics, views, controls):
         _paired_read(audit, first, scout, zoom+[edge])
         battle._same_opponent(scout, edge)
         require(battle._motion(before, edge) and selected_card_bbox(edge.screenshot_path, card["bbox"]) is not None)
-        require(not battle.line_options(battle.image_at(edge.screenshot_path)))
+        options = battle.line_options(battle.image_at(edge.screenshot_path))
+        _review_flanks(options, rejected, deployment if i == len(searches) else None)
         veto = audit.take("battle_preflight_rejected")
         require(all(veto[k] == v for k, v in rejected.items()))
+        require(all((k in veto) == (k in rejected) for k in ("recommended", "detected")))
         if i < len(searches):
             require(len(audit.controls) >= 2 and audit.controls[1]["kind"] == "tap")
             retry = audit.scout(audit.controls[1]["frame"])

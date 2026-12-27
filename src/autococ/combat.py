@@ -376,6 +376,11 @@ def run_battle(session: GameSession) -> TaskResult:
                                      "reason": str(exc), "phase": exc.partial_receipt.get("phase", "hybrid_scout"),
                                      "search_cost_gold": pending_cost,
                                      "evidence": list(exc.partial_receipt.get("evidence", []))}
+                        if hybrid and "boundary_candidates" in exc.partial_receipt:
+                            # Preserve this candidate's validated direction codes before a
+                            # second search replaces the last deployment receipt.
+                            rejection["recommended"] = list(exc.partial_receipt["advice"]["entry"])
+                            rejection["detected"] = list(exc.partial_receipt["boundary_candidates"])
                         search["preflight_rejection"] = rejection
                         metrics["preflight_rejections"].append(rejection)
                         session.event("battle_preflight_rejected", **rejection)
