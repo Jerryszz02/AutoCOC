@@ -409,3 +409,38 @@ def test_home_roi_recheck_needs_three_matching_rows_and_no_conflict(tmp_path):
     assert check(weak_full)[0]["dark_elixir"]["value"] == 113
     provider.recognize.side_effect = [weak, [replace(strong[2], text="999")]]
     assert check(weak_full) is None
+
+
+@pytest.mark.parametrize("fault", ["", "crop", "native", "weak", "low_crop", "misaligned",
+                                   "missing", "other", "double", "version", "malformed"])
+def test_split_dark_balance_requires_independent_complete_reads(tmp_path, fault):
+    from unittest.mock import Mock
+    from autococ.vision import OCRText, ScreenshotRecognizer
+    from autococ.home_evidence import RESOURCE_ROIS
+
+    reader = ScreenshotRecognizer(provider=Mock())
+    reader.client_version = "18.647.5" if fault == "version" else "19.32.21"
+    rows = [OCRText(str(i+111), .99, roi) for i, roi in enumerate(RESOURCE_ROIS.values())]
+    rows[2] = replace(rows[2], text="345001")
+    native = replace(rows[2], text="345002" if fault == "native" else "345001")
+    reader._native_amount = Mock(return_value=None if fault == "missing" else (native, {}))
+    full = [*rows[:2], rows[3],
+            OCRText("345", .94 if fault == "weak" else .99, (1140, 122, 1178, 148)),
+            OCRText("0O1" if fault == "malformed" else "001", .99,
+                    (1171, 136 if fault == "misaligned" else 122, 1220, 150))]
+    if fault == "other":
+        full.pop(0)
+    if fault == "double":
+        full.append(full[-1])
+    crop = [replace(row, bbox=tuple(x*2 for x in row.bbox)) for row in rows]
+    if fault == "crop":
+        crop[2] = replace(crop[2], text="345002")
+    if fault == "low_crop":
+        crop[2] = replace(crop[2], confidence=.94)
+    reader.provider.recognize.return_value = crop
+    result = reader._recheck_home_hud(tmp_path/"hud.png", full, (2560, 1440))
+    if fault:
+        assert result is None
+    else:
+        assert result[0]["dark_elixir"]["value"] == 345001 and result[1] == [rows[2]]
+        reader._native_amount.assert_called_once_with(tmp_path/"hud.png", 272, 2440, hud=True)
