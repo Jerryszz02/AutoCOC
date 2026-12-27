@@ -161,10 +161,19 @@ def _same_opponent(scout, frame, *, active=False):
         raise FlowError("Scout identity changed")
 
 
+class _TransientShift(FlowError):
+    """A small, well-correlated displacement. Never sufficient to issue input."""
+
+
 def _motion(before, after, *, zoom=False):
     motion = measure_camera_motion(before.screenshot_path, after.screenshot_path, verify_landmarks=True)
     if _minimum_zoom_motion(motion):
         return True
+    if (not zoom and after.scene == "battle" and motion["stationary"] is True
+            and motion["inliers"] >= max(40, .9 * motion["matched_points"])):
+        (a, b, x), (c, d, y) = motion["affine"]
+        if (max(abs(a-1), abs(d-1), abs(b), abs(c)) <= .002 and 3 <= math.hypot(x, y) < 4):
+            raise _TransientShift("Hybrid view temporarily displaced")
     # A centered pinch may reduce scale. Reject rotation, translation, a loose
     # fit or a new layout even if the opponent text and loot happen to match.
     if zoom and motion["inliers"] >= max(40, .8 * motion["matched_points"]):
@@ -499,6 +508,43 @@ class _Attack:
         self.check()
         return image
 
+    def active_card(self, label, card, count, *, selected):
+        """Reobserve once after an acknowledged action, never repeat the action."""
+        session = self.session
+        def current_input():
+            return (session.action_count, getattr(session, "_input_attempt_generation", None))
+
+        generation = current_input()
+        try:
+            image = self.active(label, authorize=False)
+        except _TransientShift:
+            reason = "camera_shift"
+        else:
+            if label == "consumption" or self.frame.observations["battle"].get("countdown_seconds") is not None:
+                _confirm_card(session, self.frame, card, count, selected=selected)
+                return image
+            reason = "missing_selection_timer"
+
+        # A transient camera/timer problem must not hide a count conflict.
+        first = self.frame
+        _confirm_card(session, first, card, count, selected=selected)
+        self.check(3)
+        if (current_input() != generation or getattr(session, "_uncertain_input", False)
+                or session.last_snapshot is not first
+                or first.observations.get("repeated_pixels")):
+            raise FlowError("Stale hybrid card observation")
+        session.event("hybrid_card_reread", reason=reason, frame=str(first.screenshot_path))
+        image = self.active(label + "-reread")
+        old_seconds = first.observations["battle"].get("countdown_seconds")
+        if (current_input() != generation or getattr(session, "_uncertain_input", False)
+                or session.last_snapshot is not self.frame
+                or self.frame.observations.get("repeated_pixels")
+                or old_seconds is not None and self.frame.observations["battle"]["countdown_seconds"] > old_seconds):
+            raise FlowError("Hybrid card reread changed during observation")
+        _confirm_card(session, self.frame, card, count, selected=selected)
+        self.check()
+        return image
+
     def funnel(self):
         consecutive = 0
         observations = self.receipt["flank_observations"] = []
@@ -536,8 +582,7 @@ class _Attack:
             with _input_window(session, self.end):
                 session.tap(self.frame, card["point"], reason="Select hybrid " + card["unit_id"])
             time.sleep(.25)
-            image = self.active("selected")
-            _confirm_card(session, self.frame, card, old, selected=True)
+            image = self.active_card("selected", card, old, selected=True)
             session.event("selection_verified", unit=card["unit_id"], frame=str(self.frame.screenshot_path))
         else:
             image = self.reference
@@ -563,8 +608,7 @@ class _Attack:
                 self.receipt["issued_placements"] += 1
             time.sleep(.12)
         time.sleep(.35)
-        self.active("consumption", authorize=False)
-        _confirm_card(session, self.frame, card, new, selected=new > 0)
+        self.active_card("consumption", card, new, selected=new > 0)
         action.update(after_frame=str(self.frame.screenshot_path), after_count=new, consumed=old-new)
         self.receipt["deployed_units"] += old-new
         self.receipt["offensive_actions"] += old-new
