@@ -751,6 +751,26 @@ def paid_scout(root, fault="", *, selected=False):
     return step
 
 
+def test_history_releases_reference_scope_before_returning_to_live_code(config, monkeypatch):
+    from autococ import hybrid_samples_capture as capture
+    root = c.directory()
+    plan = paid_scout(root, "", selected=True)
+    original = c._replacement
+    scopes = []
+
+    def replay(*args):
+        scope = capture._replay_reference.get()
+        assert scope is not None
+        scopes.append(scope)
+        return original(*args)
+
+    monkeypatch.setattr(c, "_replacement", replay)
+    for _ in range(2):
+        assert c.check_history(root, plan, NEXT, AI, FIXED, Decimal(".80"), replace_failed=PAID) == Decimal("1.10")
+        assert capture._replay_reference.get() is None
+    assert len(scopes) == 2 and scopes[0] is not scopes[1]
+
+
 @pytest.mark.parametrize("fault", ["gems", "placed", "model", "reason", "unknown", "mismatch", "changed",
                                    "pending", "stale", "disputed"])
 def test_reject_incomplete_paid_review(config, fault):
