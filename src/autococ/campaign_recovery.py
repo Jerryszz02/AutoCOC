@@ -252,8 +252,9 @@ def reconnect(session, root, evidence, reference, *, stage="idle"):
 
 
 def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
-    from . import campaign_chest
-    _need(stage in ("recover-idle", "chest-idle", campaign_chest.RESULT, *campaign_chest.STAGES))
+    from . import campaign_chest, campaign_defense
+    defense = stage in campaign_defense.STAGES
+    _need(defense or stage in ("recover-idle", "chest-idle", campaign_chest.RESULT, *campaign_chest.STAGES))
     _need(reviewed and re.fullmatch(RUN, reviewed) and live != check_ledger)
     root = campaign.directory()
     config, _ = campaign.prior._config(path, "board", live=live, allow_redacted=False)
@@ -269,7 +270,9 @@ def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
         evidence, last = battle_proof(root, reviewed)
         evidence.update(pending=marker, recovery_source=checks["fingerprint"])
         reference = image_at(last)
-        if stage != "recover-idle":
+        if defense:
+            previous = campaign_defense.history(folder, evidence, reference, stage)
+        elif stage != "recover-idle":
             previous = campaign_chest.previous(folder, evidence, stage, reference)
         if not live:
             return dict(stage=stage, mode="dry-run", pending=True, device=False,
@@ -278,11 +281,15 @@ def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
         kind = ReconnectSession if stage in ("recover-idle", "chest-idle") else campaign_chest.ChestSession
         if stage == campaign_chest.RESULT:
             kind = campaign_chest.ResultSession
+        if defense:
+            kind = campaign_defense.DefenseSession
         label = "idle" if stage == "recover-idle" else stage
         session = kind.connect(config, reader.adb, reader.serial, folder/f"{label}-{uuid4().hex}", launch=False)
         try:
             session.reader = reader
             session.expected = evidence["display"]
+            if defense:
+                return campaign_defense.inspect(session, root, evidence, stage, previous)
             if stage == "recover-idle":
                 return reconnect(session, root, evidence, reference)
             if stage == "chest-idle":
