@@ -284,7 +284,8 @@ def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
         reference = image_at(last)
         if defense:
             previous = campaign_defense.history(folder, evidence, reference,
-                                               campaign_defense.LOG_IDLE if archive else stage, completed=archive)
+                                               defense_review.last_stage(folder) if archive else stage,
+                                               completed=archive)
         elif stage != "recover-idle":
             previous = campaign_chest.previous(folder, evidence, stage, reference)
         if not live:

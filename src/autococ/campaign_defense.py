@@ -19,10 +19,13 @@ from .single_round import inventory
 
 IDLE, LATER, MENU, LOG = "defense-idle", "defense-later-idle", "defense-menu", "defense-log"
 LOG_IDLE = "defense-log-idle"
-STAGES = (IDLE, LATER, MENU, LOG, LOG_IDLE)
+SPECTATOR = "defense-spectator"
+STAGES = (IDLE, LATER, MENU, LOG, LOG_IDLE, SPECTATOR)
+RELOAD_ONLY = (LATER, LOG_IDLE, SPECTATOR)
 REASONS = {IDLE: "Reload verified idle interruption over home", MENU: "Open battle menu for defense history",
            LATER: "Reload new idle interruption following independent village verification",
-           LOG: "Open verified battle log scroll", LOG_IDLE: "Reload verified idle interruption over defense history"}
+           LOG: "Open verified battle log scroll", LOG_IDLE: "Reload verified idle interruption over defense history",
+           SPECTATOR: "Leave verified spectator settlement or its idle prompt"}
 SCENES = {IDLE: "disconnected", LATER: "disconnected", MENU: "village", LOG: "search", LOG_IDLE: "disconnected"}
 
 
@@ -136,6 +139,9 @@ def scroll(frame, balances, reference=None):
 
 
 def point(frame, stage, evidence, refs):
+    if stage == SPECTATOR:
+        from .spectator_review import exit_point
+        return exit_point(frame, evidence, refs)
     _need(stage in STAGES and frame.scene == SCENES[stage])
     if stage == LOG_IDLE:
         from .defense_review import LOG_AREAS
@@ -195,7 +201,8 @@ def verify(folder, name, evidence, refs, start):
     target = pair(items)
     tap, prepared, result = events[-3:]
     _need(saved["frames"] == items and tap["frame"] == str(frames[1].screenshot_path)
-          and tap["point"] == target and tap["scene"] == SCENES[name] and tap["reason"] == REASONS[name]
+          and tap["point"] == target and tap["scene"] == frames[0].scene == frames[1].scene
+          and tap["reason"] == REASONS[name]
           and result["simulated"] is False and all(
               (e["input_id"], e["operation"], e["display"], e["point"]) ==
               (1, "tap", evidence["display"][0], [v*2 for v in target]) for e in (prepared, result)))
@@ -205,13 +212,13 @@ def verify(folder, name, evidence, refs, start):
         refs["village"], ended = sample(folder, evidence, result["time"], refs["account"],
                                         recheck=(intent, directory/"events.jsonl"))
         return ended
-    _need(campaign.read(ack) == returned(directory, intent, reload_only=name in (LATER, LOG_IDLE)))
+    _need(campaign.read(ack) == returned(directory, intent, reload_only=name in RELOAD_ONLY))
     evidence[name] = campaign.digest(ack)
     return result["time"]
 
 
 def history(folder, evidence, reference, stage, *, completed=False):
-    _need(not completed or stage == LOG_IDLE)
+    _need(not completed or stage in (LOG_IDLE, SPECTATOR))
     start = chest.completed_result(folder, evidence, reference)
     account = campaign.reference_home().read_bytes()
     village, start = sample(folder, evidence, start, account)
@@ -226,9 +233,12 @@ def history(folder, evidence, reference, stage, *, completed=False):
     refs = dict(account=account, village=village, menu=baseline,
                 dialog=image_at(folder/prior["session"]/"frames"/"00002-idle.png"))
     for name in STAGES:
-        if name == stage == LOG_IDLE:
+        if name == LOG_IDLE and stage in (LOG_IDLE, SPECTATOR):
             from .defense_review import defense_log
             refs["log"], start = defense_log(folder, evidence, start)
+        if name == stage == SPECTATOR:
+            from .spectator_review import sample as spectator_sample
+            start = spectator_sample(folder, evidence, refs, start)
         present = [(folder/f"{name}-{k}.json").exists() for k in ("intent", "returned")]
         if STAGES.index(name) >= STAGES.index(stage)+int(completed):
             _need(not any(present))
@@ -242,7 +252,8 @@ def history(folder, evidence, reference, stage, *, completed=False):
 
 class DefenseSession(recovery.ReconnectSession):
     def tap(self, snapshot, point, *, reason):
-        _need(snapshot is self.last_snapshot and snapshot.scene == SCENES[self.stage]
+        scenes = ("disconnected", "settlement") if self.stage == SPECTATOR else (SCENES[self.stage],)
+        _need(snapshot is self.last_snapshot and snapshot.scene in scenes
               and reason == REASONS[self.stage] and self.target == point)
         recovery.GameSession.tap(self, snapshot, point, reason=reason)
 
@@ -276,7 +287,7 @@ def inspect(session, root, evidence, stage, refs):
     _need(session.action_count == 1 and not session._uncertain_input)
     # On an independently verified subsequent idle, stop at transport return.
     # A new connection must independently identify the home before any further input.
-    for i in range(0 if stage in (LATER, LOG_IDLE) else 2):
+    for i in range(0 if stage in RELOAD_ONLY else 2):
         time.sleep(1)
         session.check_device()
         session.capture.capture_screenshot_artifact(session.directory/f"native-{i}.png")
@@ -285,5 +296,5 @@ def inspect(session, root, evidence, stage, refs):
             stream.write(raw)
         session.check_device()
     _need(recovery.pending(root, run) == evidence["pending"])
-    _save(folder/f"{stage}-returned.json", returned(session.directory, path, reload_only=stage in (LATER, LOG_IDLE)))
+    _save(folder/f"{stage}-returned.json", returned(session.directory, path, reload_only=stage in RELOAD_ONLY))
     return dict(stage=stage, run=run, inputs=1, requests=0, pending=True)

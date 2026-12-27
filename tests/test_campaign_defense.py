@@ -144,7 +144,7 @@ def test_cannot_tap_unrelated_target(stage):
     s = object.__new__(d.DefenseSession)
     s.stage = stage
     s.target = [108, 160]
-    s.last_snapshot = SceneSnapshot(d.SCENES[stage], .99, None, {})
+    s.last_snapshot = SceneSnapshot(d.SCENES.get(stage, "settlement"), .99, None, {})
     with pytest.raises(FlowError):
         s.tap(s.last_snapshot, [195, 519], reason=d.REASONS[stage])
     with pytest.raises(FlowError):
