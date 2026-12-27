@@ -76,6 +76,49 @@ def test_capture_sequence_manual_only(isolated, monkeypatch):
         pass
 
 
+def test_replay_reuses_only_the_same_reference_and_always_decodes_current(monkeypatch):
+    reference = _png()
+    changed = cv2.imencode(".png", np.zeros((1440, 2560, 3), dtype=np.uint8))[1].tobytes()
+    decoded = []
+    decode = live._decode
+
+    def counting(data):
+        decoded.append(data)
+        return decode(data)
+
+    monkeypatch.setattr(live, "_decode", counting)
+    with live.reuse_home_reference():
+        live._check_home(reference, reference)
+        live._check_home(bytes(bytearray(reference)), reference)
+        assert decoded == [reference] * 3
+        with pytest.raises(FlowError, match="昵称"):
+            live._check_home(reference, changed)
+        assert decoded[-1] == changed and len(decoded) == 4
+        with pytest.raises(FlowError, match="昵称"):
+            live._check_home(changed, reference)
+        assert decoded[4:] == [changed, reference]
+        with pytest.raises(FlowError, match="格式"):
+            live._check_home(reference[:-1], reference)
+    assert live._replay_reference.get() is None
+
+
+def test_replay_scope_clears_on_failure_and_does_not_affect_live_checks(monkeypatch):
+    image = _png()
+    calls = []
+    decode = live._decode
+    monkeypatch.setattr(live, "_decode", lambda data: calls.append(True) or decode(data))
+    with pytest.raises(FlowError, match="格式"), live.reuse_home_reference():
+        cache = live._replay_reference.get()
+        live._check_home(image, image)
+        live._check_home(image, b"broken")
+    assert not cache and live._replay_reference.get() is None and len(calls) == 3
+    with live.reuse_home_reference():
+        live._check_home(image, image)
+    live._check_home(image, image)
+    live._check_home(image, image)
+    assert len(calls) == 9
+
+
 def test_invalid_account_or_size_is_rejected():
     with pytest.raises(FlowError, match="昵称"):
         live._check_home(_png(), cv2.imencode(".png", np.zeros((1440, 2560, 3), dtype=np.uint8))[1].tobytes())

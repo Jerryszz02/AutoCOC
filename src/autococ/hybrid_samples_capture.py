@@ -1,6 +1,8 @@
 """Explicitly armed, bounded screenshot capture for the fixed single-account profile."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -50,14 +52,41 @@ def _decode(data):
     return image
 
 
+_replay_reference: ContextVar[dict | None] = ContextVar("replay_reference", default=None)
+
+
+@contextmanager
+def reuse_home_reference():
+    """Keep just the last reference mask during one synchronous receipt replay."""
+    cache = {}
+    token = _replay_reference.set(cache)
+    try:
+        yield
+    finally:
+        cache.clear()
+        _replay_reference.reset(token)
+
+
+def _home_mask(data):
+    # Bright glyph strokes on the fixed client's home HUD. Never persist names.
+    return _decode(data)[110:154, 246:470].min(axis=-1) > 200
+
+
+def _reference_mask(data):
+    cache = _replay_reference.get()
+    if cache is None:
+        return _home_mask(data)
+    key = hashlib.sha256(data).digest()
+    if key not in cache:
+        cache.clear()
+        cache[key] = _home_mask(data)
+    return cache[key]
+
+
 def _check_home(reference, current):
     import numpy as np
 
-    # Bright glyph strokes on the fixed client's home HUD. Never persist names.
-    def mask(data):
-        return _decode(data)[110:154, 246:470].min(axis=-1) > 200
-
-    expected, actual = mask(reference), mask(current)
+    expected, actual = _reference_mask(reference), _home_mask(current)
     if not .08 < expected.mean() < .65 or (
         2 * np.count_nonzero(expected & actual) < .98 * (expected.sum() + actual.sum())
     ):
