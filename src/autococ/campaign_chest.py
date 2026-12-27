@@ -306,11 +306,15 @@ def _ore_result(frame, reference=None):
     """Classify the observed ore result only. The item is separate from battle loot."""
     obs = frame.observations
     rows = obs["ocr"]
-    _need(frame.scene == "unknown" and not obs["buttons"] and len(rows) == 3
+    _need(frame.scene == "unknown" and not obs["buttons"] and len(rows) in (3, 4)
           and tuple(obs["source_resolution"]) == (2560, 1440)
           and not any(obs.get(k) is not None for k in ("account_in_use", "event_panel", "event_reward_track",
                                                       "battle_reward", "battle_reward_claim", "surrender_dialog",
                                                       "star_bonus", "settlement")))
+    if len(rows) == 4:
+        # The same delayed chest footer can appear after the item reveal.
+        # Its position and label are checked but it is never an input target.
+        recovery._one(rows, "跳过", (1150, 620, 1230, 685))
     title = recovery._one(rows, "璀璨矿石", (580, 180, 715, 250))
     amount = recovery._one(rows, "[1-9][0-9]?", (600, 450, 700, 530))
     label = recovery._one(rows, "继续", (610, 610, 690, 655))

@@ -264,7 +264,7 @@ def test_trim_never_authorizes_strike(monkeypatch, frame, issue):
             b.animation(frame)
 
 
-@pytest.mark.parametrize("issue", ["ok", "paid", "offer", "amount", "choice", "other", "weak", "button",
+@pytest.mark.parametrize("issue", ["ok", "footer", "shifted_footer", "paid", "offer", "amount", "choice", "other", "weak", "button",
                                   "duplicate", "shift", "changed", "missing", "overlay"])
 def test_only_same_ore_result_can_continue(frame, monkeypatch, issue):
     import numpy as np
@@ -278,7 +278,10 @@ def test_only_same_ore_result_can_continue(frame, monkeypatch, issue):
             dict(text="30", confidence=.999, bbox=[633, 476, 674, 508]),
             dict(text="继续", confidence=1., bbox=[627, 620, 672, 650])]
     frame.observations["ocr"] = rows
-    if issue == "ok":
+    if issue in ("footer", "shifted_footer"):
+        box = [1172, 640, 1213, 665] if issue == "footer" else rows[2]["bbox"]
+        rows.append(dict(rows[2], text="跳过", bbox=box))
+    if issue in ("ok", "footer"):
         proof = b._ore_result(frame, (original, 30))
         assert proof["amount"] == 30 and proof["button"]["point"] == [650, 634]
         assert proof["inventory_verified"] is False
