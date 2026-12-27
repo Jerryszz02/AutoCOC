@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
@@ -10,6 +11,8 @@ from typing import Protocol
 from .config import OCRConfig
 from .images import read_frame
 from .errors import OCRError
+
+inference_threads = ContextVar("ocr_inference_threads", default=4)
 
 
 @dataclass(frozen=True)
@@ -73,7 +76,7 @@ class RapidOCRProvider:
             params = {
                 **{key: str(path) for key, path in models.items()},
                 "Global.log_level": "warning",
-                "EngineConfig.onnxruntime.intra_op_num_threads": 4,
+                "EngineConfig.onnxruntime.intra_op_num_threads": inference_threads.get(),
                 "EngineConfig.onnxruntime.inter_op_num_threads": 1,
             }
             if config.max_side_len is not None:

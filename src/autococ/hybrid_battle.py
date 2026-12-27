@@ -19,7 +19,7 @@ from .hybrid_battle_map import (ObscuredGrass, flank_boxes, flank_state, image_a
 from .prepared_battle import _remaining_seconds
 from .single_round import PRICE, ROSTER, verify_toolbar
 from .support_ground import verify_support_ground, verify_wizard_ground
-from .terrain import measure_camera_motion, measure_cloud_cover
+from .terrain import camera_feature_scope, measure_camera_motion, measure_cloud_cover
 
 DIRECTIONS = {"A": (.25, .30), "B": (.25, .60)}
 ZONES = {"Z1": (.36, .36), "Z2": (.36, .55), "Z3": (.51, .46)}
@@ -1024,7 +1024,8 @@ def deploy_hybrid(session, scout, previous, *, screened_at, client=None):
         if client is None:
             from .deepseek_client import get_client
             client = get_client(session)
-        return _Attack(session, scout, receipt, screened_at).run(previous, client)
+        with camera_feature_scope():
+            return _Attack(session, scout, receipt, screened_at).run(previous, client)
     except Exception as exc:
         if "account_in_use" in str(exc) or getattr(session.last_snapshot, "scene", None) == "account_in_use":
             receipt["interruption"] = "account_in_use"
