@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import deque
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -83,7 +84,9 @@ class Evidence:
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         require(digest not in self.hashes)
         self.hashes.append(digest)
-        snap = SceneSnapshot(view["scene"], view["confidence"], path, view["observations"])
+        # Clock corroboration annotates its working frame. Keep the original
+        # event unchanged so another replay must verify the same missing clock.
+        snap = SceneSnapshot(view["scene"], view["confidence"], path, deepcopy(view["observations"]))
         require(not snap.observations.get("repeated_pixels"))
         battle._clear_view(snap)
         return snap

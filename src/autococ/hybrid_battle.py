@@ -498,19 +498,23 @@ def _verify_scout_clock(session, frame, window):
             or tuple(info.get("baseline_resolution", ())) != (1280, 720)):
         return
     items = _preparation_countdown_items(frame, (1280, 720), 0)
-    if len(items) != 2:
+    if len(items) not in (1, 2):
         return
-    label, timer = sorted(items, key=lambda row: row["bbox"][1])
+    label, *rest = sorted(items, key=lambda row: row["bbox"][1])
     l, t, r, b = label["bbox"]
-    weak = _preparation_seconds(timer["text"])
-    if (label["text"] != "开战倒计时" or label["confidence"] < .97
-            or not (575 <= l <= 590 and 8 <= t <= 16 and 670 <= r <= 690 and 35 <= b <= 45)
-            or not _preparation_timer_aligned(timer["bbox"], label["bbox"], (1280, 720))
-            or not (590 <= timer["bbox"][0] < timer["bbox"][2] <= 700
-                    and 30 <= timer["bbox"][1] < timer["bbox"][3] <= 90)
-            or not ((timer["text"] == "秒" and timer["confidence"] >= .97)
-                    or (weak and timer["text"] == f"{weak}秒" and .80 <= timer["confidence"] < .90))):
+    if (label["text"] != "开战倒计时" or label["confidence"] < (.97 if rest else .99)
+            or not (575 <= l <= 590 and 8 <= t <= 16 and 670 <= r <= 690 and 35 <= b <= 45)):
         return
+    weak = None
+    if rest:
+        timer, = rest
+        weak = _preparation_seconds(timer["text"])
+        if (not _preparation_timer_aligned(timer["bbox"], label["bbox"], (1280, 720))
+                or not (590 <= timer["bbox"][0] < timer["bbox"][2] <= 700
+                        and 30 <= timer["bbox"][1] < timer["bbox"][3] <= 90)
+                or not ((timer["text"] == "秒" and timer["confidence"] >= .97)
+                        or (weak and timer["text"] == f"{weak}秒" and .80 <= timer["confidence"] < .90))):
+            return
     image = read_frame(frame.screenshot_path)
     if image is None or image.shape != (1440, 2560, 3):
         return
@@ -524,7 +528,21 @@ def _verify_scout_clock(session, frame, window):
     left, top = min(x for x, *_ in glyphs), min(y for _, y, _, _ in glyphs)
     right, bottom = max(x+w for x, _, w, _ in glyphs), max(y+h for _, y, _, h in glyphs)
     values, scores = [], []
-    for view in (crop[top-6:bottom+6, left-6:right+6], white):
+    if rest:
+        views = (crop[top-6:bottom+6, left-6:right+6], white)
+    else:
+        # A narrow two-digit value may have no full-screen OCR box. Require
+        # one aligned run, an explicit seconds suffix and three agreeing reads.
+        ordered = sorted(glyphs)
+        box = [(left+1060)/2, (top+66)/2, (right+1060)/2, (bottom+66)/2]
+        if (len(ordered) != 3 or not _preparation_timer_aligned(box, label["bbox"], (1280, 720))
+                or abs((box[0]+box[2]-l-r)/2) > 15 or bottom+8 > len(crop)
+                or any(not 1 <= x-a-w <= 14 or abs(y-b0) > 10
+                       for (a, b0, w, _), (x, y, _, _) in zip(ordered, ordered[1:]))):
+            return
+        tight = crop[top-8:bottom+8, left-8:right+8]
+        views = (tight, cv2.cvtColor(tight, cv2.COLOR_BGR2GRAY), white)
+    for view in views:
         try:
             rows = reader(view)
         except (OCRError, OSError, ValueError, cv2.error):
@@ -538,12 +556,13 @@ def _verify_scout_clock(session, frame, window):
         values.append(seconds)
         scores.append(rows[0].confidence)
     at = info.get("observed_at_monotonic")
-    if (values[0] != values[1] or type(at) not in (int, float) or not math.isfinite(at)
+    if (len(set(values)) != 1 or type(at) not in (int, float) or not math.isfinite(at)
             or not window.captured < at < window.expires or seconds > window.seconds
-            or abs(at+seconds-window.expires) > 2):
+            or abs(at+seconds-window.expires) > (2 if rest else 1)):
         return
     proof = dict(frame=str(frame.screenshot_path), source="current_frame_ocr", label=label,
-                 timer=dict(text=f"{seconds}秒", confidence=min(scores), source="paired_scout_clock"),
+                 timer=dict(text=f"{seconds}秒", confidence=min(scores),
+                            source="paired_scout_clock" if rest else "triple_scout_clock"),
                  confidence=min(label["confidence"], *scores), scores=scores)
     session.event("hybrid_scout_clock_verified", frame=proof["frame"], seconds=seconds, scores=scores)
     hud.update(countdown_seconds=seconds, countdown_evidence=proof)
