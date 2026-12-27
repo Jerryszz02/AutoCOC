@@ -398,15 +398,21 @@ class Navigator:
                 or (detail["progress"], detail["target"]) != progress
                 or (detail["personal_score"], detail["personal_cap"]) != (board.score, board.cap)):
             raise FlowError("Active challenge readings conflict")
+        self.return_from_detail(fresh)
+        return detail
+
+    def return_from_detail(self, fresh):
         after = self.close_detail(fresh)
         if panel(after):
             self.close(after)
         elif event_list(after):
             self.session.back(self.anchored(after), reason="Close event list")
-            self.wait("home-after-detail", home)
-        elif not home(after):
+            return self.wait("home-after-detail", home)
+        elif home(after):
+            return after
+        else:
             raise FlowError("Unverified return after active challenge")
-        return detail
+        return self.session.last_snapshot
 
     def close(self, frame):
         self.session.back(self.anchored(frame), reason="Close Clan Games")

@@ -590,3 +590,62 @@ def test_thirty_yuan_limit_includes_old_reservations_and_respects_lower_config(c
     monkeypatch.setattr(c, "RESERVE_CNY", Decimal("14.61"))
     with pytest.raises(c.REFUSED):
         total(100)
+
+
+@pytest.mark.parametrize("stage", ["readonly", "short-1", "old-02"])
+def test_detail_exit_cannot_be_combined_with_another_stage(config, stage):
+    with pytest.raises(c.REFUSED):
+        c.run(stage, config, check_ledger=True, close_detail=FAILED)
+
+
+@pytest.mark.parametrize("fault", ["none", "display", "stale", "changed", "expired", "pending", "account", "repeat"])
+def test_detail_exit_requires_bound_matching_pair_and_issues_only_back(config, monkeypatch, fault):
+    from autococ import clan_games_navigation as nav, clan_games_scene as scene
+    root = c.directory()
+    root.mkdir(parents=True)
+    detail = dict(objective="unsupported", progress=1, target=3, personal_score=123, countdown=600)
+    connection = dict(logical_display_id=3, physical_display_id="43")
+    monkeypatch.setattr(c, "_board_detail_proof", lambda *args: (detail, connection, {"gold": 17}))
+    target = SimpleNamespace(logical_id=3, physical_id=44 if fault == "display" else 43)
+    actions = []
+    session = SimpleNamespace(reader=SimpleNamespace(binding=[target]), action_count=0, last_snapshot=None,
+                              pending=PendingAction(root/"pending", FAILED), close=lambda: actions.append("close"))
+    session.back = lambda frame, reason: actions.append(reason)
+    monkeypatch.setattr(c.TrialRunner, "_connect", lambda *args: session)
+    if fault == "pending":
+        session.pending.begin("fake")
+    home = SimpleNamespace(scene="village")
+    monkeypatch.setattr(nav, "home", lambda value: value is home)
+    monkeypatch.setattr(nav, "event_list", lambda value: False)
+    monkeypatch.setattr(nav, "panel", lambda value: False)
+    monkeypatch.setattr(c, "inventory", lambda value: {"gold": 17})
+    monkeypatch.setattr(scene, "observed_detail", lambda f: f.observations["reading"])
+    monkeypatch.setattr(nav.time, "sleep", lambda s: None)
+    def observe(self, label):
+        from autococ.scene import SceneSnapshot
+        reading = dict(detail, countdown=500)
+        if label == "resume-confirm":
+            if fault == "stale":
+                reading["countdown"] = 550
+            if fault == "expired":
+                reading["countdown"] = 0
+            if fault == "changed":
+                reading["progress"] = 2
+            if fault == "account":
+                reading["personal_score"] = 0
+        session.last_snapshot = SceneSnapshot("unknown", 0, Path(label), {"reading": reading})
+        if fault == "repeat":
+            session.last_snapshot.observations["repeated_pixels"] = True
+        return session.last_snapshot
+    monkeypatch.setattr(nav.Navigator, "observe", observe)
+    monkeypatch.setattr(nav.Navigator, "wait", lambda *args: home)
+    cfg, _ = c.prior._config(config, "board", live=True, allow_redacted=False)
+    if fault == "none":
+        assert c.close_board_detail(cfg, FAILED)["returned_home"]
+        assert actions == ["Close active challenge details", "close"]
+        with pytest.raises(FileExistsError):
+            c.close_board_detail(cfg, FAILED)
+    else:
+        with pytest.raises(FlowError):
+            c.close_board_detail(cfg, FAILED)
+        assert actions == ["close"]
