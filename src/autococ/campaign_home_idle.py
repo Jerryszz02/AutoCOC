@@ -16,10 +16,20 @@ REASON = "Reload idle over reviewed home with no outstanding action"
 
 
 def available(root, reviewed):
-    _need(re.fullmatch("[0-9a-f]{32}", reviewed)
+    returned = re.fullmatch(campaign.RUN, reviewed)
+    _need((returned or re.fullmatch("[0-9a-f]{32}", reviewed))
           and not (root/"active.lock").exists() and not (root.parent/"single-pending.json").exists()
           and not any((root/f"{STAGE}-{reviewed}-{suffix}.json").exists() for suffix in ("intent", "returned")))
     path = root/f"readonly-{reviewed}.json"
+    if returned:
+        from .returned_ground import KIND
+        record = campaign.read(root/f"review-{reviewed}/receipt.json")
+        _need(record.get("kind") == KIND and record["run"] == reviewed
+              and re.fullmatch(campaign.RUN, record["origin"]["previous"])
+              and not (root/f"replacement-{reviewed}.json").exists())
+        path = root/f"retested-{record['origin']['previous']}.json"
+        _need(campaign.read(path) == dict(run=reviewed, stage="short-1", passed=False)
+              and campaign.digest(path) == record["origin"]["result"])
     _need(all(p.stat().st_mtime_ns < path.stat().st_mtime_ns
               for pattern in ("readonly-*.json", "run-*.json", "replacement-*.json", "retested-*.json")
               for p in root.glob(pattern) if p != path))
@@ -27,6 +37,17 @@ def available(root, reviewed):
 
 def proof(root, reviewed):
     available(root, reviewed)
+    if re.fullmatch(campaign.RUN, reviewed):
+        from .returned_ground import archived
+        checked = archived(root, campaign.slice_for("short-1"), reviewed)
+        folder = root/f"review-{reviewed}"
+        record = campaign.read(folder/"receipt.json")
+        _need(campaign.digest(folder/"receipt.json") == checked["receipt"])
+        closing = record["closing"]
+        path = folder/closing["session"]/"frames"/"00002-home.png"
+        _need(campaign.digest(path) == closing["native"][-1])
+        return dict(display=checked["display"], reviewed=reviewed, receipt=checked["receipt"],
+                    balances=checked["closing_home"], events=closing["events"]), image_at(path)
     path = root/f"readonly-{reviewed}.json"
     data = campaign.read(path)
     _need(re.fullmatch("[0-9a-f]{64}", data["source"]))
