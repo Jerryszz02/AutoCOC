@@ -23,6 +23,7 @@ MODEL_SKIP = "Hybrid scout skipped by model"
 HEADER_CHANGED = "Opponent changed"
 AMOUNT_DISPUTE = "Unconfirmed scout resource reading"
 GROUND_VETO = "Planned deployment ground no longer clear"
+BAD_REPLY = "DeepSeek invalid response"
 
 
 def require(condition):
@@ -293,6 +294,24 @@ def _amount_prefix(audit):
     return frames
 
 
+def _discarded_zoom(audit, deploy, frames, probes):
+    """Reject a model result during a pinch, before a boundary or card action."""
+    require(deploy.get("zoom_probes", []) == probes
+            and not any(k in deploy for k in ("line", "direction", "boundary_candidates", "advice", "decision_sec")))
+    follow = [p for p in audit.views if Path(p).name.endswith("-continuous-line-failure-check.png")]
+    require(len(follow) == 1)
+    later = audit.scout(follow[0])
+    battle._same_opponent(frames[1], later)
+    require(battle._motion(frames[-1], later))
+    snapshots = frames+[later]
+    captured = [f.observations["observed_at_monotonic"] for f in snapshots]
+    remaining = [_remaining_seconds(f) for f in snapshots]
+    ends = [t+seconds for t, seconds in zip(captured, remaining)]
+    require(min(ends[:-1]) == deploy["expires"] and all(abs(end-deploy["expires"]) <= 2 for end in ends)
+            and all(a < b for a, b in zip(captured, captured[1:]))
+            and all(a > b for a, b in zip(remaining, remaining[1:])) and 30 >= remaining[0] > remaining[-1] > 0)
+
+
 def scout_sequence(root, run, metrics, views, controls):
     """Consume every control once. Only verified line vetoes and skips allow a switch."""
     return _sequence(root, run, metrics, views, controls, opening=False)
@@ -310,11 +329,13 @@ def _sequence(root, run, metrics, views, controls, *, opening):
     clock = metrics["deployment_error"] == MISSING_CLOCK
     heading = metrics["deployment_error"] == HEADER_CHANGED
     disputed = metrics["deployment_error"] == AMOUNT_DISPUTE
-    expired = not (clock or heading or disputed or opening) and len(searches) == 1
-    require((opening or metrics["deployment_error"] in {MISSING_CLOCK, NO_LINE, MODEL_SKIP, HEADER_CHANGED, AMOUNT_DISPUTE})
+    invalid = metrics["deployment_error"] == BAD_REPLY
+    terminal = clock or heading or disputed or opening or invalid
+    expired = not terminal and len(searches) == 1
+    require((terminal or metrics["deployment_error"] in {NO_LINE, MODEL_SKIP})
             and len(searches) in (1, 2))
     require(bool(metrics.get("preflight_retry_error")) == expired)
-    require(len(metrics["preflight_rejections"]) == len(searches)-int(clock or heading or disputed or opening))
+    require(len(metrics["preflight_rejections"]) == len(searches)-int(terminal))
     audit = Evidence(frame_directory(root/run), views, controls)
     audit.tap("village", "attack")
     audit.tap("search", "find_match_regular")
@@ -325,6 +346,8 @@ def _sequence(root, run, metrics, views, controls, *, opening):
         failed_timer = i == len(searches) and clock
         failed_amount = i == len(searches) and disputed
         failed_heading = i == len(searches) and heading
+        failed_reply = i == len(searches) and invalid
+        unfinished = failed_timer or failed_amount or failed_reply
         rejected = search.get("preflight_rejection")
         skipped = (rejected or {}).get("reason") == MODEL_SKIP
         require(search["candidate"] == i and search["search_cost_gold"] == PRICE)
@@ -336,7 +359,7 @@ def _sequence(root, run, metrics, views, controls, *, opening):
             require(not rejected and not deployment.get("retryable") and "boundary_candidates" not in deployment
                     and "line" not in deployment and "direction" not in deployment)
             names = deployment["evidence"]
-        elif failed_timer or failed_amount:
+        elif unfinished:
             require(not rejected and "minimum_zoom" not in deployment and not deployment.get("retryable"))
             names = deployment["evidence"]
         else:
@@ -346,7 +369,7 @@ def _sequence(root, run, metrics, views, controls, *, opening):
             if i == len(searches):
                 require(rejected["reason"] == metrics["deployment_error"])
             names = rejected["evidence"]
-        zoom_names = names[2:] if failed_timer or failed_amount else names[2:-1]
+        zoom_names = names[2:] if unfinished else names[2:-1]
         require((skipped or 1 <= len(zoom_names) <= 4) and names[1] == search["frame"])
         prefix = _amount_prefix(audit)
         first, scout = [audit.scout(n) for n in names[:2]]
@@ -399,11 +422,14 @@ def _sequence(root, run, metrics, views, controls, *, opening):
                 _check_clock(first, scout, zoom)
                 break
             _paired_read(audit, first, scout, zoom)
+            if failed_reply and j == len(zoom_names):
+                _discarded_zoom(audit, deployment, [first, scout, *zoom], probes)
+                break
             observed = audit.take("zoom_observed")
             require(observed["frame"] == name and observed["converged"] is stable
                     and stable == (j == len(zoom_names)))
             probes.append(dict(frame=name, converged=stable))
-        if failed_timer or failed_amount:
+        if unfinished:
             continue
         minimum = audit.take("line_minimum_zoom")
         require(minimum["frame"] == zoom_names[-1] and minimum["gesture_count"] == len(zoom_names)

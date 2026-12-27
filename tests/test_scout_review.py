@@ -6,6 +6,51 @@ import pytest
 from autococ import scout_review as s
 
 
+@pytest.mark.parametrize("fault", ["", "extra", "point", "no_follow", "late", "reset", "time", "action",
+                                   "cancelled", "changed", "no_zoom", "duplicate"])
+def test_discarded_reply_needs_a_complete_scout_sequence(tmp_path, monkeypatch, fault):
+    metrics, views, controls = two_searches(tmp_path, monkeypatch, clock=True)
+    metrics["deployment_error"] = s.BAD_REPLY
+    names = metrics["deployment"]["evidence"]
+    metrics["deployment"] = dict(evidence=names, expires=30)
+    zoom = views[-2]
+    follow = Path(zoom["frame"]).with_name("follow-continuous-line-failure-check.png")
+    follow.write_bytes(b"follow")
+    views.insert(-1, dict(zoom, frame=str(follow), time=zoom["time"]+.5))
+    for i, view in enumerate(views[-5:-1]):
+        view["observations"] = dict(view["observations"], observed_at_monotonic=5+2*i, seconds=25-2*i)
+    old = s._remaining_seconds
+    monkeypatch.setattr(s, "_remaining_seconds", lambda f: f.observations["seconds"]
+                        if "seconds" in f.observations else old(f))
+    if fault == "extra":
+        controls.insert(-3, dict(controls[-3]))
+    if fault == "point":
+        metrics["deployment"]["line"] = []
+    if fault == "no_follow":
+        del views[-2]
+    if fault == "late":
+        views[-2]["observations"]["seconds"] = 3
+    if fault == "reset":
+        views[-2]["observations"]["seconds"] = 24
+    if fault == "time":
+        metrics["deployment"]["expires"] = 31
+    if fault == "action":
+        metrics["deployment"]["decision_sec"] = 1
+    if fault == "cancelled":
+        controls[-4]["simulated"] = True
+    if fault == "changed":
+        monkeypatch.setattr(s, "_candidate_changed", lambda *a: False)
+    if fault == "no_zoom":
+        del controls[-5:-3]
+    if fault == "duplicate":
+        follow.write_bytes(Path(zoom["frame"]).read_bytes())
+    if fault:
+        with pytest.raises(s.Refused):
+            s.scout_sequence(tmp_path, "run", metrics, views, controls)
+    else:
+        assert len(s.scout_sequence(tmp_path, "run", metrics, views, controls)) == 9
+
+
 @pytest.mark.parametrize("fault", ["", "before", "late", "room", "reset", "reason", "reordered",
                                    "mistimed", "lost_frame", "duplicate", "changed", "stale", "not_missing"])
 def test_expired_switch_requires_the_original_deadline(monkeypatch, fault):

@@ -197,6 +197,24 @@ def test_invalid_reply_records_only_a_local_category_without_retry(frame, raw, p
     assert sent == [True]
 
 
+@pytest.mark.parametrize("change,code", [
+    ({SECRET: 0}, "fields"), (dict(entry=[{}]), "entry_type"),
+    (dict(entry=["A", "A"]), "entry_duplicate"), (dict(entry=[SECRET]), "entry_unknown"),
+    (dict(threat=SECRET), "threat_type"), (dict(threat=["Z2", "Z2"]), "threat_duplicate"),
+    (dict(threat=[SECRET]), "threat_unknown"), (dict(reason=SECRET), "reason"),
+    (dict(entry=[], reason="skip"), "skip"),
+])
+def test_rejected_scout_records_fixed_code_without_using_the_reply(frame, change, code):
+    sent = []
+    client = fake(dict(VALID, **change), sent)
+    with pytest.raises(FlowError, match="invalid response"):
+        battle(client, frame).result()
+    record, = client.records
+    assert record["rejected_part"] == "schema" and record["schema_rejection"] == code
+    assert code in protocol.SCOUT_REJECTIONS and SECRET not in str(record)
+    assert len(sent) == 1 and record["reserved_cny"] == .05
+
+
 def test_invalid_geometry_and_empty_ocr(frame, monkeypatch):
     sent = []
     for points in ({}, {"A": (1.1, .5)}, {"A": (float("nan"), .5)}, {SECRET: (.5, .5)},

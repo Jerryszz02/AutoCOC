@@ -336,11 +336,15 @@ class DeepSeekClient:
             record["phase"] = "validated"
             ticket._value = result
             outcome = "ok"
-        except Exception:
+        except Exception as exc:
             # Neither transport exceptions nor model-controlled text are printable evidence.
             outcome = ticket._inactive() or outcome
             if outcome == "invalid response" and response_part is not None:
                 record["rejected_part"] = response_part
+                if ticket.kind == "battle" and response_part == "schema":
+                    from .deepseek_protocol import SCOUT_REJECTIONS, InvalidScoutAdvice
+                    if isinstance(exc, InvalidScoutAdvice) and exc.code in SCOUT_REJECTIONS:
+                        record["schema_rejection"] = exc.code
         finally:
             ticket._error = outcome
             if ticket.http_status is not None:
