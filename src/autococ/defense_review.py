@@ -130,6 +130,24 @@ def defense_log(folder, evidence, opened):
     return image_at(path), latest
 
 
+def last_stage(folder):
+    if any(folder.glob("siege-*/sample.json")) or (folder/f"{defense.SPECTATOR}-intent.json").exists():
+        return defense.SPECTATOR
+    return defense.LOG_IDLE
+
+
+def final_balances(evidence, frame):
+    if "spectator" not in evidence:
+        return evidence["balances"]
+    from .spectator_review import account_loss
+    balances = defense.inventory(frame)
+    debit = account_loss(evidence["balances"], balances, evidence["spectator"]["defense_total"])
+    closing = dict(balances=balances, **debit)
+    _need(evidence.get("second_defense", closing) == closing)
+    evidence["second_defense"] = closing
+    return balances
+
+
 def closing_home(folder, directory, evidence, refs):
     """Check the new, zero-input connection and all four post-log home images."""
     events = defense.events_for(directory, evidence, refs["last_input"])
@@ -140,7 +158,7 @@ def closing_home(folder, directory, evidence, refs):
         frame = defense.native(directory, events[i], i, ARCHIVE)
         adb = directory/f"adb-{i}.png"
         _need(adb.resolve() == adb and events[i-1]["time"] <= adb.stat().st_mtime <= events[i]["time"])
-        defense.home(frame, refs["account"], evidence["balances"])
+        defense.home(frame, refs["account"], final_balances(evidence, frame))
         recovery._check_home(refs["account"], adb.read_bytes())
         readings.append(dict(native=campaign.digest(frame.screenshot_path), adb=campaign.digest(adb)))
     _need(all(readings[0][name] != readings[1][name] for name in ("native", "adb")))
@@ -149,6 +167,7 @@ def closing_home(folder, directory, evidence, refs):
 
 
 def receipt(evidence, closing):
+    _need(("spectator" in evidence) == ("second_defense" in evidence) == (defense.SPECTATOR in evidence))
     accounting = reconcile(evidence["initial"], evidence["result"], evidence["balances"],
                            evidence["defense"]["defense_total"])
     _need(all(evidence["defense"][k] == v for k, v in accounting.items())
@@ -168,9 +187,11 @@ def archive(session, root, evidence, refs):
         path = session.directory/f"adb-{i}.png"
         with path.open("xb") as stream:
             stream.write(raw)
-        defense.home(session.recognizer.recognize(path), refs["account"], evidence["balances"])
+        adb = session.recognizer.recognize(path)
+        defense.home(adb, refs["account"], final_balances(evidence, adb))
         session.check_device()
-        defense.home(session.observe(ARCHIVE), refs["account"], evidence["balances"])
+        native = session.observe(ARCHIVE)
+        defense.home(native, refs["account"], final_balances(evidence, native))
         session.check_device()
     closing = closing_home(folder, session.directory, evidence, refs)
     result = receipt(evidence, closing)
@@ -199,11 +220,12 @@ def archived(root, step, run):
     source = record["evidence"]["recovery_source"]
     _need(re.fullmatch("[a-f0-9]{64}", source))
     evidence.update(pending=campaign.digest(marker), recovery_source=source)
-    refs = defense.history(folder, evidence, image_at(last), defense.LOG_IDLE, completed=True)
+    refs = defense.history(folder, evidence, image_at(last), last_stage(folder), completed=True)
     name = record["closing"]["session"]
     _need(re.fullmatch(ARCHIVE+"-[0-9a-f]{32}", name))
     closing = closing_home(folder, folder/name, evidence, refs)
     _need(record == receipt(evidence, closing))
     return dict(failed=run, source=evidence["source"], receipt=campaign.digest(path), ended=closing["ended"],
-                searches=1, gold=recovery.PRICE, retained_cny=step["cny"], defense_home=evidence["balances"],
+                searches=1, gold=recovery.PRICE, retained_cny=step["cny"],
+                defense_home=evidence.get("second_defense", evidence)["balances"],
                 display=evidence["display"])
