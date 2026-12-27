@@ -438,13 +438,114 @@ def _unpaid_proof(root, run, reviewed, fingerprint):
                 originals=originals, home=digest(readonly/"events.jsonl"), retained_cny=slice_for("short-1")["cny"])
 
 
-def check_history(root, plan, reviewed, ai, fingerprint, old_cost, unpaid=None):
+def _failed_scout(root, step, run):
+    """Reconcile a paid pre-deployment scout failure without granting a pass."""
+    if not re.fullmatch(RUN, run) or step["games"] or step["strategy"] != "edrag_hybrid":
+        raise REFUSED("不支持该失败类型或阶段")
+    path = root/f"run-{run}.json"
+    log = root/run/"events.jsonl"
+    folder = root/f"review-{run}"
+    receipt, pending = folder/"receipt.json", folder/"single-pending.json"
+    review = read(receipt)
+    report = read(path)
+    proof = report["provenance"]
+    summary = proof["single_round"]
+    launch, trial = report["task_results"]
+    metrics = trial["metrics"]
+    deploy = metrics["deployment"]
+    initial, final = summary["initial"], summary["final"]
+    verify_ledger(metrics, summary)
+    if (report["run_id"] != run or report["events_path"] != str(log)
+            or report["mode"] != "live" or report["profile"] != "daily"
+            or report["failures"] != 1 or report["battles_completed"] != 0 or report["goals_completed"] != 0
+            or proof["errors"] or proof["hybrid_ai"]["records"] != []
+            or not re.fullmatch("[a-f0-9]{64}", proof["source_fingerprint_sha256"])
+            or summary["core_complete"] is not False or summary["completed"] != ["launch"]
+            or launch["task"] != "launch" or launch["status"] != "succeeded"
+            or (trial["task"], trial["status"], trial["reason"]) != ("trial", "failed", "Scout identity changed")
+            or metrics["deployment_error"] != trial["reason"] or metrics["strategy"] != step["strategy"]
+            or metrics["receipt_kind"] != "battle" or metrics["rounds_completed"] != 1
+            or metrics["returned_home"] is not True or metrics["inventory_reconciled"] is not True
+            or metrics["resources_before"] != initial or metrics["resources_after"] != final
+            or final != dict(initial, gold=initial["gold"]-PRICE)
+            or metrics["search_count"] != 1 or [s["search_cost_gold"] for s in metrics["searches"]] != [PRICE]
+            or metrics["search_cost_gold"] != PRICE or metrics["confirmed_search_cost_gold"] != PRICE
+            or metrics.get("battle_reward") or metrics.get("star_bonus")
+            or any(metrics[k] != 0 for k in ("stars", "percentage", "search_cost_elixir", "search_cost_dark_elixir"))
+            or deploy["completed"] is not False or deploy["actions"] != []
+            or any(deploy[k] != 0 for k in ("attempted_placements", "issued_placements", "deployed_units"))):
+        raise REFUSED("无法核实单次搜敌、零外发、未投放及自然回村")
+    home = review["home"]
+    if (read(pending) != dict(run=run, action="battle")
+            or review != dict(run=run, stage=step["stage"], passed=False, paid_searches=1,
+                              game_gold=PRICE, gems_spent=0, deployments=0, calls=0, completed=False,
+                              initial=initial, final=final, home=home, pending_sha256=digest(pending),
+                              events_sha256=digest(log), report_sha256=digest(path))
+            or len(home) != 2 or home[0]["sha256"] == home[1]["sha256"]):
+        raise REFUSED("独立收支凭据或归档记录不符")
+    for i, item in enumerate(home, 1):
+        image = folder/item["file"]
+        if (not re.fullmatch(rf"return-{i}-[0-9]+\.png", item["file"]) or image.resolve() != image
+                or digest(image) != item["sha256"]):
+            raise REFUSED("回村复核图不符")
+    events = [json.loads(line) for line in log.read_bytes().splitlines()]
+    taps = [e for e in events if e["kind"] == "tap"]
+    views = [e for e in events if e["kind"] == "observation"]
+    controls = [e for e in events if e["kind"] not in {
+        "observation", "single_checkpoint", "task_result", "session_connected",
+        "battle_candidate", "scout_camera_readiness"}]
+    kinds = ["tap", "input_prepared", "input_returned"]
+    if (events[0]["kind"] != "session_connected" or events[0]["client_version"] != "19.32.21"
+            or events[0]["transport"] != "mumu_native" or events[-1]["kind"] != "task_result"
+            or any(e["run"] != run for e in events) or any(a["time"] > b["time"] for a, b in zip(events, events[1:]))
+            or [e["kind"] for e in controls] != kinds*2 + ["search_reserved"] + kinds*2
+            or controls[6]["cost"] != PRICE or any(e["battle_id"] != metrics["battle_id"] for e in controls)
+            or [(e["scene"], e["reason"].split(":")[0]) for e in taps] != [
+                ("village", "Recognized attack"), ("search", "Recognized find_match_regular"),
+                ("training", "Recognized attack"), ("settlement", "Recognized return_home")]
+            or views[-1]["scene"] != "village" or views[-1]["observations"]["village_type"] != "home"
+            or not any(v["scene"] == "enemy_village" for v in views)):
+        raise REFUSED("侦察失败动作序列不符")
+    for i, tap in enumerate(taps, 1):
+        pos = 3*(i-1) + int(i > 2)
+        prepared, returned = controls[pos+1:pos+3]
+        view, = [v for v in views if v["frame"] == tap["frame"]]
+        if (view["scene"] != tap["scene"] or view["time"] > tap["time"] or returned["simulated"] is not False
+                or len(tap["point"]) != 2 or any((e["operation"], e["input_id"], e["point"])
+                    != ("tap", i, [2*n for n in tap["point"]]) for e in (prepared, returned))):
+            raise REFUSED("点击和回执不符")
+    return dict(failed=run, source=proof["source_fingerprint_sha256"], receipt=digest(receipt),
+                ended=events[-1]["time"], searches=1, gold=PRICE, retained_cny=step["cny"])
+
+
+def _replacement(root, step, run, reviewed, fingerprint):
+    failed = _failed_scout(root, step, run)
+    _check_sample(root, reviewed, fingerprint)
+    folder = root/f"readonly-{reviewed}"
+    log = folder/"events.jsonl"
+    events = [json.loads(line) for line in log.read_bytes().splitlines()]
+    if (not re.fullmatch("[a-f0-9]{64}", fingerprint) or failed["source"] == fingerprint
+            or [e["kind"] for e in events] != ["session_connected", "observation", "observation"]
+            or events[0]["time"] <= failed["ended"] or events[0]["client_version"] != "19.32.21"
+            or events[0]["transport"] != "mumu_native" or any(e["run"] != folder.name for e in events)
+            or any(v["scene"] != "village" or v["observations"]["village_type"] != "home"
+                   or v["frame"] != str(folder/f"frames/{i:05}-readonly.png")
+                   for i, v in enumerate(events[1:], 1))):
+        raise REFUSED("需用修复版重新只读核对主村")
+    return dict(prior=failed, plan=step, reviewed=reviewed, source=fingerprint, home=digest(log),
+                sample=digest(root/f"readonly-{reviewed}.json"))
+
+
+def check_history(root, plan, reviewed, ai, fingerprint, old_cost, unpaid=None, replace_failed=None):
     """Replay every previous receipt. No stage may be recreated, skipped or refunded."""
     stage = plan["stage"]
     index = STEPS.index(stage)
     if (root/"active.lock").exists() or (root.parent/"single-pending.json").exists():
         raise REFUSED("验收中断或仍有未决操作")
-    expected = set(STEPS[:index])
+    if replace_failed is not None and (unpaid is not None or not re.fullmatch(RUN, replace_failed)):
+        raise REFUSED("补测编号或模式无效")
+    stages = STEPS[:index + int(replace_failed is not None)]
+    expected = set(stages)
     intent = root/"short-1.continuation.json"
     resumed = root/"short-1.continued.json"
     retained = Decimal(0)
@@ -455,10 +556,10 @@ def check_history(root, plan, reviewed, ai, fingerprint, old_cost, unpaid=None):
         retained = Decimal(evidence["retained_cny"])
         expected = {"short-1"}
     elif intent.exists() or resumed.exists():
-        if index == 0:
+        if index == 0 and replace_failed is None:
             raise REFUSED("首场继续记录已存在，禁止重试")
         evidence = read(intent)
-        if evidence != _unpaid_proof(root, evidence["unpaid"], evidence["reviewed"], fingerprint):
+        if evidence != _unpaid_proof(root, evidence["unpaid"], evidence["reviewed"], evidence["source"]):
             raise REFUSED("未付费首场证据已变化")
         retained = Decimal(evidence["retained_cny"])
     for kind in ("reserved", "result"):
@@ -467,24 +568,57 @@ def check_history(root, plan, reviewed, ai, fingerprint, old_cost, unpaid=None):
     cost = old_cost + retained + Decimal(plan["cny"])
     previous = None
     current_done = False
-    for key in STEPS[:index]:
+    source = read(intent)["source"] if intent.exists() else None
+    used = set()
+    for key in stages:
         mark = read(root/f"{key}.reserved.json")
         step = slice_for(key, mark["games"])
         result = read(resumed if key == "short-1" and intent.exists() else root/f"{key}.result.json")
-        if (mark != step or result.get("passed") is not True or result["source"] != fingerprint
+        if mark != step or key == stage and step != plan:
+            raise REFUSED("阶段预占或补测计划不符")
+        while result.get("passed") is False:
+            failed = result.get("run")
+            if (not failed or not re.fullmatch(RUN, failed) or failed in used
+                    or result != dict(stage=key, passed=False, run=failed)):
+                raise REFUSED("失败记录缺失或重复")
+            claim = root/f"replacement-{failed}.json"
+            if key == stage and failed == replace_failed:
+                record = _replacement(root, step, failed, reviewed, fingerprint)
+            else:
+                record = read(claim)
+                if record != _replacement(root, step, failed, record["reviewed"], record["source"]):
+                    raise REFUSED("补测证据发生变化")
+            if source is not None and record["prior"]["source"] != source:
+                raise REFUSED("补测前源码不符")
+            source = record["source"]
+            cost += Decimal(step["cny"])
+            if key == stage and failed == replace_failed:
+                break
+            used.add(failed)
+            result = read(root/f"retested-{failed}.json")
+        if key == stage:
+            if result.get("passed") is not False or result.get("run") != replace_failed:
+                raise REFUSED("仅可补测指定阶段最后一次已核清的失败")
+            continue
+        if (result.get("passed") is not True or source is not None and result["source"] != source
                 or result != audit(root, step, result["run"])):
             raise REFUSED("前序凭据或版本不符")
+        source = result["source"]
         previous = result["run"]
         cost += Decimal(step["cny"])
         current_done |= step["games"] == "current"
-    if index == 0 and unpaid is None:
+    if (source is not None and source != fingerprint
+            or any({p.name for p in root.glob(f"{prefix}-*.json")} != {f"{prefix}-{run}.json" for run in used}
+                   for prefix in ("replacement", "retested"))):
+        raise REFUSED("前序版本不符，补测未完成或意外记录")
+    if index == 0 and unpaid is None and replace_failed is None:
         _check_sample(root, reviewed, fingerprint)
-    elif index and (not reviewed or previous != reviewed):
+    elif index and replace_failed is None and (not reviewed or previous != reviewed):
         raise REFUSED("需人工复核前一场并提交对应编号")
     if plan["games"] == "accept_one" and not current_done:
         raise REFUSED("需先完成并核清适合的已接挑战")
-    if (not cost.is_finite() or old_cost != Decimal("0.80") or cost > min(Decimal("20"), Decimal(str(ai.max_cost_cny)))
-            or plan["requests"] > ai.max_requests or 2*(index+1) > 48 or 2*(index+1)*PRICE > 86400):
+    if (not cost.is_finite() or old_cost != Decimal("0.80") or cost > min(Decimal("30"), Decimal(str(ai.max_cost_cny)))
+            or plan["requests"] > ai.max_requests):
         raise REFUSED("累计预算不足")
     return cost
 
@@ -538,10 +672,12 @@ def read_samples(session, root, run, check_home):
 
 
 def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, allow_games=False,
-        check_ledger=False, unpaid=None):
+        check_ledger=False, unpaid=None, replace_failed=None):
     from .daily import validate_routine_files
     from .clan_games_scene import Profile
     root = directory()
+    if replace_failed is not None and (unpaid is not None or stage not in STEPS or not (live or check_ledger)):
+        raise REFUSED("补测只允许对指定失败阶段单独核账或实机")
     if unpaid is not None and (stage != "short-1" or not (live or check_ledger)):
         raise REFUSED("未付费首场继续只用于该阶段的核账或实机")
     if check_ledger and live:
@@ -571,7 +707,7 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
             previous = historical(prior._campaign_directory())
             history = dict(old_cny=str(previous), old_searches=2, old_gold=3600)
             if stage in STEPS:
-                cost = check_history(root, plan, reviewed, ai, fingerprint, previous, unpaid)
+                cost = check_history(root, plan, reviewed, ai, fingerprint, previous, unpaid, replace_failed)
                 history["including_next_cny"] = str(cost)
         return dict(mode="dry-run", plan=plan, checks=check, history=history, device=False)
     if check["blockers"] or not fingerprint:
@@ -609,7 +745,7 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
             raise REFUSED("缺少与当期校准一致的读板记录")
     if plan["requests"]:
         prior._key(config.hybrid_ai, activity_only=not allow_scout)
-    cost = check_history(root, plan, reviewed, ai, fingerprint, old_cost, unpaid)
+    cost = check_history(root, plan, reviewed, ai, fingerprint, old_cost, unpaid, replace_failed)
     # Exclusive across processes even before runner creation. A crash leaves
     # this marker, a handled failure keeps the full reservation and result.
     lock = root/"active.lock"
@@ -617,7 +753,11 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
     result = dict(stage=stage, passed=False)
     try:
         result_path = root/f"{stage}.result.json"
-        if unpaid is None:
+        if replace_failed is not None:
+            prior._save(root/f"replacement-{replace_failed}.json",
+                        _replacement(root, plan, replace_failed, reviewed, fingerprint))
+            result_path = root/f"retested-{replace_failed}.json"
+        elif unpaid is None:
             prior._save(root/f"{stage}.reserved.json", plan)
         else:
             # Keep both original files unchanged. One exclusive intent consumes
@@ -654,6 +794,8 @@ def main(argv=None):
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--reviewed")
+    parser.add_argument("--replace-failed", metavar="FAILED_RUN",
+                        help="核清侦察失败后，凭修复版只读编号单独补测同一阶段")
     parser.add_argument("--continue-unpaid", dest="unpaid", metavar="FAILED_RUN",
                         help="仅限已核清零搜敌、零模型调用的首场菜单误停，保留原记录")
     parser.add_argument("--check-ledger", action="store_true")
@@ -664,7 +806,7 @@ def main(argv=None):
     try:
         result = run(args.stage, args.config, live=args.live, reviewed=args.reviewed,
                      games=args.games, allow_scout=args.allow_scout, allow_games=args.allow_games,
-                     check_ledger=args.check_ledger, unpaid=args.unpaid)
+                     check_ledger=args.check_ledger, unpaid=args.unpaid, replace_failed=args.replace_failed)
         print(json.dumps(result, ensure_ascii=False, default=str, indent=2))
         if args.check_ledger and result["checks"]["blockers"]:
             return 2
