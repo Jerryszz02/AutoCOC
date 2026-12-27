@@ -846,7 +846,8 @@ def _failed_scout(root, step, run):
     if review.get("kind") == "interrupted_defense":
         from .defense_review import archived
         return archived(root, step, run)
-    if review.get("kind") in ("returned_wizard_veto", "returned_zoom_deadline"):
+    from .returned_ground import KINDS
+    if review.get("kind") in KINDS:
         from .returned_ground import archived
         return archived(root, step, run)
     proof = report["provenance"]
