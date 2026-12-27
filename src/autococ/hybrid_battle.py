@@ -364,9 +364,16 @@ def _verify_active_clock(session, frame):
             or abs(min(g[0] for g in glyphs) + max(g[0]+g[2] for g in glyphs) - 440) > 54):
         return
     values, scores = [], []
-    for view in (crop, white):
+    gray = False
+    for index, view in enumerate((crop, white)):
         try:
             rows = reader(view)
+            if (index == 0 and len(rows) == 1 and 0 <= rows[0].confidence < .97
+                    and parse_countdown(rows[0].text) is None):
+                # Use luminance only when the colour read has no parseable
+                # time. Never vote away an existing value or a disagreement.
+                gray = True
+                rows = reader(cv2.cvtColor(view, cv2.COLOR_BGR2GRAY))
         except (OCRError, OSError, ValueError, cv2.error):
             return
         if len(rows) != 1 or not .97 <= rows[0].confidence <= 1:
@@ -379,7 +386,7 @@ def _verify_active_clock(session, frame):
     if values[0] != values[1] or old is not None and old <= 180 and old != values[0]:
         return
     proof = dict(source="active_clock_pair", frame=str(frame.screenshot_path), confidence=min(scores),
-                 seconds=values[0], scores=scores, roi=[1060, 66, 1500, 166])
+                 seconds=values[0], scores=scores, grayscale=gray, roi=[1060, 66, 1500, 166])
     session.event("hybrid_timer_verified", **proof)
     hud.update(countdown_seconds=values[0], countdown_evidence=proof)
 

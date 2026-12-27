@@ -335,7 +335,7 @@ def test_local_funnel_needs_target_loss_and_excludes_smoke():
 
 
 @pytest.mark.parametrize("fault", ["none", "different", "weak", "zero", "strong", "conflict", "other",
-                                    "unbound", "missing", "edge", "stale", "no_reader"])
+                                    "unbound", "missing", "edge", "stale", "no_reader", "gray", "gray_conflict"])
 def test_current_active_timer_pair_is_local_and_conservative(monkeypatch, fault):
     from autococ import images
     from autococ.ocr import OCRText
@@ -365,14 +365,20 @@ def test_current_active_timer_pair_is_local_and_conservative(monkeypatch, fault)
     events, views = [], []
     def read(view):
         views.append(view.ndim)
+        if fault.startswith("gray"):
+            if len(views) == 1:
+                return [OCRText("unreadable", .93)]
+            if fault == "gray_conflict" and len(views) == 3:
+                return [OCRText("2分58秒", .99)]
         return [OCRText("2分59秒" if fault == "different" and view.ndim == 2 else "3分0秒",
                         .96 if fault == "weak" else .99)]
     provider = SimpleNamespace(recognize_line_image=read if fault != "no_reader" else None)
     current = SimpleNamespace(client_version="19.32.21", recognizer=SimpleNamespace(provider=provider),
                               event=lambda name, **kw: events.append(name))
     h._verify_active_clock(current, f)
-    if fault in {"none", "missing"}:
-        assert views == [3, 2] and events == ["hybrid_timer_verified"]
+    if fault in {"none", "missing", "gray"}:
+        assert views == ([3, 2, 2] if fault == "gray" else [3, 2])
+        assert events == ["hybrid_timer_verified"]
         assert hud["countdown_seconds"] == 180
         assert hud["countdown_evidence"]["source"] == "active_clock_pair"
     else:
