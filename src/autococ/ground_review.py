@@ -93,8 +93,8 @@ def ground_sequence(root, run, metrics, views, controls):
     require(selected["unit"] == card["unit_id"] == "electro_dragon" and selected["frame"] == names[3])
     battle._confirm_card(session, edge, card, 10, selected=True)
     reference = battle.image_at(edge.screenshot_path)
-    options = battle.line_options(reference)
     entry = deploy["advice"]["entry"]
+    options = battle.boundary_options(reference, edge.screenshot_path, entry, deploy.get("boundary_scan"))
     require(type(entry) is list and 1 <= len(entry) <= 2 and len(set(entry)) == len(entry)
             and set(entry) <= {"A", "B"} and list(options) == deploy["boundary_candidates"])
     direction = next((d for d in entry if d in options and battle._valid_line(d, options[d])), None)

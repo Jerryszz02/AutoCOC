@@ -174,6 +174,7 @@ def _review_flanks(options, rejected, final):
     if final is not None:
         prior = (final.get("advice") or {}).get("entry")
         found = final.get("boundary_candidates")
+        require(rejected.get("boundary_scan") == final.get("boundary_scan"))
         require(not recorded or (recommended == prior and detected == found))
         recommended, detected = prior, found
     require(type(recommended) is list and 1 <= len(recommended) <= 2
@@ -398,7 +399,6 @@ def scout_sequence(root, run, metrics, views, controls):
         _paired_read(audit, first, scout, zoom+[edge])
         battle._same_opponent(scout, edge)
         require(battle._motion(before, edge) and selected_card_bbox(edge.screenshot_path, card["bbox"]) is not None)
-        options = battle.line_options(battle.image_at(edge.screenshot_path))
         if failed_heading:
             from .combat import _candidate_identity
             # The post-selection comparison already succeeded above. Ensure
@@ -411,10 +411,13 @@ def scout_sequence(root, run, metrics, views, controls):
                                                            gesture_count=len(zoom_names))
                     and deployment["zoom_probes"] == probes)
             continue
+        require("boundary_scan" not in rejected or rejected["boundary_scan"] == battle.BOUNDARY_SCAN)
+        options = battle.boundary_options(battle.image_at(edge.screenshot_path), edge.screenshot_path,
+                                          rejected.get("recommended"), rejected.get("boundary_scan"))
         _review_flanks(options, rejected, deployment if i == len(searches) else None)
         veto = audit.take("battle_preflight_rejected")
-        require(all(veto[k] == v for k, v in rejected.items()))
-        require(all((k in veto) == (k in rejected) for k in ("recommended", "detected")))
+        require(all(k in veto and veto[k] == v for k, v in rejected.items()))
+        require(all((k in veto) == (k in rejected) for k in ("recommended", "detected", "boundary_scan")))
         if i < len(searches):
             retry = _retry_frame(audit, first, scout, before, zoom+[edge])
             audit.reserve(i+1)

@@ -557,8 +557,10 @@ def _first_card_receipt(root, run, deploy, controls, views, zoom):
         battle._same_opponent(base, frame, active=frame is after)
         battle._motion(base, frame)
         battle._clear_view(frame)
+    options = battle.boundary_options(battle.image_at(before.screenshot_path), before.screenshot_path,
+                                      deploy["advice"]["entry"], deploy.get("boundary_scan"))
     if (card["bbox"] != action["card_bbox"]
-            or battle.line_options(battle.image_at(before.screenshot_path)).get(deploy["direction"]) != deploy["line"]):
+            or options.get(deploy["direction"]) != deploy["line"]):
         raise REFUSED("投放前地图或兵卡无法复核")
     battle._confirm_card(check, before, card, 10, selected=True)
     battle._confirm_card(check, after, card, 9, selected=True)
