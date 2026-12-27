@@ -531,6 +531,17 @@ class ScreenshotRecognizer:
         startup_logo = self._startup_logo(path) if scene == SCENE_UNKNOWN and not account_claim_visible else None
         if startup_logo is not None:
             scene, confidence, reasons = SCENE_STARTING, 0.65, ["supercell_startup_logo"]
+        # The active challenge also says "放弃". Its pale detail card is not
+        # an enemy map. Only a complete board and detail match may veto the
+        # battle classifier. This does not authorize any interaction.
+        if (self.client_version == "19.32.21" and scene in {SCENE_ENEMY_VILLAGE, SCENE_BATTLE}
+                and any(normalize_label(t.text) == "部落竞赛" for t in texts)):
+            from .clan_games_scene import observed_detail
+            candidate = SceneSnapshot(SCENE_UNKNOWN, 0, path, {
+                "source_resolution": list(resolution), "baseline_resolution": list(self.baseline_resolution),
+                "ocr": [asdict(t) for t in texts]})
+            if observed_detail(candidate):
+                scene, confidence, reasons = SCENE_UNKNOWN, 0.0, ["active_games_detail_over_home"]
         cloud_cover = None
         if scene in {SCENE_ENEMY_VILLAGE, SCENE_BATTLE}:
             from .terrain import measure_cloud_cover
