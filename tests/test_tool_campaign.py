@@ -53,6 +53,51 @@ def test_unusable_reply_requires_a_fully_accounted_unused_ticket(key, bad):
         c._unused_amount_response(call, deploy, metrics)
 
 
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("fault", ["", "old", "message", "missing", "wrong_part", "wrong_code", "response",
+                                   "sequence", "unpriced", "spent", "cancelled", "late", "advice", "skip"])
+def test_direct_rejection_charges_the_last_call_without_advice(count, fault):
+    from autococ.deepseek_protocol import RULE_VERSION
+    metrics = dict(battle_id="test", deployment_error=c.BAD_REPLY, search_count=count)
+    call = dict(battle_id="test", kind="battle", sequence=count, opponent=2-count, rules=RULE_VERSION,
+                outcome="invalid response", phase="parse", http_status=200, transport_started=True,
+                prompt_tokens=600, completion_tokens=25, estimated_cny=.0014, reserved_cny=.05,
+                prepared_ms=2000, first_body_ms=3800, elapsed_ms=4000, window_ms=7200,
+                rejected_part="schema", schema_rejection="entry_unknown")
+    deploy = dict(strategy="edrag_hybrid", request_sec=.2, decision_window_sec=7., actions=[],
+                  completed=False, verified=False, offensive_actions=0, attempted_placements=0,
+                  issued_placements=0, deployed_units=0, spells_used=0, hero_abilities=0, siege_deployed=0)
+    if fault in ("old", "message", "missing"):
+        del call["schema_rejection"]
+    if fault == "missing":
+        del call["rejected_part"]
+    if fault in ("wrong_part", "message"):
+        call["rejected_part"] = "message"
+    if fault == "wrong_code":
+        call["schema_rejection"] = "external"
+    if fault == "response":
+        call["phase"] = "transport_unknown"
+    if fault == "sequence":
+        call["sequence"] = 3-count
+    if fault == "unpriced":
+        call["estimated_cny"] = 0
+    if fault == "cancelled":
+        call["outcome"] = "cancelled"
+    if fault == "spent":
+        deploy["attempted_placements"] = 1
+    if fault == "late":
+        call["elapsed_ms"] = 6900
+    if fault == "advice":
+        deploy["advice"] = {}
+    if fault == "skip":
+        metrics["deployment_error"] = c.MODEL_SKIP
+    if fault in ("", "old", "message"):
+        c._discarded_reply(call, deploy, metrics)
+    else:
+        with pytest.raises(c.REFUSED):
+            c._discarded_reply(call, deploy, metrics)
+
+
 @pytest.fixture
 def config(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(tmp_path))

@@ -19,7 +19,7 @@ from .ground_review import GROUND_VETO, check_support, ground_sequence, support_
 from .hybrid_battle import verified_hybrid_battle
 from .preflight import offline
 from .queue_lock import live_guard
-from .scout_review import AMOUNT_DISPUTE, HEADER_CHANGED, MISSING_CLOCK, MODEL_SKIP, NO_LINE, scout_sequence
+from .scout_review import AMOUNT_DISPUTE, BAD_REPLY, HEADER_CHANGED, MISSING_CLOCK, MODEL_SKIP, NO_LINE, scout_sequence
 from .routine_config import TaskSpec, GoalConfig, RoutineConfig
 from .single_round import (PRICE, ROOT, ROSTER, SingleRunner, RoundSession, inventory,
                            prepare_queue, verified_battle)
@@ -485,10 +485,24 @@ def _scout_call(records, deploy, metrics, *, offensive_actions=0):
 
 def _unused_amount_response(call, deploy, metrics):
     """Account for a discarded final reply. It cannot supply a decision or a pass."""
-    from .deepseek_protocol import RULE_VERSION
+    if metrics["deployment_error"] != AMOUNT_DISPUTE or metrics["search_count"] != 2:
+        raise REFUSED("侦察资源争议与未采纳回包不符")
+    _discarded_reply(call, deploy, metrics)
 
-    if (metrics["deployment_error"] != AMOUNT_DISPUTE or metrics["search_count"] != 2
-            or call["sequence"] != 2 or call["opponent"] != 0 or call["kind"] != "battle"
+
+def _discarded_reply(call, deploy, metrics):
+    """Check a fully received but unusable reply. Never interpret it as a skip."""
+    from .deepseek_protocol import RULE_VERSION, SCOUT_REJECTIONS
+
+    count = metrics["search_count"]
+    direct = metrics["deployment_error"] == BAD_REPLY
+    if (type(count) is not int or count not in (1, 2)
+            or not direct and (metrics["deployment_error"] != AMOUNT_DISPUTE or count != 2)
+            or direct and call.get("rejected_part") not in ("message", "schema")
+            or "schema_rejection" in call and (call.get("rejected_part") != "schema"
+                                               or call["schema_rejection"] not in SCOUT_REJECTIONS)
+            or type(call["sequence"]) is not int or type(call["opponent"]) is not int
+            or call["sequence"] != count or call["opponent"] != 2-count or call["kind"] != "battle"
             or call["battle_id"] != metrics["battle_id"] or call["rules"] != RULE_VERSION
             or call["outcome"] != "invalid response" or call["phase"] != "parse"
             or "rejected_part" in call and call["rejected_part"] not in {"message", "schema"}
@@ -840,7 +854,7 @@ def _failed_scout(root, step, run):
     disputed = trial["reason"] == AMOUNT_DISPUTE
     zoom_dispute = disputed and "minimum_zoom" not in deploy
     heading = trial["reason"] == HEADER_CHANGED and "minimum_zoom" not in deploy
-    sequence = zoom_dispute or trial["reason"] in (MISSING_CLOCK, NO_LINE, MODEL_SKIP) or (
+    sequence = zoom_dispute or trial["reason"] in (MISSING_CLOCK, NO_LINE, MODEL_SKIP, BAD_REPLY) or (
         trial["reason"] == HEADER_CHANGED and not heading)
     count = metrics["search_count"] if sequence or support else 1
     if type(count) is not int or count not in (1, 2):
@@ -918,9 +932,10 @@ def _failed_scout(root, step, run):
             raise REFUSED("未核清已投放的批次与后续落点遮挡")
         return result
     if sequence:
-        discarded = zoom_dispute and records[-1]["outcome"] == "invalid response"
+        invalid = trial["reason"] == BAD_REPLY
+        discarded = invalid or zoom_dispute and records[-1]["outcome"] == "invalid response"
         if discarded:
-            _unused_amount_response(records[-1], deploy, metrics)
+            _discarded_reply(records[-1], deploy, metrics)
         for record in records[:-1] if discarded else records:
             _scout_call([record], deploy, metrics)
         if ([r["sequence"] for r in records] != list(range(1, count+1))
@@ -934,6 +949,8 @@ def _failed_scout(root, step, run):
             raise REFUSED("选边、侦察或换对手凭据不符")
         if trial["reason"] == MODEL_SKIP and metrics.get("preflight_retry_error") != MISSING_CLOCK:
             return dict(result, skipped=True)
+        if invalid:
+            return dict(result, rejected_reply=True)
         if discarded:
             return dict(result, discarded_response=True)
         return dict(result, no_lines=trial["reason"] == NO_LINE)
@@ -1010,7 +1027,8 @@ def _replacement(root, step, run, reviewed, fingerprint):
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
     if (not re.fullmatch("[a-f0-9]{64}", fingerprint)
             or (failed["source"] == fingerprint and not (
-                failed.get("no_lines") or failed.get("home_only") or failed.get("skipped") or failed.get("network_only")))
+                failed.get("no_lines") or failed.get("home_only") or failed.get("skipped")
+                or failed.get("network_only") or failed.get("rejected_reply")))
             or [e["kind"] for e in events] != ["session_connected", "observation", "observation"]
             or events[0]["time"] <= failed["ended"] or events[0]["client_version"] != "19.32.21"
             or events[0]["transport"] != "mumu_native" or any(e["run"] != folder.name for e in events)

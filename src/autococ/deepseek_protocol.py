@@ -72,16 +72,40 @@ def parse(response):
     return decode(message["content"])
 
 
-def _battle(answer, directions, zones):
-    require(set(answer) == {"entry", "threat", "reason"})
+SCOUT_REJECTIONS = frozenset({"fields", "entry_type", "entry_duplicate", "entry_unknown",
+                              "threat_type", "threat_duplicate", "threat_unknown", "reason", "skip"})
+
+
+class InvalidScoutAdvice(ValueError):
+    def __init__(self, code):
+        super().__init__("Invalid vision data")
+        self.code = code
+
+
+def scout_rejection(answer, directions, zones):
+    """Return a local code only. Do not retain any response keys or values."""
+    if type(answer) is not dict or set(answer) != {"entry", "threat", "reason"}:
+        return "fields"
     for key, allowed in (("entry", directions), ("threat", zones)):
         values = answer[key]
-        require(type(values) is list and len(values) == len(set(values))
-                and all(value in allowed for value in values))
+        if type(values) is not list or any(type(v) is not str for v in values):
+            return key+"_type"
+        if len(values) != len(set(values)):
+            return key+"_duplicate"
+        if not all(value in allowed for value in values):
+            return key+"_unknown"
     if answer["entry"]:
-        require(answer["reason"] in ("avoid_sweeper", "chain", "core", "funnel"))
-    else:
-        require(not answer["threat"] and answer["reason"] == "skip")
+        if answer["reason"] not in ("avoid_sweeper", "chain", "core", "funnel"):
+            return "reason"
+    elif answer["threat"] or answer["reason"] != "skip":
+        return "skip"
+    return None
+
+
+def _battle(answer, directions, zones):
+    code = scout_rejection(answer, directions, zones)
+    if code is not None:
+        raise InvalidScoutAdvice(code)
     return answer
 
 
