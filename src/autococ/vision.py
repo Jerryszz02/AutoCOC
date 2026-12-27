@@ -1474,17 +1474,26 @@ class ScreenshotRecognizer:
                 read_line = getattr(self.provider, "recognize_line", None)
                 if read_line is not None:
                     native_roi = scale_box(roi, from_resolution=(1280, 720), to_resolution=resolution)
+                    lines = read_line(path, native_roi)
                     candidates = [self._baseline_result(item, resolution) for item in
-                                  filter_ocr_results(read_line(path, native_roi), max(0.9, self.ocr_config.confidence_threshold))
+                                  filter_ocr_results(lines, max(0.9, self.ocr_config.confidence_threshold))
                                   if math.isfinite(item.confidence) and item.confidence <= 1
                                   and parse_resource_number(item.text) is not None]
                     source = "line_roi"
+                    # Background artwork can add letters beyond the last digit.
+                    # Nominate the row only. All three digit strings must agree.
+                    if (verify_native and not candidates and len(lines) == 1
+                            and max(.80, self.ocr_config.confidence_threshold) <= lines[0].confidence < .90
+                            and re.fullmatch(r"[1-9][0-9]{3,8}[^\W\d_]{1,2}", lines[0].text.strip())):
+                        candidates = [self._baseline_result(lines[0], resolution)]
+                        source = "line_with_suffix"
             # Conflicting readings or separated digit fragments remain unknown;
             # neither magnitude nor OCR confidence determines which is the loot.
             if len(candidates) == 1:
                 item = candidates[0]
                 detail = {}
-                if source != "line_roi":
+                cropped = source in {"line_roi", "line_with_suffix"}
+                if not cropped:
                     box = scale_box(item.bbox, from_resolution=self.baseline_resolution, to_resolution=(1280, 720))
                     if box[0] > roi[0] + 10:
                         continue
@@ -1492,7 +1501,11 @@ class ScreenshotRecognizer:
                     box = (roi[0], roi[1]-2, roi[2], roi[3]+5)
                 if verify_native and (source != "full_ocr" or item.confidence < .95):
                     detail["original"] = dict(asdict(item), source=source)
-                    confirmed = self._confirm_scout_amount(native, box, item, trim=source == "line_roi")
+                    confirmed = self._confirm_scout_amount(native, box, item, trim=cropped)
+                    if (confirmed is not None and source == "line_with_suffix"
+                            and (confirmed[0].confidence < .98
+                                 or confirmed[0].text != re.sub(r"\D", "", item.text))):
+                        confirmed = None
                     if confirmed is None:
                         # A disputed dark-elixir value must not become a
                         # missing optional amount and bypass opponent checks.

@@ -177,6 +177,29 @@ class EnemyResourceTests(unittest.TestCase):
                 self.assertEqual(values["dark_elixir"], 12304 if amount == "12304" else None)
                 self.assertEqual(evidence["dark_elixir"]["original"]["source"], "line_roi")
 
+    def test_clutter_after_digits_requires_three_matching_reads(self):
+        self.weak_scout(confidence=.99)
+        for wide, confidence, narrow, quality, accepted in [
+            ("12304ab", .81, "12304", .99, True),
+            ("12304ab", .81, "12305", .99, False),
+            ("12304ab", .81, "12304", .97, False),
+            ("12304ab", .79, "12304", .99, False),
+            ("12304ab", .91, "12304", .99, False),
+            ("12304ab5", .81, "12304", .99, False),
+            ("12304.5", .81, "12304", .99, False),
+            ("12304abc", .81, "12304", .99, False),
+        ]:
+            with self.subTest(wide=wide, narrow=narrow, confidence=confidence, quality=quality):
+                self.provider.recognize_line.side_effect = lambda _, box: (
+                    [OCRText(wide, confidence, box)] if box[1] == 344 else [])
+                self.provider.recognize_line_image.side_effect = [[OCRText(narrow, quality)]] * 2
+                values, evidence = self.recognizer._enemy_resources(self.path, [], (2560, 1440), scout=True)
+                self.assertEqual(values["dark_elixir"], 12304 if accepted else None)
+                if accepted:
+                    self.assertEqual(evidence["dark_elixir"]["original"]["source"], "line_with_suffix")
+                if narrow != "12304" or quality < .98:
+                    self.assertEqual(evidence["dark_elixir"]["source"], "unverified_scout_amount")
+
     def test_inspected_live_frame_and_recorded_ocr_regression(self):
         run = ROOT / "reports/20260923-012829-323923-b0c8cf92"
         path = run / "frames/00010-battle-candidate.png"

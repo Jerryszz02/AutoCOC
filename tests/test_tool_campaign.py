@@ -403,7 +403,7 @@ NEXT = "d"*32
 FIXED = "c"*64
 
 
-def paid_scout(root, fault=""):
+def paid_scout(root, fault="", *, selected=False):
     unpaid_menu(root)
     step = c.slice_for("short-1")
     save = c.prior._save
@@ -434,6 +434,15 @@ def paid_scout(root, fault=""):
         metrics.update({prefix+k: 0 for k in amounts})
     proof = dict(errors={}, source_fingerprint_sha256=SOURCE, single_round=summary,
                  hybrid_ai=dict(records=[{}] if fault == "model" else []))
+    if selected:
+        proof["hybrid_ai"]["records"] = [dict(
+            kind="battle", outcome="ok", phase="validated", http_status=200,
+            transport_started=True, battle_id="one", reserved_cny=.05, prepared_ms=30,
+            elapsed_ms=300 if fault == "late" else 120, window_ms=250)]
+        deploy.update(strategy="edrag_hybrid", offensive_actions=0, spells_used=0, hero_abilities=0,
+                      siege_deployed=0, advice=dict(entry=["B", "A"]), decision_sec=1, decision_window_sec=12,
+                      minimum_zoom=dict(verified=True, gesture_count=1, frame="zoom"),
+                      zoom_probes=[dict(frame="zoom", converged=True)])
     tasks = [dict(task="launch", status="succeeded"), dict(task="trial", status="failed", reason=reason, metrics=metrics)]
     save(report, dict(run_id=PAID, events_path=str(log), mode="live", profile="daily", failures=1,
                       goals_completed=0, battles_completed=0, provenance=proof, task_results=tasks))
@@ -445,6 +454,24 @@ def paid_scout(root, fault=""):
             rows.append(dict(kind="search_reserved", cost=1800))
         if i == 4:
             rows.append(dict(kind="observation", scene="enemy_village", frame="scout"))
+            if selected:
+                gesture = dict(input_id=4, operation="zoom_out", point=None)
+                slots = [dict(kind="troop", unit_id=k, count=n, point=[60+100*j, 650])
+                         for j, (k, n) in enumerate(c.ROSTER)]
+                selection = dict(input_id=5, operation="tap", point=[120, 1300])
+                if fault == "wrong_card":
+                    slots[0]["point"] = [45, 650]
+                rows.extend([dict(kind="input_prepared", **gesture),
+                             dict(kind="input_returned", simulated=fault == "simulated", **gesture),
+                             dict(kind="observation", scene="enemy_village", frame="zoom",
+                                  observations=dict(battle=dict(slots=slots))),
+                             dict(kind="zoom_observed", frame="zoom", converged=fault != "unstable"),
+                             dict(kind="line_minimum_zoom", frame="zoom", verified=True, gesture_count=1),
+                             dict(kind="tap", scene="enemy_village", frame="zoom",
+                                  reason="Reveal hybrid troop boundary", point=[60, 650]),
+                             dict(kind="input_prepared", **selection),
+                             dict(kind="input_returned", simulated=False, **selection)])
+                i = 6
         sig = dict(input_id=i, operation="tap", point=[20, 40])
         rows.extend([dict(kind="observation", scene=scene, frame=str(i)),
                      dict(kind="tap", scene=scene, frame=str(i), reason="Recognized "+reason+": x", point=[10, 20]),
@@ -467,7 +494,7 @@ def paid_scout(root, fault=""):
         image.write_bytes(bytes([i]))
         home.append(dict(file=image.name, sha256=c.digest(image)))
     save(review/"receipt.json", dict(run=PAID, stage="short-1", passed=False, completed=False,
-         paid_searches=1, game_gold=1800, gems_spent=0, deployments=0, calls=0, report_sha256=c.digest(report),
+         paid_searches=1, game_gold=1800, gems_spent=0, deployments=0, calls=int(selected), report_sha256=c.digest(report),
          events_sha256=c.digest(log), pending_sha256=c.digest(pending), initial=before, final=after, home=home))
     if fault == "changed":
         image.write_bytes(b"changed")
@@ -488,6 +515,17 @@ def test_reject_incomplete_paid_review(config, fault):
     plan = paid_scout(root, fault)
     with pytest.raises(c.REFUSED):
         c.check_history(root, plan, NEXT, AI, FIXED, Decimal(".80"), replace_failed=PAID)
+
+
+@pytest.mark.parametrize("fault", ["", "late", "wrong_card", "simulated", "unstable", "placed", "unknown"])
+def test_only_confirmed_zoom_and_card_selection_can_precede_scout_failure(config, fault):
+    root = c.directory()
+    plan = paid_scout(root, fault, selected=True)
+    if not fault:
+        assert c.check_history(root, plan, NEXT, AI, FIXED, Decimal(".80"), replace_failed=PAID) == Decimal("1.10")
+    else:
+        with pytest.raises(c.REFUSED):
+            c.check_history(root, plan, NEXT, AI, FIXED, Decimal(".80"), replace_failed=PAID)
 
 
 def test_paid_review_retains_every_reservation_and_is_single_use(config, monkeypatch):
