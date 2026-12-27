@@ -14,6 +14,7 @@ from uuid import uuid4
 from . import hybrid_acceptance as prior
 from .config import load_config
 from .deepseek_client import RESERVE_CNY
+from .ground_review import GROUND_VETO, ground_sequence
 from .hybrid_battle import verified_hybrid_battle
 from .preflight import offline
 from .queue_lock import live_guard
@@ -439,7 +440,7 @@ def _unpaid_proof(root, run, reviewed, fingerprint):
                 originals=originals, home=digest(readonly/"events.jsonl"), retained_cny=slice_for("short-1")["cny"])
 
 
-def _scout_call(records, deploy, metrics):
+def _scout_call(records, deploy, metrics, *, offensive_actions=0):
     """Check the response even if a local veto prevented consuming the advice."""
     if len(records) != 1:
         raise REFUSED("侦察调用次数不符")
@@ -449,9 +450,9 @@ def _scout_call(records, deploy, metrics):
             or call["battle_id"] != metrics["battle_id"] or Decimal(str(call["reserved_cny"])) != RESERVE_CNY
             or not 0 <= call["prepared_ms"] <= call["elapsed_ms"] < call["window_ms"]
             or not 0 < deploy["decision_window_sec"] <= 25
-            or deploy["strategy"] != "edrag_hybrid" or deploy["offensive_actions"] != 0
+            or deploy["strategy"] != "edrag_hybrid" or deploy["offensive_actions"] != offensive_actions
             or deploy["spells_used"] or deploy["hero_abilities"] or deploy["siege_deployed"]):
-        raise REFUSED("选边调用或零投放核验失败")
+        raise REFUSED("选边调用或投放次数核验失败")
 
 
 def _scout_selection(records, deploy, metrics, events):
@@ -643,6 +644,7 @@ def _failed_scout(root, step, run):
     initial, final = summary["initial"], summary["final"]
     records = proof["hybrid_ai"]["records"]
     first_tap = trial["reason"] == "Active hybrid timer not verified"
+    ground = trial["reason"] == GROUND_VETO
     disputed = trial["reason"] == "Unconfirmed scout resource reading"
     heading = trial["reason"] == "Opponent changed"
     sequence = trial["reason"] in (MISSING_CLOCK, NO_LINE)
@@ -650,7 +652,7 @@ def _failed_scout(root, step, run):
     if type(count) is not int or count not in (1, 2):
         raise REFUSED("搜敌次数不符")
     charge = count * PRICE
-    attempts = int(first_tap)
+    attempts = 2 if ground else int(first_tap)
     verify_ledger(metrics, summary)
     if (report["run_id"] != run or report["events_path"] != str(log)
             or report["mode"] != "live" or report["profile"] != "daily"
@@ -660,20 +662,20 @@ def _failed_scout(root, step, run):
             or summary["core_complete"] is not False or summary["completed"] != ["launch"]
             or launch["task"] != "launch" or launch["status"] != "succeeded"
             or (trial["task"], trial["status"]) != ("trial", "failed")
-            or (not (first_tap or disputed or heading or sequence) and trial["reason"] != "Scout identity changed")
-            or ((first_tap or disputed or heading or sequence) and len(records) != count)
+            or (not (attempts or disputed or heading or sequence) and trial["reason"] != "Scout identity changed")
+            or ((attempts or disputed or heading or sequence) and len(records) != count)
             or metrics["deployment_error"] != trial["reason"] or metrics["strategy"] != step["strategy"]
             or metrics["receipt_kind"] != "battle" or metrics["rounds_completed"] != 1
             or metrics["returned_home"] is not True or metrics["inventory_reconciled"] is not True
             or metrics["resources_before"] != initial or metrics["resources_after"] != final
-            or not first_tap and final != dict(initial, gold=initial["gold"]-charge)
+            or not attempts and final != dict(initial, gold=initial["gold"]-charge)
             or metrics["search_count"] != count or [s["search_cost_gold"] for s in metrics["searches"]] != [PRICE]*count
             or metrics["search_cost_gold"] != charge or metrics["confirmed_search_cost_gold"] != charge
             or metrics.get("battle_reward") or metrics.get("star_bonus")
             or any(metrics[k] != 0 for k in ("stars", "search_cost_elixir", "search_cost_dark_elixir"))
-            or not 0 <= metrics["percentage"] < 50 or not first_tap and metrics["percentage"] != 0
+            or not 0 <= metrics["percentage"] < 50 or not attempts and metrics["percentage"] != 0
             or deploy["completed"] is not False or len(deploy["actions"]) != attempts
-            or deploy["deployed_units"] != 0
+            or deploy["deployed_units"] != (2 if ground else 0)
             or any(deploy[k] != attempts for k in ("attempted_placements", "issued_placements"))):
         raise REFUSED("无法核实单次搜敌、投放次数及自然回村")
     home = review["home"]
@@ -682,6 +684,8 @@ def _failed_scout(root, step, run):
         extra["heading"] = review["heading"]
     if sequence:
         extra["scout_frames"] = review["scout_frames"]
+    if ground:
+        extra["ground_frames"] = review["ground_frames"]
     if (read(pending) != dict(run=run, action="battle")
             or review != dict(run=run, stage=step["stage"], passed=False, paid_searches=count,
                               game_gold=charge, gems_spent=0, deployments=attempts, calls=len(records), completed=False,
@@ -709,6 +713,12 @@ def _failed_scout(root, step, run):
         raise REFUSED("侦察失败会话证据不符")
     result = dict(failed=run, source=proof["source_fingerprint_sha256"], receipt=digest(receipt),
                   ended=events[-1]["time"], searches=count, gold=charge, retained_cny=step["cny"])
+    if ground:
+        _scout_call(records, deploy, metrics, offensive_actions=2)
+        if (records[0]["sequence"] != 1 or records[0]["opponent"] != 1
+                or review["ground_frames"] != ground_sequence(root, run, metrics, views, controls)):
+            raise REFUSED("未核清两端投放与后续落点遮挡")
+        return result
     if sequence:
         for record in records:
             _scout_call([record], deploy, metrics)

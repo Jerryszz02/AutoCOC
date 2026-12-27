@@ -66,18 +66,23 @@ class Evidence:
         row = self.take("search_reserved")
         require((row["cost"], row["total"], row["remaining"]) == (PRICE, index*PRICE, 2-index))
 
-    def scout(self, name):
+    def snapshot(self, name, scene):
         view = self.views[name]
         path = Path(name)
-        require(view["time"] >= self.last and view["scene"] == "enemy_village" and .8 <= view["confidence"] <= 1)
+        require(view["time"] >= self.last and view["scene"] == scene and .8 <= view["confidence"] <= 1)
         require(path.parent == self.folder and path.resolve() == path and path.is_file())
         self.last = view["time"]
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         require(digest not in self.hashes)
         self.hashes.append(digest)
         snap = SceneSnapshot(view["scene"], view["confidence"], path, view["observations"])
-        require(snap.observations["battle"]["phase"] == "scout" and not snap.observations.get("repeated_pixels"))
+        require(not snap.observations.get("repeated_pixels"))
         battle._clear_view(snap)
+        return snap
+
+    def scout(self, name):
+        snap = self.snapshot(name, "enemy_village")
+        require(snap.observations["battle"]["phase"] == "scout")
         battle._roster(snap)
         return snap
 

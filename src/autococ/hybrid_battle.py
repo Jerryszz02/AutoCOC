@@ -14,7 +14,7 @@ from uuid import uuid4
 from .battle_vision import BattleObserver, selected_card_bbox
 from .deployment import _minimum_zoom_motion, _remaining, _verified_line_card_reading
 from .errors import DeploymentError, FlowError, OCRError
-from .hybrid_battle_map import flank_boxes, flank_state, image_at, line_options, validate_ground
+from .hybrid_battle_map import ObscuredGrass, flank_boxes, flank_state, image_at, line_options, validate_ground
 from .prepared_battle import _remaining_seconds
 from .single_round import PRICE, ROSTER, verify_toolbar
 from .terrain import measure_camera_motion, measure_cloud_cover
@@ -733,12 +733,12 @@ class _Attack:
     def funnel(self):
         consecutive = 0
         observations = self.receipt["flank_observations"] = []
-        started = time.monotonic()
+        self.funnel_started = time.monotonic()
         while True:
             image = self.active("flanks")
             _confirm_card(self.session, self.frame, self.cards[0], 8, selected=True)
             states = [flank_state(self.reference, image, box) for box in self.boxes]
-            elapsed = time.monotonic() - started
+            elapsed = time.monotonic() - self.funnel_started
             observations.append({"frame": str(self.frame.screenshot_path), "states": states, "elapsed_sec": elapsed})
             consecutive = consecutive + 1 if states == ["cleared", "cleared"] else 0
             if elapsed >= OBSERVE_SEC:
@@ -749,6 +749,33 @@ class _Attack:
                 return image
             self.check(8)
             time.sleep(.35)
+
+    def recheck_ground(self, number, card, old, points, deadline):
+        """One observation, on the original line and the original input deadline."""
+        session, before = self.session, self.frame
+        generation = (session.action_count, getattr(session, "_input_attempt_generation", None))
+        def unchanged(frame):
+            return (session.last_snapshot is frame and not frame.observations.get("repeated_pixels")
+                    and not getattr(session, "_uncertain_input", False)
+                    and (session.action_count, getattr(session, "_input_attempt_generation", None)) == generation)
+
+        self.check(3)
+        if not unchanged(before) or time.monotonic() + 3 >= deadline:
+            raise FlowError("No unchanged ground observation window")
+        session.event("hybrid_ground_reread", batch=number+1, frame=str(before.screenshot_path))
+        image = self.active("ground-reread")
+        _confirm_card(session, self.frame, card, old, selected=True)
+        if (not unchanged(self.frame) or time.monotonic() >= deadline
+                or self.frame.observations["battle"]["countdown_seconds"] > before.observations["battle"]["countdown_seconds"]):
+            raise FlowError("Ground observation changed or expired")
+        validate_ground(image, points)
+        if number == 2:
+            states = [flank_state(self.reference, image, box) for box in self.boxes]
+            elapsed = time.monotonic() - self.funnel_started
+            if self.receipt["funnel"] == "both_observed" and (states != ["cleared", "cleared"] or elapsed >= OBSERVE_SEC):
+                raise FlowError("Flanks changed during ground check")
+            self.receipt["flank_observations"].append(
+                {"frame": str(self.frame.screenshot_path), "states": states, "elapsed_sec": elapsed})
 
     def batch(self, number):
         index, old, new, positions = BATCHES[number]
@@ -771,15 +798,19 @@ class _Attack:
             session.event("selection_verified", unit=card["unit_id"], frame=str(self.frame.screenshot_path))
         else:
             image = self.reference
+        deadline = min(self.end, _capture(self.frame)+12)
         if number:
-            validate_ground(image, points)
+            try:
+                validate_ground(image, points)
+            except ObscuredGrass:
+                self.recheck_ground(number, card, old, points, deadline)
         action = {"action": "deploy_troop", "unit_id": card["unit_id"], "source": card["source"],
                   "card_bbox": list(card["bbox"]), "before_count": old, "before_frame": str(self.frame.screenshot_path),
                   "points": points, "attempted_placements": 0, "issued_placements": 0,
                   "issued_points": [], "consumed": 0}
         self.receipt["actions"].append(action)
         self.check(2+len(points)*.5)
-        deadline = min(self.end, _capture(self.frame)+12)
+        deadline = min(self.end, deadline)
         if not number:
             deadline = min(deadline, self.window.expires-1.5)
             self.receipt["first_input_remaining_sec"] = self.window.expires - time.monotonic()
