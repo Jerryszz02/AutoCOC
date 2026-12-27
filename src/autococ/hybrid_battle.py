@@ -393,6 +393,39 @@ def retry_preview(session, scout, partial, evidence):
     # A late frame may veto a new search, never extend its window.
     if time.monotonic()+5 >= partial["expires"]:
         raise FlowError("Insufficient preview time to search again")
+    hud = frame.observations.get("battle") or {}
+    if (frame.scene == "enemy_village" and .8 <= frame.confidence <= 1 and hud.get("phase") == "scout"
+            and "countdown_seconds" not in hud and "countdown_evidence" not in hud
+            and time.monotonic()+8 < partial["expires"]):
+        generation = (session.action_count, getattr(session, "_input_attempt_generation", None))
+
+        def current(view):
+            return (session.last_snapshot is view and not view.observations.get("repeated_pixels")
+                    and not getattr(session, "_uncertain_input", False)
+                    and (session.action_count, getattr(session, "_input_attempt_generation", None)) == generation)
+
+        before = frame
+        _clear_view(before)
+        _same_opponent(scout, before)
+        _motion(scout, before, zoom=True)
+        _roster(before)
+        if (not current(before) or str(before.screenshot_path) in partial["evidence"]
+                or _capture(before) <= scout.observations["observed_at_monotonic"]
+                or time.monotonic()+8 >= partial["expires"]):
+            raise FlowError("Unsafe switch clock observation")
+        session.event("hybrid_switch_reread", frame=str(before.screenshot_path))
+        frame = session.observe("hybrid-retry-reread")
+        evidence.append(frame.screenshot_path)
+        if (not current(frame) or frame.screenshot_path == before.screenshot_path
+                or not frame.observations.get("frame_id")
+                or frame.observations["frame_id"] == before.observations.get("frame_id")
+                or _capture(frame) <= _capture(before) or time.monotonic()+5 >= partial["expires"]):
+            raise FlowError("Unsafe switch clock reread")
+        at, seconds = _preview(frame)
+        if abs(at+seconds-partial["expires"]) > 2:
+            raise FlowError("Switch clock disagrees with original scout")
+        _motion(before, frame)
+        _roster(frame)
     at, seconds = _preview(frame)
     _clear_view(frame)
     _same_opponent(scout, frame)
@@ -571,10 +604,10 @@ class _Attack:
         if self.advice is not None:
             if self.accepted >= self.window.deadline:
                 raise FlowError("Hybrid decision no longer fits tightened deadline")
+            self.receipt.update(advice=self.advice, decision_sec=self.accepted-self.start)
             if not self.advice["entry"]:
                 self.receipt["retryable"] = True
                 raise FlowError("Hybrid scout skipped by model")
-            self.receipt.update(advice=self.advice, decision_sec=self.accepted-self.start)
 
     def verify_cards(self, ticket=None):
         # Only a missing observation can be retried. A positive conflict,

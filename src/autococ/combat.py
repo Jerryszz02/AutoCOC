@@ -381,6 +381,10 @@ def run_battle(session: GameSession) -> TaskResult:
                             # second search replaces the last deployment receipt.
                             rejection["recommended"] = list(exc.partial_receipt["advice"]["entry"])
                             rejection["detected"] = list(exc.partial_receipt["boundary_candidates"])
+                        if hybrid and (exc.partial_receipt.get("advice") or {}).get("reason") == "skip":
+                            rejection["skipped"] = True
+                            rejection["decision_sec"] = exc.partial_receipt["decision_sec"]
+                            rejection["decision_window_sec"] = exc.partial_receipt["decision_window_sec"]
                         search["preflight_rejection"] = rejection
                         metrics["preflight_rejections"].append(rejection)
                         session.event("battle_preflight_rejected", **rejection)

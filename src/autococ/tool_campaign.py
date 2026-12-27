@@ -19,7 +19,7 @@ from .ground_review import GROUND_VETO, ground_sequence
 from .hybrid_battle import verified_hybrid_battle
 from .preflight import offline
 from .queue_lock import live_guard
-from .scout_review import MISSING_CLOCK, NO_LINE, scout_sequence
+from .scout_review import MISSING_CLOCK, MODEL_SKIP, NO_LINE, scout_sequence
 from .routine_config import TaskSpec, GoalConfig, RoutineConfig
 from .single_round import (PRICE, ROOT, ROSTER, SingleRunner, RoundSession, inventory,
                            prepare_queue, verified_battle)
@@ -658,7 +658,7 @@ def _failed_scout(root, step, run):
     ground = trial["reason"] == GROUND_VETO
     disputed = trial["reason"] == "Unconfirmed scout resource reading"
     heading = trial["reason"] == "Opponent changed"
-    sequence = trial["reason"] in (MISSING_CLOCK, NO_LINE)
+    sequence = trial["reason"] in (MISSING_CLOCK, NO_LINE, MODEL_SKIP)
     count = metrics["search_count"] if sequence else 1
     if type(count) is not int or count not in (1, 2):
         raise REFUSED("搜敌次数不符")
@@ -738,10 +738,13 @@ def _failed_scout(root, step, run):
                 # The client records searches_left, including zero on the last scout.
                 or any(type(r["opponent"]) is not int or r["opponent"] != 2-i
                        for i, r in enumerate(records, 1))
-                or not 0 <= deploy["decision_sec"] < deploy["decision_window_sec"]
-                or not deploy["advice"]["entry"] or not set(deploy["advice"]["entry"]) <= {"A", "B"}
+                or trial["reason"] != MODEL_SKIP and (
+                    not 0 <= deploy["decision_sec"] < deploy["decision_window_sec"]
+                    or not deploy["advice"]["entry"] or not set(deploy["advice"]["entry"]) <= {"A", "B"})
                 or review["scout_frames"] != scout_sequence(root, run, metrics, views, controls)):
             raise REFUSED("选边、侦察或换对手凭据不符")
+        if trial["reason"] == MODEL_SKIP and metrics.get("preflight_retry_error") != MISSING_CLOCK:
+            return dict(result, skipped=True)
         return dict(result, no_lines=trial["reason"] == NO_LINE)
     kinds = ["tap", "input_prepared", "input_returned"]
     expected = kinds*2 + ["search_reserved"] + kinds
@@ -815,7 +818,8 @@ def _replacement(root, step, run, reviewed, fingerprint):
     log = folder/"events.jsonl"
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
     if (not re.fullmatch("[a-f0-9]{64}", fingerprint)
-            or (failed["source"] == fingerprint and not (failed.get("no_lines") or failed.get("home_only")))
+            or (failed["source"] == fingerprint and not (
+                failed.get("no_lines") or failed.get("home_only") or failed.get("skipped")))
             or [e["kind"] for e in events] != ["session_connected", "observation", "observation"]
             or events[0]["time"] <= failed["ended"] or events[0]["client_version"] != "19.32.21"
             or events[0]["transport"] != "mumu_native" or any(e["run"] != folder.name for e in events)
