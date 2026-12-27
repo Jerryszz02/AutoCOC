@@ -559,6 +559,70 @@ def _heading_receipt(root, run, deploy, controls, views):
     return dict(before=digest(scout.screenshot_path), after=digest(zoom.screenshot_path))
 
 
+def _home_only(root, step, run, report):
+    """Prove the device guard stopped at home before *any* input, search or request."""
+    from .scene import SceneSnapshot
+    path = root/f"run-{run}.json"
+    log = root/run/"events.jsonl"
+    folder = root/f"review-{run}"
+    summary_path = folder/"summary.json"
+    audit = read(summary_path)
+    proof = report["provenance"]
+    summary = proof["single_round"]
+    launch, trial = report["task_results"]
+    metrics = trial["metrics"]
+    initial = summary["initial"]
+    if (report["run_id"] != run or report["events_path"] != str(log)
+            or report["mode"] != "live" or report["profile"] != "daily"
+            or report["failures"] != 1 or report["battles_completed"] != 0 or report["goals_completed"] != 0
+            or proof["errors"] or proof["hybrid_ai"]["records"] != []
+            or not re.fullmatch("[a-f0-9]{64}", proof["source_fingerprint_sha256"])
+            or summary["core_complete"] is not False or summary["completed"] != ["launch"]
+            or summary["recovery_stats"]["requests"] != 0 or summary["final"] is not None or summary["net"] is not None
+            or (launch["task"], launch["status"]) != ("launch", "succeeded")
+            or (trial["task"], trial["status"], trial["reason"]) != ("trial", "failed", "游戏进程或前台显示绑定变化")
+            or metrics["strategy"] != step["strategy"] or metrics["receipt_kind"] != "battle"
+            or metrics["resources_before"] != initial or metrics["searches"] != []
+            or metrics["deployment"] is not None or metrics["settlement_observed"] is not None
+            or metrics["inventory_reconciled"] is not False or metrics["preflight_rejections"]
+            or any(metrics[k] != 0 for k in ("search_count", "search_cost_gold", "confirmed_search_cost_gold",
+                                              "search_cost_elixir", "search_cost_dark_elixir"))
+            or audit["run"] != run or audit["report_sha256"] != digest(path) or audit["events_sha256"] != digest(log)
+            or audit["returned_inputs"] or audit["unknown_inputs"] or audit["unpaired"] or audit["calls"]
+            or (folder/"single-pending.json").exists() or (folder/"receipt.json").exists()):
+        raise REFUSED("未核清主村停止前的零操作和零费用")
+    events = [json.loads(line) for line in log.read_bytes().splitlines()]
+    kinds = ["session_connected", "observation", "observation", "single_checkpoint", "task_result"]
+    kinds += ["observation"]*4 + ["single_checkpoint", "observation", "acceptance_stop", "task_result"]
+    connected = events[0]
+    if ([e["kind"] for e in events] != kinds or any(e["run"] != run for e in events)
+            or any(a["time"] > b["time"] for a, b in zip(events, events[1:]))
+            or connected["transport"] != "mumu_native" or connected["client_version"] != "19.32.21"
+            or connected["launch_issued"] or connected["launch_requested"] or connected["reused_foreground"]
+            or (events[3]["task"], events[3]["state"], events[3]["balances"]) != ("launch", "confirmed", initial)
+            or (events[9]["task"], events[9]["state"], events[9]["completed"]) != ("battle", "started", ["launch"])
+            or events[-2]["reason"] != trial["reason"]):
+        raise REFUSED("主村停止事件不完整")
+    ref = reference_home()
+    images = []
+    for i, e in enumerate((v for v in events if v["kind"] == "observation"), 1):
+        p = Path(e["frame"])
+        info = e["observations"]
+        snap = SceneSnapshot(e["scene"], e["confidence"], p, info)
+        if (p.parent != root/run/"frames" or p.resolve() != p or not p.name.startswith(f"{i:05}-")
+                or snap.scene != "village" or info.get("village_type") != "home" or inventory(snap) != initial
+                or any(info.get(k) for k in ("repeated_pixels", "account_in_use", "battle_reward",
+                                             "battle_reward_claim", "event_panel", "surrender_dialog"))):
+            raise REFUSED("主村停止画面或库存不符")
+        account(snap, ref)
+        images.append(digest(p))
+    if len(set(images)) != 7:
+        raise REFUSED("主村停止画面重复")
+    return dict(failed=run, source=proof["source_fingerprint_sha256"], receipt=digest(summary_path),
+                ended=events[-1]["time"], searches=0, gold=0, retained_cny=step["cny"], home_only=images,
+                display=[connected["logical_display_id"], connected["physical_display_id"]])
+
+
 def _failed_scout(root, step, run):
     """Reconcile a known early interruption without granting a pass."""
     if not re.fullmatch(RUN, run) or step["games"] or step["strategy"] != "edrag_hybrid":
@@ -567,8 +631,10 @@ def _failed_scout(root, step, run):
     log = root/run/"events.jsonl"
     folder = root/f"review-{run}"
     receipt, pending = folder/"receipt.json", folder/"single-pending.json"
-    review = read(receipt)
     report = read(path)
+    if report["task_results"][-1]["reason"] == "游戏进程或前台显示绑定变化":
+        return _home_only(root, step, run, report)
+    review = read(receipt)
     proof = report["provenance"]
     summary = proof["single_round"]
     launch, trial = report["task_results"]
@@ -727,7 +793,7 @@ def _replacement(root, step, run, reviewed, fingerprint):
     log = folder/"events.jsonl"
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
     if (not re.fullmatch("[a-f0-9]{64}", fingerprint)
-            or (failed["source"] == fingerprint and not failed.get("no_lines"))
+            or (failed["source"] == fingerprint and not (failed.get("no_lines") or failed.get("home_only")))
             or [e["kind"] for e in events] != ["session_connected", "observation", "observation"]
             or events[0]["time"] <= failed["ended"] or events[0]["client_version"] != "19.32.21"
             or events[0]["transport"] != "mumu_native" or any(e["run"] != folder.name for e in events)
@@ -735,6 +801,13 @@ def _replacement(root, step, run, reviewed, fingerprint):
                    or v["frame"] != str(folder/f"frames/{i:05}-readonly.png")
                    for i, v in enumerate(events[1:], 1))):
         raise REFUSED("需用修复版重新只读核对主村")
+    if failed.get("home_only"):
+        from .scene import SceneSnapshot
+        before = read(root/f"run-{run}.json")["provenance"]["single_round"]["initial"]
+        current = [SceneSnapshot(v["scene"], v["confidence"], Path(v["frame"]), v["observations"]) for v in events[1:]]
+        if (failed["display"] != [events[0]["logical_display_id"], events[0]["physical_display_id"]]
+                or any(inventory(frame) != before for frame in current)):
+            raise REFUSED("停止后的新主村显示或库存不符")
     return dict(prior=failed, plan=step, reviewed=reviewed, source=fingerprint, home=digest(log),
                 sample=digest(root/f"readonly-{reviewed}.json"))
 
