@@ -88,13 +88,16 @@ def _sector(reference, images, offsets, x, y, sign):
           and _changes(centers[3], centers[4], 32) >= 25)
 
 
-def verify_support_ground(frames, points, direction, *, boundary=None):
-    """Require a fresh, ordered four-frame witness on the same stationary map."""
-    _need(len(frames) == 4 and direction in ("A", "B") and len(points) == 2 and points[0] != points[1]
+def _neighborhood(group):
+    return [(x+i, y+j) for x, y in group for i in range(-1, 2) for j in range(-1, 2)]
+
+
+def _witness(frames, points, direction, size):
+    _need(len(frames) == size and direction in ("A", "B") and len(points) == 2 and points[0] != points[1]
           and all(180 <= x <= 440 and 125 <= y <= 480 for x, y in points))
     paths = [frame.screenshot_path for frame in frames]
     seen = [frame.observations for frame in frames]
-    _need(len(set(paths)) == 4 and len({o.get("frame_id") for o in seen}) == 4
+    _need(len(set(paths)) == size and len({o.get("frame_id") for o in seen}) == size
           and all(f.scene == "battle" and .8 <= f.confidence <= 1 for f in frames))
     for o in seen:
         hud = o["battle"]
@@ -109,19 +112,68 @@ def verify_support_ground(frames, points, direction, *, boundary=None):
           and all(abs(t+sec-times[0]-clocks[0]) <= 2 for t, sec in zip(times, clocks)))
     offsets = [(0, 0)]+[_offset(paths[0], path, points) for path in paths[1:]]
     images = [_coverage(image_at(path)) for path in paths]
-    def neighborhood(group):
-        return [(x+i, y+j) for x, y in group for i in range(-1, 2) for j in range(-1, 2)]
     validate_ground(images[0][0], points)
     for image, _, _ in images:
         try:
-            validate_ground(image, neighborhood(points))
+            validate_ground(image, _neighborhood(points))
         except ObscuredGrass:
             pass  # Never catch a ridge veto, even at a currently clear point.
     sign = -1 if direction == "A" else 1
     proof = dict(frames=list(map(str, paths)), points=points, offsets=[list(v) for v in offsets])
+    return images, offsets, sign, proof
+
+
+def _reference(boundary, frames, points):
+    _need(boundary is not None and boundary.scene == "enemy_village" and .8 <= boundary.confidence <= 1
+          and boundary.observations["battle"]["phase"] == "scout"
+          and boundary.screenshot_path not in {f.screenshot_path for f in frames}
+          and not boundary.observations.get("repeated_pixels")
+          and boundary.observations["observed_at_monotonic"] < frames[0].observations["observed_at_monotonic"]
+          and _offset(frames[0].screenshot_path, boundary.screenshot_path, points) == (0, 0))
+    reference = _coverage(image_at(boundary.screenshot_path))
+    validate_ground(reference[0], _neighborhood(points))
+    return reference
+
+
+def verify_wizard_ground(frames, points, direction, *, boundary):
+    """Check the clear healer receipt and both wizard reads against the original sweep."""
+    images, offsets, sign, proof = _witness(frames, points, direction, 3)
+    reference = _reference(boundary, frames, points)
+    validate_ground(images[0][0], _neighborhood(points))
+    hidden = [[x, y] for x, y in points if images[1][2][y, x] < 220]
+    _need(len(hidden) == 1 and hidden == [[x, y] for x, y in points if images[2][2][y, x] < 220])
+    j, i = np.mgrid[0:33, 0:33]
+    band = (i*i+j*j >= 16**2) & (i*i+j*j <= 32**2)
+    for x, y in points:
+        base = reference[0][y+sign*j, x-i]
+        stable = band.copy()
+        centers = []
+        for (image, grass, smooth), (dx, dy) in zip([reference, *images], [(0, 0), *offsets]):
+            u, v = x+dx, y+dy
+            _need(all(smooth[v+sign*round(.8*k), u-round(.6*k)] >= 220 for k in range(8, 29)))
+            stable &= (grass[v+sign*j, u-i] > 0) & (
+                cv2.absdiff(image[v+sign*j, u-i], base).max(axis=2) <= 8)
+            centers.append(_patch(image, u, v))
+            if [x, y] != hidden[0]:
+                validate_ground(image, _neighborhood([(x, y)]))
+            elif len(centers) >= 3:
+                # The clear-to-obscured transition must be visible after the
+                # healer receipt. Camera registration alone cannot establish it.
+                _need(min(smooth[y, x], smooth[v, u]) >= 170 and centers[-1].std(axis=(0, 1)).mean() >= 18
+                      and _changes(centers[-1], centers[1], 32) >= 40
+                      and _changes(centers[-1], centers[0], 32) >= 60)
+        _need(4*stable.sum() >= 3*band.sum() and _changes(centers[0], centers[1], 32) >= 60)
+        if [x, y] == hidden[0]:
+            _need(_changes(centers[2], centers[3], 16) >= 8)
+    return dict(proof, boundary=str(boundary.screenshot_path), obscured=hidden[0])
+
+
+def verify_support_ground(frames, points, direction, *, boundary=None):
+    """Require a fresh, ordered four-frame witness on the same stationary map."""
+    images, offsets, sign, proof = _witness(frames, points, direction, 4)
     hidden = [(x, y) for x, y in points if images[-1][2][y, x] < 220]
     try:
-        validate_ground(images[0][0], neighborhood(points))
+        validate_ground(images[0][0], _neighborhood(points))
         for x, y in points:
             _check_strip(images, offsets, x, y, sign)
         return proof
@@ -131,14 +183,8 @@ def verify_support_ground(frames, points, direction, *, boundary=None):
     x, y = hidden[0]
     visible = [p for p in points if tuple(p) != (x, y)]
     for image, _, _ in images[-2:]:
-        validate_ground(image, neighborhood(visible))
-    validate_ground(images[0][0], neighborhood(hidden))
-    _need(boundary.scene == "enemy_village" and .8 <= boundary.confidence <= 1
-          and boundary.observations["battle"]["phase"] == "scout"
-          and boundary.screenshot_path not in paths and not boundary.observations.get("repeated_pixels")
-          and boundary.observations["observed_at_monotonic"] < times[0]
-          and _offset(paths[0], boundary.screenshot_path, points) == (0, 0))
-    reference = _coverage(image_at(boundary.screenshot_path))
-    validate_ground(reference[0], neighborhood(points))
+        validate_ground(image, _neighborhood(visible))
+    validate_ground(images[0][0], _neighborhood(hidden))
+    reference = _reference(boundary, frames, points)
     _sector(reference, images, offsets, x, y, sign)
     return dict(proof, boundary=str(boundary.screenshot_path), obscured=[x, y])

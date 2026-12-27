@@ -156,7 +156,7 @@ def _obscured(image, points):
 
 
 def support_sequence(root, run, metrics, views, controls):
-    """Prove five spent batches and two vetoes on the final card. Never grant a pass."""
+    """Prove the spent batches and two vetoes on the next card. Never grant a pass."""
     audit = support_prefix(root, run, metrics, views, controls)
     audit.tap("settlement", "return_home")
     require(not audit.controls)
@@ -166,14 +166,16 @@ def support_sequence(root, run, metrics, views, controls):
 def support_prefix(root, run, metrics, views, controls):
     """Verify only the attack prefix. The caller must check the remaining controls."""
     deploy = metrics["deployment"]
-    require(deploy["verified"] is False and deploy["completed"] is False and "support_ground" not in deploy
-            and battle._batch_receipts(deploy, battle.BATCHES[:5]) and deploy["funnel"] == "timeout"
+    spent = len(deploy["actions"])
+    require(spent in (4, 5) and deploy["verified"] is False and deploy["completed"] is False
+            and "support_ground" not in deploy and "wizard_ground" not in deploy
+            and battle._batch_receipts(deploy, battle.BATCHES[:spent]) and deploy["funnel"] == "timeout"
             and 0 <= deploy["decision_sec"] < deploy["decision_window_sec"] <= 25
             and deploy["first_input_remaining_sec"] > 1.5)
     audit, scout, zoom, edge = ground_opening(root, run, metrics, deepcopy(views), controls)
     session, before, cards, names = _through_flanks(audit, deploy, scout, zoom, edge, continued=True)
     history = []
-    for number in range(3, 7):
+    for number in range(3, spent+2):
         index, old, new, positions = battle.BATCHES[number-1]
         card = cards[index]
         points = [deploy["line"][i] for i in positions]
@@ -190,13 +192,17 @@ def support_prefix(root, run, metrics, views, controls):
                 first = before
                 before = _active(audit, next(names), scout, edge, session, card, old)
                 require(before.observations["battle"]["countdown_seconds"] <= first.observations["battle"]["countdown_seconds"])
-                if number == 6:
+                if number == spent+1:
                     _obscured(battle.image_at(before.screenshot_path), points)
                     require(next(names, None) is None)
-                    battle.verify_support_ground(history+[first, before], points, deploy["direction"], boundary=edge)
+                    if number == 5:
+                        battle.verify_wizard_ground([history[-1], first, before], points,
+                                                    deploy["direction"], boundary=edge)
+                    else:
+                        battle.verify_support_ground(history+[first, before], points, deploy["direction"], boundary=edge)
                     return audit
             battle.validate_ground(battle.image_at(before.screenshot_path), points)
-        require(number < 6)
+        require(number <= spent)
         for point in points:
             _placement(audit, before, point, card["unit_id"])
         after = _active(audit, next(names), scout, edge, session, card, new)
@@ -207,21 +213,29 @@ def support_prefix(root, run, metrics, views, controls):
 
 
 def check_support(root, run, deploy, events):
-    """Recompute any final-pair exception before crediting a complete deployment."""
-    witnesses = [e for e in events if e["kind"] == "hybrid_support_ground_verified"]
-    proof = deploy.get("support_ground")
+    """Recompute both support exceptions before crediting a complete deployment."""
+    for number, key in ((5, "wizard_ground"), (6, "support_ground")):
+        _check_pair(root, run, deploy, events, number, key)
+
+
+def _check_pair(root, run, deploy, events, number, key):
+    marker = "hybrid_"+key+"_verified"
+    witnesses = [e for e in events if e["kind"] == marker]
+    proof = deploy.get(key)
     if not witnesses and proof is None:
-        if any(e["kind"] == "hybrid_ground_reread" and e["batch"] == 6 for e in events):
-            last = deploy["actions"][-1]
+        if any(e["kind"] == "hybrid_ground_reread" and e["batch"] == number for e in events):
+            last = deploy["actions"][number-1]
             battle.validate_ground(battle.image_at(last["before_frame"]), last["issued_points"])
         return
     require(len(witnesses) == 1 and isinstance(proof, dict) and battle._verified_batches(deploy))
-    wizard, archer = deploy["actions"][-2:]
+    previous, current = deploy["actions"][number-2:number]
+    index, old, _, _ = battle.BATCHES[number-1]
+    prior_index, prior_count, _, _ = battle.BATCHES[number-2]
     steps = deploy["evidence"]
-    start = steps.index(wizard["before_frame"])
+    start = steps.index(previous["before_frame"])
     paths = steps[start:start+4]
-    require(len(paths) == 4 and paths[:2] == [wizard["before_frame"], wizard["after_frame"]]
-            and paths[-1] == archer["before_frame"] and wizard["issued_points"] == archer["issued_points"])
+    require(len(paths) == 4 and paths[:2] == [previous["before_frame"], previous["after_frame"]]
+            and paths[-1] == current["before_frame"])
     views = [e for e in events if e["kind"] == "observation"]
     audit = Evidence(frame_directory(root/run), deepcopy(views), [])
     zoom = audit.scout(deploy["minimum_zoom"]["frame"])
@@ -238,7 +252,7 @@ def check_support(root, run, deploy, events):
     reader.battle_observer.remember(zoom)
     session = SimpleNamespace(recognizer=reader, client_version=reader.client_version, event=lambda *a, **k: None)
     frames = [audit.snapshot(path, "battle") for path in paths]
-    for f, index, count in zip(frames, (2, 2, 3, 3), (2, 0, 2, 2)):
+    for f, slot, count in zip(frames, (prior_index, prior_index, index, index), (prior_count, 0, old, old)):
         hud = f.observations["battle"]
         if hud.get("countdown_seconds") is None or not .9 <= (hud.get("countdown_evidence") or {}).get("confidence", 0) <= 1:
             battle._verify_active_clock(session, f)
@@ -246,21 +260,24 @@ def check_support(root, run, deploy, events):
             require(clock.get("source") == "active_clock_pair" and any(
                 e["kind"] == "hybrid_timer_verified" and all(e.get(k) == v for k, v in clock.items()) for e in events))
         battle._same_opponent(zoom, f, active=True)
-        battle._confirm_card(session, f, cards[index], count, selected=count > 0)
+        battle._confirm_card(session, f, cards[slot], count, selected=count > 0)
     for f in frames[2:]:
-        _obscured(battle.image_at(f.screenshot_path), archer["issued_points"])
-    expected = battle.verify_support_ground(frames, archer["issued_points"], deploy["direction"], boundary=edge)
+        _obscured(battle.image_at(f.screenshot_path), current["issued_points"])
+    if number == 5:
+        expected = battle.verify_wizard_ground(frames[1:], current["issued_points"], deploy["direction"], boundary=edge)
+    else:
+        expected = battle.verify_support_ground(frames, current["issued_points"], deploy["direction"], boundary=edge)
     require(proof == expected and all(witnesses[0][k] == v for k, v in expected.items()))
     # Card and timer verification can enrich the replay copy. Locate the
     # original events by their unique frame keys, never by mutable value.
     positions = {e["frame"]: i for i, e in enumerate(events) if e["kind"] == "observation"}
     begin = positions[paths[0]]
-    end = positions[archer["after_frame"]]
+    end = positions[current["after_frame"]]
     span = events[begin:end]
     require([e["frame"] for e in span if e["kind"] == "observation"] == paths
-            and [e["frame"] for e in span if e["kind"] == "hybrid_ground_reread"] == [paths[2]]
-            and [e["kind"] for e in span if e["kind"] in {"input_returned", "hybrid_support_ground_verified"}]
-            == ["input_returned"]*3+["hybrid_support_ground_verified"]+["input_returned"]*2
+            and [(e["frame"], e["batch"]) for e in span if e["kind"] == "hybrid_ground_reread"] == [(paths[2], number)]
+            and [e["kind"] for e in span if e["kind"] in {"input_returned", marker}]
+            == ["input_returned"]*(prior_count+1)+[marker]+["input_returned"]*old
             and [(e["frame"], e["point"]) for e in span if e["kind"] == "tap"] ==
-            [(paths[0], p) for p in wizard["issued_points"]]+[(paths[1], cards[3]["point"])]
-            +[(paths[3], p) for p in archer["issued_points"]])
+            [(paths[0], p) for p in previous["issued_points"]]+[(paths[1], cards[index]["point"])]
+            +[(paths[3], p) for p in current["issued_points"]])
