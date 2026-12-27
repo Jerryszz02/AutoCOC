@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from . import hybrid_battle as battle
 from .battle_vision import selected_card_bbox
+from .campaign_frames import frame_directory
 from .combat import _candidate_changed
 from .config import OCRConfig
 from .hybrid_acceptance import Refused
@@ -174,7 +175,7 @@ def scout_sequence(root, run, metrics, views, controls):
     require(metrics["deployment_error"] in {MISSING_CLOCK, NO_LINE} and len(searches) in (1, 2))
     require(bool(metrics.get("preflight_retry_error")) == expired)
     require(len(metrics["preflight_rejections"]) == len(searches)-int(clock))
-    audit = Evidence(root/run/"frames", views, controls)
+    audit = Evidence(frame_directory(root/run), views, controls)
     audit.tap("village", "attack")
     audit.tap("search", "find_match_regular")
     audit.reserve(1)

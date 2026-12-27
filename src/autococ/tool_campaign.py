@@ -12,6 +12,7 @@ import time
 from uuid import uuid4
 
 from . import hybrid_acceptance as prior
+from .campaign_frames import RUN, frame_directory, preflight_frames, reserve_frames, verify_frames
 from .config import load_config
 from .deepseek_client import RESERVE_CNY
 from .ground_review import GROUND_VETO, ground_sequence
@@ -26,7 +27,6 @@ from .single_round import (PRICE, ROOT, ROSTER, SingleRunner, RoundSession, inve
 STEPS = tuple(f"short-{i}" for i in range(1, 5)) + tuple(
     f"{name}-{i:02}" for i in range(1, 11) for name in ("old", "new"))
 REFUSED = prior.Refused
-RUN = r"\d{8}-\d{6}-\d{6}-[0-9a-f]{8}"
 
 
 def directory():
@@ -216,12 +216,22 @@ class TrialSession(prior.AcceptanceSession):
         super().swipe_event_list(snapshot)
 
 
+class ProjectTrialSession(TrialSession):
+    def _frame_directory(self):
+        return frame_directory(self.directory, project=True)
+
+
 class TrialRunner(prior.AcceptanceRunner):
+    project_frames = False
+
     def _connect(self, config, adb, serial, directory, **options):
         from .hybrid_samples_capture import _Reader
+        if self.project_frames:
+            reserve_frames(directory)
         reader = _Reader(config)
         options["launch"] = False
-        session = TrialSession.connect(config, reader.adb, reader.serial, directory, **options)
+        session_class = ProjectTrialSession if self.project_frames else TrialSession
+        session = session_class.connect(config, reader.adb, reader.serial, directory, **options)
         session.reader = reader
         target = reader.binding[0]
         if (session.capture.input_display_id, session.capture.screenshot_display_id) != (
@@ -297,6 +307,7 @@ def audit(root, plan, run):
             or bool(advice) != hybrid):
         raise REFUSED("战斗、调用或库存核验失败")
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
+    verify_frames(root/run, events)
     def of(kind):
         return [e for e in events if e["kind"] == kind]
     taps = of("tap")
@@ -497,7 +508,7 @@ def _first_card_receipt(root, run, deploy, controls, views, zoom):
     for name in deploy["evidence"][2:]:
         view, = [v for v in views if v["frame"] == name]
         image = Path(name)
-        if image.parent != root/run/"frames" or image.resolve() != image or not image.is_file():
+        if image.parent != frame_directory(root/run) or image.resolve() != image or not image.is_file():
             raise REFUSED("首次投放原图缺失")
         frames.append(SceneSnapshot(view["scene"], view["confidence"], image, view["observations"]))
     base, before, after = frames
@@ -541,7 +552,7 @@ def _heading_receipt(root, run, deploy, controls, views):
         image = Path(name)
         matches = [v for v in views if v["frame"] == name]
         if (len(matches) != 1 or matches[0]["scene"] != "enemy_village"
-                or image.parent != root/run/"frames" or image.resolve() != image or not image.is_file()):
+                or image.parent != frame_directory(root/run) or image.resolve() != image or not image.is_file()):
             raise REFUSED("缺少原始侦察画面")
         row = matches[0]
         view = SceneSnapshot(row["scene"], row["confidence"], image, row["observations"])
@@ -610,7 +621,7 @@ def _home_only(root, step, run, report):
         p = Path(e["frame"])
         info = e["observations"]
         snap = SceneSnapshot(e["scene"], e["confidence"], p, info)
-        if (p.parent != root/run/"frames" or p.resolve() != p or not p.name.startswith(f"{i:05}-")
+        if (p.parent != frame_directory(root/run) or p.resolve() != p or not p.name.startswith(f"{i:05}-")
                 or snap.scene != "village" or info.get("village_type") != "home" or inventory(snap) != initial
                 or any(info.get(k) for k in ("repeated_pixels", "account_in_use", "battle_reward",
                                              "battle_reward_claim", "event_panel", "surrender_dialog"))):
@@ -699,6 +710,7 @@ def _failed_scout(root, step, run):
                 or digest(image) != item["sha256"]):
             raise REFUSED("回村复核图不符")
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
+    verify_frames(root/run, events)
     taps = [e for e in events if e["kind"] == "tap"]
     views = [e for e in events if e["kind"] == "observation"]
     controls = [e for e in events if e["kind"] not in {
@@ -1049,10 +1061,12 @@ def read_samples(session, root, run, check_home):
 
 
 def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, allow_games=False,
-        check_ledger=False, unpaid=None, replace_failed=None, close_detail=None):
+        check_ledger=False, unpaid=None, replace_failed=None, close_detail=None, project_frames=False):
     from .daily import validate_routine_files
     from .clan_games_scene import Profile
     root = directory()
+    if project_frames and stage not in STEPS:
+        raise REFUSED("外置本机截图目录仅用于独立战斗")
     if close_detail is not None and (stage != "board" or not (live or check_ledger)):
         raise REFUSED("仅允许核账或从上次只读详情退回")
     if replace_failed is not None and (unpaid is not None or stage not in STEPS or not (live or check_ledger)):
@@ -1072,6 +1086,8 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
         plan = slice_for(stage, games)
     validate_routine_files(config, config.routine)
     check = offline(config)
+    if project_frames:
+        check["project_frames_free_bytes"] = preflight_frames()
     fingerprint = check["fingerprint"]
     if not live:
         if stage in STEPS:
@@ -1152,6 +1168,7 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
         try:
             runner = TrialRunner(config)
             runner.campaign_reserved = True
+            runner.project_frames = project_frames
             stats = runner.run_routine(config.routine)
             result["run"] = stats.run_id
             if (stats.failures or (root.parent/"single-pending.json").exists()
@@ -1187,13 +1204,14 @@ def main(argv=None):
     parser.add_argument("--check-ledger", action="store_true")
     parser.add_argument("--allow-scout", action="store_true")
     parser.add_argument("--allow-games", action="store_true")
+    parser.add_argument("--project-frames", action="store_true", help="仅将本场截图写入预建的项目本机报告目录")
     parser.add_argument("--games", choices=("current", "accept_one"), default="")
     args = parser.parse_args(argv)
     try:
         result = run(args.stage, args.config, live=args.live, reviewed=args.reviewed,
                      games=args.games, allow_scout=args.allow_scout, allow_games=args.allow_games,
                      check_ledger=args.check_ledger, unpaid=args.unpaid, replace_failed=args.replace_failed,
-                     close_detail=args.close_detail)
+                     close_detail=args.close_detail, project_frames=args.project_frames)
         print(json.dumps(result, ensure_ascii=False, default=str, indent=2))
         if args.check_ledger and result["checks"]["blockers"]:
             return 2

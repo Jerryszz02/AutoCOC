@@ -411,6 +411,12 @@ def paid_scout(root, fault="", *, selected=False):
     save(root/"short-1.continued.json", dict(stage="short-1", passed=False, run=PAID))
     folder = root/PAID
     folder.mkdir()
+    frames = folder/"frames"
+    frames.mkdir()
+
+    def frame_path(name):
+        return str(frames/f"{name}.png")
+
     report, log = root/f"run-{PAID}.json", folder/"events.jsonl"
     review = root/f"review-{PAID}"
     review.mkdir()
@@ -426,7 +432,7 @@ def paid_scout(root, fault="", *, selected=False):
     reason = "Scout identity changed" if fault != "reason" else "Unknown"
     if fault.startswith("disputed"):
         reason = "Unconfirmed scout resource reading"
-        deploy["evidence"] = ["candidate", "scout", "zoom", "boundary"]
+        deploy["evidence"] = [frame_path(k) for k in ("candidate", "scout", "zoom", "boundary")]
     metrics = dict(receipt_kind="battle", rounds_completed=1, returned_home=True, inventory_reconciled=True,
                    battle_id="one", search_count=1, searches=[dict(search_cost_gold=1800)], search_cost_gold=1800,
                    confirmed_search_cost_gold=1800, search_cost_elixir=0, search_cost_dark_elixir=0, stars=0,
@@ -444,8 +450,8 @@ def paid_scout(root, fault="", *, selected=False):
             elapsed_ms=300 if fault == "late" else 120, window_ms=250)]
         deploy.update(strategy="edrag_hybrid", offensive_actions=0, spells_used=0, hero_abilities=0,
                       siege_deployed=0, advice=dict(entry=["B", "A"]), decision_sec=1, decision_window_sec=12,
-                      minimum_zoom=dict(verified=True, gesture_count=1, frame="zoom"),
-                      zoom_probes=[dict(frame="zoom", converged=True)])
+                      minimum_zoom=dict(verified=True, gesture_count=1, frame=frame_path("zoom")),
+                      zoom_probes=[dict(frame=frame_path("zoom"), converged=True)])
     tasks = [dict(task="launch", status="succeeded"), dict(task="trial", status="failed", reason=reason, metrics=metrics)]
     save(report, dict(run_id=PAID, events_path=str(log), mode="live", profile="daily", failures=1,
                       goals_completed=0, battles_completed=0, provenance=proof, task_results=tasks))
@@ -494,6 +500,11 @@ def paid_scout(root, fault="", *, selected=False):
         path.write_text("".join(json.dumps(dict(row, run=path.parent.name, time=start+i, battle_id="one"))+"\n"
                                 for i, row in enumerate(items)))
 
+    for row in rows:
+        if "frame" in row:
+            row["frame"] = frame_path(row["frame"])
+        if row["kind"] == "observation":
+            Path(row["frame"]).write_bytes(row["scene"].encode())
     events(log, 50, rows)
     home = []
     for i in (1, 2):

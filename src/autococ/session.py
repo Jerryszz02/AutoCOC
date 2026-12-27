@@ -54,6 +54,9 @@ def issue_zoom(session):
 class GameSession:
     single_round = False
 
+    def _frame_directory(self) -> Path:
+        return self.directory / "frames"
+
     def __init__(self, config: AppConfig, capture: CaptureClient, recognizer: ScreenshotRecognizer,
                  directory: Path, *, logger: logging.Logger | None = None, native: MuMuClient | None = None,
                  stop_event: Event | None = None) -> None:
@@ -65,7 +68,7 @@ class GameSession:
         self.directory = directory
         directory.mkdir(parents=True, exist_ok=True)
         self.events_path = directory / "events.jsonl"
-        runtime = replace(config.runtime, screenshot_dir=directory / "frames", report_dir=directory)
+        runtime = replace(config.runtime, screenshot_dir=self._frame_directory(), report_dir=directory)
         self.context = AutomationContext(capture, runtime, baseline_resolution=config.game.baseline_resolution,
                                          logger=logger, native=native)
         self.deadline = time.monotonic() + config.stop.max_duration_sec
@@ -84,7 +87,7 @@ class GameSession:
         self.vision_model_error: str | None = None
         self.prepared_building_model = None
         from .evidence import EvidenceBudget
-        self.evidence_budget = (EvidenceBudget(directory / "frames", config.vision_agent.evidence_limit_mb * 1024 * 1024)
+        self.evidence_budget = (EvidenceBudget(self._frame_directory(), config.vision_agent.evidence_limit_mb * 1024 * 1024)
                                 if config.vision_agent.enabled else None)
 
     @classmethod
@@ -267,7 +270,7 @@ class GameSession:
         self._enrichable_capture = None
         self.frame_number += 1
         safe_label = "".join(c if c.isalnum() or c in "-_" else "-" for c in label)
-        path = self.directory / "frames" / f"{self.frame_number:05d}-{safe_label}.png"
+        path = self._frame_directory() / f"{self.frame_number:05d}-{safe_label}.png"
         captured_at = time.monotonic()
         artifact = (self.evidence_budget.capture(self.capture, path, transient=_transient) if self.evidence_budget is not None
                     else self.capture.capture_screenshot_artifact(path))
