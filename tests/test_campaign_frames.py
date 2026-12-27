@@ -111,6 +111,19 @@ def test_session_uses_project_images_with_local_events(paths):
         store.verify_frames(directory, events)
 
 
+@pytest.mark.parametrize("large,limited", [(True, False), (True, True), (False, False)])
+def test_project_capture_preserves_the_original_config(tmp_path, large, limited):
+    from dataclasses import replace
+    path = tmp_path/"capture.toml"
+    path.write_text("[runtime]\npng_compression_level = 1\n")
+    config = load_config(path)
+    config = replace(config, vision_agent=replace(config.vision_agent, enabled=limited))
+    actual = campaign._project_capture(config, (2 if large else 1)*1024**3)
+    assert actual.runtime.png_compression_level == (0 if large and not limited else 1)
+    assert config.runtime.png_compression_level == 1
+    assert replace(actual, runtime=config.runtime) == config
+
+
 @pytest.mark.parametrize("stage", ["board", "readonly"])
 def test_readonly_never_uses_project_frames(stage, paths):
     directory, base = paths

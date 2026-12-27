@@ -24,6 +24,7 @@ HEADER_CHANGED = "Opponent changed"
 AMOUNT_DISPUTE = "Unconfirmed scout resource reading"
 GROUND_VETO = "Planned deployment ground no longer clear"
 BAD_REPLY = "DeepSeek invalid response"
+ZOOM_DEADLINE = "Session or task deadline exceeded"
 
 
 def require(condition):
@@ -312,6 +313,30 @@ def _discarded_zoom(audit, deploy, frames, probes):
             and all(a > b for a, b in zip(remaining, remaining[1:])) and 30 >= remaining[0] > remaining[-1] > 0)
 
 
+def _late_zoom(audit, deploy, frames, probes, minimum):
+    """The last zoom exhausted the five-second reserve before any card tap."""
+    require(deploy["zoom_probes"] == probes and deploy["minimum_zoom"] == dict(
+        frame=str(frames[-1].screenshot_path), gesture_count=len(probes), verified=True)
+        and not any(k in deploy for k in ("boundary_candidates", "boundary_scan", "line", "direction", "retryable"))
+        and not deploy["actions"] and deploy["completed"] is False and deploy["verified"] is False
+        and deploy["advice"]["entry"] and set(deploy["advice"]["entry"]) <= {"A", "B"}
+        and 0 <= deploy["request_sec"] <= deploy["decision_sec"] < deploy["decision_window_sec"] <= 25)
+    follow = [name for name in audit.views if Path(name).name.endswith("-continuous-line-failure-check.png")]
+    require(len(follow) == 1)
+    later = audit.scout(follow[0])
+    battle._same_opponent(frames[1], later)
+    require(battle._motion(frames[-1], later))
+    captured = [f.observations["observed_at_monotonic"] for f in frames+[later]]
+    remaining = [_remaining_seconds(f) for f in frames+[later]]
+    ends = [t+sec for t, sec in zip(captured, remaining)]
+    end = min(ends[:-1])
+    done = audit.views[str(frames[-1].screenshot_path)]["monotonic"]
+    require(deploy["expires"] == end and all(abs(t-end) <= 2 for t in ends)
+            and all(a < b for a, b in zip(captured, captured[1:]))
+            and all(a > b for a, b in zip(remaining, remaining[1:])) and 30 >= remaining[0] > remaining[-1] > 0
+            and captured[-2] < end-5 <= done <= minimum["monotonic"] <= captured[-1] < end)
+
+
 def scout_sequence(root, run, metrics, views, controls):
     """Consume every control once. Only verified line vetoes and skips allow a switch."""
     return _sequence(root, run, metrics, views, controls, opening=False)
@@ -330,7 +355,8 @@ def _sequence(root, run, metrics, views, controls, *, opening):
     heading = metrics["deployment_error"] == HEADER_CHANGED
     disputed = metrics["deployment_error"] == AMOUNT_DISPUTE
     invalid = metrics["deployment_error"] == BAD_REPLY
-    terminal = clock or heading or disputed or opening or invalid
+    late = metrics["deployment_error"] == ZOOM_DEADLINE
+    terminal = clock or heading or disputed or opening or invalid or late
     expired = not terminal and len(searches) == 1
     require((terminal or metrics["deployment_error"] in {NO_LINE, MODEL_SKIP})
             and len(searches) in (1, 2))
@@ -347,6 +373,7 @@ def _sequence(root, run, metrics, views, controls, *, opening):
         failed_amount = i == len(searches) and disputed
         failed_heading = i == len(searches) and heading
         failed_reply = i == len(searches) and invalid
+        failed_zoom = i == len(searches) and late
         unfinished = failed_timer or failed_amount or failed_reply
         rejected = search.get("preflight_rejection")
         skipped = (rejected or {}).get("reason") == MODEL_SKIP
@@ -355,6 +382,9 @@ def _sequence(root, run, metrics, views, controls, *, opening):
         if attacking:
             require(not rejected and not deployment.get("retryable"))
             names = deployment["evidence"][:3+len(deployment["zoom_probes"])]
+        elif failed_zoom:
+            require(not rejected and len(searches) == 1)
+            names = deployment["evidence"]
         elif failed_heading:
             require(not rejected and not deployment.get("retryable") and "boundary_candidates" not in deployment
                     and "line" not in deployment and "direction" not in deployment)
@@ -369,7 +399,7 @@ def _sequence(root, run, metrics, views, controls, *, opening):
             if i == len(searches):
                 require(rejected["reason"] == metrics["deployment_error"])
             names = rejected["evidence"]
-        zoom_names = names[2:] if unfinished else names[2:-1]
+        zoom_names = names[2:] if unfinished or failed_zoom else names[2:-1]
         require((skipped or 1 <= len(zoom_names) <= 4) and names[1] == search["frame"])
         prefix = _amount_prefix(audit)
         first, scout = [audit.scout(n) for n in names[:2]]
@@ -434,6 +464,9 @@ def _sequence(root, run, metrics, views, controls, *, opening):
         minimum = audit.take("line_minimum_zoom")
         require(minimum["frame"] == zoom_names[-1] and minimum["gesture_count"] == len(zoom_names)
                 and minimum["verified"] is True)
+        if failed_zoom:
+            _late_zoom(audit, deployment, [first, scout, *zoom], probes, minimum)
+            continue
         card = battle._roster(before)[0]
         audit.tap("enemy_village", "Reveal hybrid troop boundary", frame=zoom_names[-1], card=card)
         edge = audit.scout(names[-1])

@@ -251,7 +251,13 @@ class _Renderer:
         pixels_ready = time.monotonic()
         rgba = np.ctypeslib.as_array(self.pixels).reshape(self.height, self.width, 4)
         bgr = cv2.flip(cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR), 0)
-        okay, encoded = cv2.imencode(".png", bgr, [cv2.IMWRITE_PNG_COMPRESSION, self.png_compression_level])
+        params = [cv2.IMWRITE_PNG_COMPRESSION, self.png_compression_level]
+        # With deflate disabled, evaluating PNG row predictors adds latency
+        # without saving space. Older OpenCV releases lack the filter option.
+        if (self.png_compression_level == 0 and hasattr(cv2, "IMWRITE_PNG_FILTER")
+                and hasattr(cv2, "IMWRITE_PNG_FILTER_NONE")):
+            params.extend([cv2.IMWRITE_PNG_FILTER, cv2.IMWRITE_PNG_FILTER_NONE])
+        okay, encoded = cv2.imencode(".png", bgr, params)
         if not okay:
             raise FlowError("Unable to encode MuMu screenshot")
         encoded_at = time.monotonic()
