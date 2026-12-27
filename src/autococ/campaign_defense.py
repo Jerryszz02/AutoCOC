@@ -139,7 +139,7 @@ def point(frame, stage, evidence, refs):
     _need(stage in STAGES and frame.scene == SCENES[stage])
     if stage == LOG_IDLE:
         from .defense_review import LOG_AREAS
-        retry = recovery.reload_point(frame)
+        retry = recovery.reload_point(frame, log_dialog=refs["dialog"])
         image = image_at(frame.screenshot_path)
         match(image, refs["log"], LOG_AREAS, dim=True)
         match(image, refs["dialog"], ((315, 280, 453, 326), (315, 327, 670, 365), (315, 390, 450, 450)))
