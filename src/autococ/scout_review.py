@@ -1,0 +1,177 @@
+"""Replay scout-only attempts using the recorded controls and local images."""
+from __future__ import annotations
+
+import hashlib
+from collections import deque
+from pathlib import Path
+from types import SimpleNamespace
+
+from . import hybrid_battle as battle
+from .battle_vision import selected_card_bbox
+from .combat import _candidate_changed
+from .config import OCRConfig
+from .hybrid_acceptance import Refused
+from .prepared_battle import _remaining_seconds
+from .scene import SceneSnapshot
+from .single_round import PRICE
+from .vision import ScreenshotRecognizer
+
+MISSING_CLOCK = "Current preparation countdown is unavailable"
+NO_LINE = "No continuous hybrid sweep on a recommended flank"
+
+
+def require(condition):
+    if not condition:
+        raise Refused("侦察序列、原始画面或动作回执不匹配")
+
+
+class Evidence:
+    def __init__(self, folder, views, controls):
+        self.folder = folder
+        self.views = {v["frame"]: v for v in views}
+        require(len(views) == len(self.views))
+        self.controls = deque(controls)
+        self.last = 0
+        self.input_id = 0
+        self.hashes = []
+
+    def take(self, kind):
+        require(self.controls and self.controls[0]["kind"] == kind)
+        item = self.controls.popleft()
+        require(item["time"] >= self.last)
+        self.last = item["time"]
+        return item
+
+    def pair(self, op, point=None):
+        self.input_id += 1
+        for kind in ("input_prepared", "input_returned"):
+            e = self.take(kind)
+            require((e["input_id"], e["operation"], e["point"]) == (self.input_id, op, point))
+        require(e["simulated"] is False)
+
+    def tap(self, scene, reason, *, frame=None, card=None):
+        tap = self.take("tap")
+        view = self.views[tap["frame"]]
+        require(tap["scene"] == view["scene"] == scene and view["time"] <= tap["time"])
+        require(frame is None or frame == tap["frame"])
+        if card is None:
+            require(tap["reason"].split(":")[0] == "Recognized " + reason)
+            buttons = [b for b in view["observations"]["buttons"] if b["name"] == reason]
+            require(len(buttons) == 1 and buttons[0]["point"] == tap["point"])
+        else:
+            require(tap["reason"] == reason and tap["point"] == card["point"])
+        self.pair("tap", [2*n for n in tap["point"]])
+
+    def reserve(self, index):
+        row = self.take("search_reserved")
+        require((row["cost"], row["total"], row["remaining"]) == (PRICE, index*PRICE, 2-index))
+
+    def scout(self, name):
+        view = self.views[name]
+        path = Path(name)
+        require(view["time"] >= self.last and view["scene"] == "enemy_village" and .8 <= view["confidence"] <= 1)
+        require(path.parent == self.folder and path.resolve() == path and path.is_file())
+        self.last = view["time"]
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        require(digest not in self.hashes)
+        self.hashes.append(digest)
+        snap = SceneSnapshot(view["scene"], view["confidence"], path, view["observations"])
+        require(snap.observations["battle"]["phase"] == "scout" and not snap.observations.get("repeated_pixels"))
+        battle._clear_view(snap)
+        battle._roster(snap)
+        return snap
+
+
+def _check_clock(previous, scout, zoom):
+    """Verify the same weak frame, leaving the original log intact."""
+    def at(f):
+        return f.observations["observed_at_monotonic"]
+
+    frames = [previous, scout]+zoom
+    require(zoom and all(at(a) < at(b) for a, b in zip(frames, frames[1:])))
+    end = min(at(f)+_remaining_seconds(f) for f in frames[:-1])
+    before = frames[-2]
+    window = battle.Window(end, end-5, at(before), _remaining_seconds(before))
+    reader = ScreenshotRecognizer(OCRConfig(max_side_len=1280))
+    reader.client_version = "19.32.21"
+    session = SimpleNamespace(recognizer=reader, client_version=reader.client_version, event=lambda *a, **k: None)
+    shot = zoom[-1]
+    require("countdown_seconds" not in shot.observations["battle"])
+    battle._verify_scout_clock(session, shot, window)
+    require(1 <= _remaining_seconds(shot) <= 30)
+
+
+def scout_sequence(root, run, metrics, views, controls):
+    """Consume every control once. Only an unusable line can precede a paid switch."""
+    searches = metrics["searches"]
+    deployment = metrics["deployment"]
+    clock = metrics["deployment_error"] == MISSING_CLOCK
+    require(metrics["deployment_error"] in {MISSING_CLOCK, NO_LINE} and not metrics.get("preflight_retry_error"))
+    require(len(searches) in (1, 2) and (clock or len(searches) == 2))
+    require(len(metrics["preflight_rejections"]) == len(searches)-int(clock))
+    audit = Evidence(root/run/"frames", views, controls)
+    audit.tap("village", "attack")
+    audit.tap("search", "find_match_regular")
+    audit.reserve(1)
+    audit.tap("training", "attack")
+    retry = None
+    for i, search in enumerate(searches, 1):
+        failed_timer = i == len(searches) and clock
+        rejected = search.get("preflight_rejection")
+        require(search["candidate"] == i and search["search_cost_gold"] == PRICE)
+        if failed_timer:
+            require(not rejected and "minimum_zoom" not in deployment and not deployment.get("retryable"))
+            names = deployment["evidence"]
+        else:
+            require(rejected == metrics["preflight_rejections"][i-1] and rejected["reason"] == NO_LINE
+                    and rejected["candidate"] == i and rejected["search_cost_gold"] == PRICE
+                    and rejected["frame"] == search["frame"] and rejected["phase"] == "hybrid_scout")
+            names = rejected["evidence"]
+        zoom_names = names[2:] if failed_timer else names[2:-1]
+        require(1 <= len(zoom_names) <= 4 and names[1] == search["frame"])
+        first, scout = [audit.scout(n) for n in names[:2]]
+        battle._same_opponent(scout, first)
+        require(_remaining_seconds(first) > _remaining_seconds(scout) and battle._motion(first, scout, zoom=True))
+        if retry is not None:
+            require(_candidate_changed(retry, scout))
+        before, zoom, probes = scout, [], []
+        for j, name in enumerate(zoom_names, 1):
+            audit.pair("zoom_out")
+            shot = audit.scout(name)
+            zoom.append(shot)
+            battle._same_opponent(scout, shot)
+            stable = battle._motion(before, shot, zoom=True)
+            before = shot
+            if failed_timer and j == len(zoom_names):
+                require(deployment.get("zoom_probes", []) == probes)
+                _check_clock(first, scout, zoom)
+                break
+            observed = audit.take("zoom_observed")
+            require(observed["frame"] == name and observed["converged"] is stable
+                    and stable == (j == len(zoom_names)))
+            probes.append(dict(frame=name, converged=stable))
+        if failed_timer:
+            continue
+        minimum = audit.take("line_minimum_zoom")
+        require(minimum["frame"] == zoom_names[-1] and minimum["gesture_count"] == len(zoom_names)
+                and minimum["verified"] is True)
+        card = battle._roster(before)[0]
+        audit.tap("enemy_village", "Reveal hybrid troop boundary", frame=zoom_names[-1], card=card)
+        edge = audit.scout(names[-1])
+        battle._same_opponent(scout, edge)
+        require(battle._motion(before, edge) and selected_card_bbox(edge.screenshot_path, card["bbox"]) is not None)
+        require(not battle.line_options(battle.image_at(edge.screenshot_path)))
+        veto = audit.take("battle_preflight_rejected")
+        require(all(veto[k] == v for k, v in rejected.items()))
+        if i < len(searches):
+            require(len(audit.controls) >= 2 and audit.controls[1]["kind"] == "tap")
+            retry = audit.scout(audit.controls[1]["frame"])
+            battle._same_opponent(scout, retry)
+            require(battle._motion(before, retry) and _remaining_seconds(retry) > 5)
+            audit.reserve(i+1)
+            audit.tap("enemy_village", "next")
+        else:
+            require(deployment["retryable"] is True and deployment["evidence"] == names)
+    audit.tap("settlement", "return_home")
+    require(not audit.controls)
+    return audit.hashes

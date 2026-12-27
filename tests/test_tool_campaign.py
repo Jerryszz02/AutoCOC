@@ -536,6 +536,19 @@ def test_only_confirmed_zoom_and_card_selection_can_precede_scout_failure(config
             c.check_history(root, plan, NEXT, AI, FIXED, Decimal(".80"), replace_failed=PAID)
 
 
+@pytest.mark.parametrize("exhausted", [True, False])
+def test_only_two_verified_unusable_lines_allow_same_build_review(config, monkeypatch, exhausted):
+    root = c.directory()
+    plan = paid_scout(root)
+    proof = dict(source=FIXED, ended=90, no_lines=exhausted)
+    monkeypatch.setattr(c, "_failed_scout", lambda *a: proof)
+    if exhausted:
+        assert c._replacement(root, plan, PAID, NEXT, FIXED)["prior"] == proof
+    else:
+        with pytest.raises(c.REFUSED):
+            c._replacement(root, plan, PAID, NEXT, FIXED)
+
+
 @pytest.mark.parametrize("fault", ["", "duplicate", "late", "extra", "missing", "stale", "same", "wrong_map"])
 def test_zoom_review_binds_the_disputed_header_to_its_input(config, monkeypatch, fault):
     from autococ import hybrid_battle as battle

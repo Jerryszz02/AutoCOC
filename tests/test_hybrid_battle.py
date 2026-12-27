@@ -95,6 +95,68 @@ def test_header_ocr_dropout_requires_identical_glyphs_and_map(monkeypatch, fault
             h._same_opponent(a, b)
 
 
+@pytest.mark.parametrize("fault", [
+    "", "suffix", "label", "strong", "different", "duplicate", "weak", "clock", "old", "shape",
+    "repeat", "phase", "version", "absent", "contradiction", "unknown", "wrong_count", "more",
+])
+def test_scout_clock_corroboration_never_extends_window(monkeypatch, fault):
+    from autococ import images
+    from autococ.ocr import OCRText
+    f = frame("weak", 107., 13)
+    hud = f.observations["battle"]
+    hud.pop("countdown_evidence")
+    hud.pop("countdown_seconds")
+    label = dict(text="开战倒计时", bbox=[582, 9, 681, 39], confidence=.999)
+    line = dict(text="13秒", bbox=[605, 34, 685, 79], confidence=.895)
+    f.observations.update(source_resolution=[2560, 1440], baseline_resolution=[1280, 720],
+                          ocr=[label, line])
+    image = np.zeros((1440, 2560, 3), np.uint8)
+    for i in range(3 if fault != "wrong_count" else 2):
+        image[86:141, 1220+i*31:1245+i*31] = 255
+    monkeypatch.setattr(images, "read_frame", lambda path: image)
+    if fault == "suffix":
+        line.update(text="秒", confidence=.998)
+    elif fault == "label":
+        label["text"] = "战斗结束"
+    elif fault == "strong":
+        line["confidence"] = .96
+    elif fault == "different":
+        line["text"] = "12秒"
+    elif fault == "duplicate":
+        f.observations["ocr"].append(dict(line))
+    elif fault == "clock":
+        f.observations["observed_at_monotonic"] = 112.
+    elif fault == "old":
+        f.observations["observed_at_monotonic"] = 99.
+    elif fault == "shape":
+        f.observations["source_resolution"] = [1280, 720]
+    elif fault == "repeat":
+        f.observations["repeated_pixels"] = True
+    elif fault == "phase":
+        hud["phase"] = "active"
+    elif fault == "unknown":
+        line["text"] = "?"
+    elif fault == "more":
+        hud["countdown_seconds"] = 16
+    events = []
+    reads = iter([[OCRText("13秒", .95 if fault == "weak" else .99)],
+                  [] if fault == "absent" else [OCRText("14秒" if fault == "contradiction" else "13秒", .99)]])
+    session = SimpleNamespace(recognizer=SimpleNamespace(
+        provider=SimpleNamespace(recognize_line_image=lambda v: next(reads))),
+        client_version="other" if fault == "version" else "19.32.21",
+        event=lambda name, **kw: events.append(name))
+    window = h.Window(119.5, 114.5, 100., 20)
+    saved = deepcopy(hud)
+    h._verify_scout_clock(session, f, window)
+    if fault in ("", "suffix"):
+        assert h._remaining_seconds(f) == 13 and events == ["hybrid_scout_clock_verified"]
+        monkeypatch.setattr(h.time, "monotonic", lambda: 110.)
+        window.tighten(f)
+        assert (window.expires, window.deadline) == (119.5, 114.5)
+    else:
+        assert hud == saved and not events
+
+
 class Ticket:
     ready = 102.
     delay = 0.
