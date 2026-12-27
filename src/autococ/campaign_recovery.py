@@ -96,9 +96,19 @@ def _background(reference, current):
 
 def idle_point(frame, result, reference):
     percent, balances, image = _surface(frame)
+    _need(percent == result["percentage"] and balances == result["balances"])
+    _background(reference, image)
+    return reload_point(frame)
+
+
+def reload_point(frame):
     obs = frame.observations
     _need(frame.scene == "disconnected" and .9 <= frame.confidence <= 1 and len(obs["buttons"]) == 1
-          and percent == result["percentage"] and balances == result["balances"])
+          and not obs.get("repeated_pixels") and not (obs.get("cloud_cover") or {}).get("obscured")
+          and not any(obs.get(k) is not None for k in ("account_in_use", "event_panel", "event_reward_track",
+                                                      "battle_reward", "battle_reward_claim", "surrender_dialog",
+                                                      "star_bonus", "settlement"))
+          and not re.search(UNSAFE, "".join("".join(r["text"].split()) for r in obs["ocr"])))
     _require_retry(frame)
     rows = obs["ocr"]
     dialog = [r for r in rows if _box_in(r["bbox"], (300, 275, 980, 460))]
@@ -110,7 +120,6 @@ def idle_point(frame, result, reference):
     x, y, right, bottom = reload["bbox"]
     _need(button["text"] == "重新载入游戏" and tuple(button["bbox"]) == tuple(reload["bbox"])
           and list(button["point"]) == [(x+right)//2, (y+bottom)//2])
-    _background(reference, image)
     return list(button["point"])
 
 
@@ -214,14 +223,17 @@ class ReconnectSession(GameSession):
         super().tap(snapshot, point, reason=reason)
 
 
-def reconnect(session, root, evidence, reference):
+def reconnect(session, root, evidence, reference, *, stage="idle"):
+    from .campaign_chest import chest_idle_point
+    _need(stage in ("idle", "chest-idle"))
     run = evidence["run"]
     folder = root/f"review-{run}"
     frames = []
     for _ in range(2):
         session.check_device()
-        frame = session.observe("idle")
-        point = idle_point(frame, evidence["result"], reference)
+        frame = session.observe(stage)
+        point = (idle_point(frame, evidence["result"], reference) if stage == "idle"
+                 else chest_idle_point(frame, reference))
         session._validate_snapshot(frame)
         frames.append(dict(sha256=campaign.digest(frame.screenshot_path), point=point,
                            captured=frame.observations["observed_at_monotonic"]))
@@ -230,18 +242,18 @@ def reconnect(session, root, evidence, reference):
           and pending(root, run) == evidence["pending"])
     intent = dict(evidence=evidence, session=session.directory.name, frames=frames)
     # Exclusive and durable before transport. The marker also blocks a retry after an unknown outcome.
-    _save(folder/"idle-intent.json", intent)
+    _save(folder/f"{stage}-intent.json", intent)
     session.authorized_point = point.copy()
     session.tap(frame, point, reason="Reload verified idle interruption over settlement")
     _need(session.action_count == 1 and not session._uncertain_input and pending(root, run) == evidence["pending"])
-    _save(folder/"idle-returned.json", dict(intent=campaign.digest(folder/"idle-intent.json"),
-                                          events=campaign.digest(session.events_path)))
-    return dict(stage="recover-idle", run=run, reloaded_once=True, pending=True, inputs=1)
+    _save(folder/f"{stage}-returned.json", dict(intent=campaign.digest(folder/f"{stage}-intent.json"),
+                                               events=campaign.digest(session.events_path)))
+    return dict(stage="recover-idle" if stage == "idle" else stage, run=run, reloaded_once=True, pending=True, inputs=1)
 
 
 def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
     from . import campaign_chest
-    _need(stage in ("recover-idle", *campaign_chest.STAGES))
+    _need(stage in ("recover-idle", "chest-idle", *campaign_chest.STAGES))
     _need(reviewed and re.fullmatch(RUN, reviewed) and live != check_ledger)
     root = campaign.directory()
     config, _ = campaign.prior._config(path, "board", live=live, allow_redacted=False)
@@ -263,7 +275,7 @@ def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
             return dict(stage=stage, mode="dry-run", pending=True, device=False,
                         inputs=0, requests=0, checks=dict(blockers=[]))
         reader = _Reader(config)
-        kind = ReconnectSession if stage == "recover-idle" else campaign_chest.ChestSession
+        kind = ReconnectSession if stage in ("recover-idle", "chest-idle") else campaign_chest.ChestSession
         label = "idle" if stage == "recover-idle" else stage
         session = kind.connect(config, reader.adb, reader.serial, folder/f"{label}-{uuid4().hex}", launch=False)
         try:
@@ -271,6 +283,8 @@ def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
             session.expected = evidence["display"]
             if stage == "recover-idle":
                 return reconnect(session, root, evidence, reference)
+            if stage == "chest-idle":
+                return reconnect(session, root, evidence, previous, stage=stage)
             return campaign_chest.strike(session, root, evidence, stage, previous)
         finally:
             session.close()
