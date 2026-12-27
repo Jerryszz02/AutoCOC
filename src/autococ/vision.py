@@ -1576,6 +1576,31 @@ class ScreenshotRecognizer:
                 return None
             reads.append(dict(digits=digits, confidence=rows[0].confidence))
         confidence = min(row["confidence"] for row in reads)
+        if (trim and not partial_groups and .95 <= reads[0]["confidence"] < .98
+                and reads[1]["confidence"] >= .98 and .80 <= original.confidence < .90
+                and re.fullmatch(r"[1-9][0-9]{3,8}[^\W\d_]{1,2}", original.text.strip())
+                and re.sub(r"\D", "", original.text) == digits):
+            # A noisy wide crop may include scenery beyond the digit row.
+            # Both full-row reads must already agree on every digit. Verify
+            # the complete glyph extent in colour and binary at full quality.
+            left = min(x for x, _, _, _ in glyphs) - 6
+            top = min(y for _, y, _, _ in glyphs) - 6
+            right = max(x+w for x, _, w, _ in glyphs) + 6
+            bottom = max(y+h for _, y, _, h in glyphs) + 6
+            if left < 0 or top < 0 or right > patch.shape[1] or bottom > patch.shape[0]:
+                return None
+            for view in (patch, white):
+                try:
+                    rows = read(view[top:bottom, left:right].copy())
+                except (OCRError, cv2.error, OSError, ValueError):
+                    return None
+                if (len(rows) != 1 or not max(.98, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1
+                        or not re.fullmatch(r"(?:[1-9][0-9]*|[1-9][0-9]{0,2}(?:[ ,.，][0-9]{3})+)",
+                                            rows[0].text.strip())
+                        or re.sub(r"\D", "", rows[0].text) != digits):
+                    return None
+                reads.append(dict(digits=digits, confidence=rows[0].confidence, crop="glyphs"))
+            confidence = min(row["confidence"] for row in reads[2:])
         if partial_groups and (partial_groups != 1 or confidence < .95 or original.confidence < .90
                                or int(digits) != parse_resource_number(original.text)):
             return None

@@ -22,6 +22,37 @@ AI = HybridAIConfig(True, True, 100, 20)
 SOURCE = "a"*64
 
 
+@pytest.mark.parametrize("key,bad", [
+    ("", None), ("rejected_part", "usage"), ("rejected_part", "legacy"), ("kind", "activity"),
+    ("opponent", 1), ("sequence", 1), ("http_status", 400), ("transport_started", False),
+    ("battle_id", "other"), ("outcome", "ok"), ("phase", "transport_unknown"), ("elapsed_ms", 7000),
+    ("window_ms", 4000), ("prepared_ms", 4001), ("first_body_ms", None), ("estimated_cny", .003),
+    ("prompt_tokens", True), ("completion_tokens", 0), ("reserved_cny", 0), ("rules", "other"),
+    ("advice", {}), ("decision_sec", 1.), ("retryable", True), ("minimum_zoom", {}), ("actions", [{}]),
+    ("issued_placements", 1), ("offensive_actions", 1), ("verified", True), ("search_count", 1),
+    ("deployment_error", "other"), ("request_sec", 3.1),
+])
+def test_unusable_reply_requires_a_fully_accounted_unused_ticket(key, bad):
+    from autococ.deepseek_protocol import RULE_VERSION
+    metrics = dict(battle_id="test", deployment_error=c.AMOUNT_DISPUTE, search_count=2)
+    call = dict(battle_id="test", kind="battle", sequence=2, opponent=0, rules=RULE_VERSION,
+                outcome="invalid response", phase="parse", http_status=200, transport_started=True,
+                prompt_tokens=600, completion_tokens=25, estimated_cny=.0014, reserved_cny=.05,
+                prepared_ms=2000, first_body_ms=3800, elapsed_ms=4000, window_ms=7200)
+    deploy = dict(strategy="edrag_hybrid", request_sec=.2, decision_window_sec=7., actions=[],
+                  completed=False, verified=False, offensive_actions=0, attempted_placements=0,
+                  issued_placements=0, deployed_units=0, spells_used=0, hero_abilities=0, siege_deployed=0)
+    if not key:
+        for record in (call, dict(call, rejected_part="schema"), dict(call, rejected_part="message")):
+            c._unused_amount_response(record, deploy, metrics)
+        return
+    target = metrics if key in ("search_count", "deployment_error") else (
+        call if key in call or key == "rejected_part" else deploy)
+    target[key] = bad
+    with pytest.raises(c.REFUSED):
+        c._unused_amount_response(call, deploy, metrics)
+
+
 @pytest.fixture
 def config(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(tmp_path))

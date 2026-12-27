@@ -234,6 +234,55 @@ def test_heading_dispute_replays_the_switch_and_selection(tmp_path, monkeypatch,
         assert len(s.scout_sequence(tmp_path, "run", metrics, views, controls)) == 9
 
 
+@pytest.mark.parametrize("fault", ["", "no_match", "late", "order", "stale", "extra_input", "card", "zoom",
+                                   "unknown", "extra", "clock"])
+def test_weak_amount_requires_ordered_prefix_and_independent_followup(tmp_path, monkeypatch, fault):
+    metrics, views, controls = two_searches(tmp_path, monkeypatch, clock=True)
+    metrics["deployment_error"] = s.AMOUNT_DISPUTE
+    deploy = metrics["deployment"]
+    deploy.pop("boundary_candidates")
+    deploy.pop("advice")
+    first, scout, zoom = deploy["evidence"]
+    time = next(v["time"] for v in views if v["frame"] == first)
+    weak = Path(first).with_name("weak.png")
+    follow = weak.with_name("after-continuous-line-failure-check.png")
+    for path, at in ((weak, time-.6), (follow, int(Path(zoom).stem)+.5)):
+        path.write_bytes(path.name.encode())
+        views.append(dict(frame=str(path), time=at, confidence=.99, scene="enemy_village",
+                          observations=dict(battle=dict(phase="scout"))))
+    marker = dict(kind="scout_amount_reread", frame=str(weak), time=time-.4, attempt=1)
+    controls.insert(-5, marker)
+    if fault == "late":
+        marker["time"] = time+.1
+    if fault == "order":
+        marker["attempt"] = 2
+    if fault == "stale":
+        follow.write_bytes(weak.read_bytes())
+    if fault in ("extra_input", "unknown"):
+        controls.insert(-3, dict(kind="input_unknown" if fault == "unknown" else "input_prepared", time=time+5))
+    if fault == "card":
+        deploy["boundary_candidates"] = []
+    if fault == "zoom":
+        deploy["zoom_probes"] = [dict(frame=zoom, converged=True)]
+    if fault == "extra":
+        deploy["evidence"].append(str(follow))
+    calls = []
+    def check_amount(shot, confirmed):
+        calls.append((str(shot.screenshot_path), str(confirmed.screenshot_path)))
+        s.require(fault != "no_match")
+        return shot
+    monkeypatch.setattr(s, "_check_amount", check_amount)
+    seconds = {str(weak): 96, str(follow): 98 if fault == "clock" else 8}
+    monkeypatch.setattr(s, "_remaining_seconds", lambda f: (
+        seconds[str(f.screenshot_path)] if str(f.screenshot_path) in seconds else 100-int(f.screenshot_path.stem)))
+    if not fault:
+        assert len(s.scout_sequence(tmp_path, "run", metrics, views, controls)) == 10
+        assert calls == [(str(weak), first), (zoom, scout)]
+    else:
+        with pytest.raises(s.Refused):
+            s.scout_sequence(tmp_path, "run", metrics, views, controls)
+
+
 @pytest.mark.parametrize("skipped", [(1,), (2,), (1, 2)])
 @pytest.mark.parametrize("fault", ["", "marker", "late", "mismatch", "receipt", "wrong_tap", "placement"])
 def test_verified_skips_cannot_hide_input_or_change_the_next_opponent(tmp_path, monkeypatch, skipped, fault):

@@ -19,7 +19,7 @@ from .ground_review import GROUND_VETO, ground_sequence
 from .hybrid_battle import verified_hybrid_battle
 from .preflight import offline
 from .queue_lock import live_guard
-from .scout_review import HEADER_CHANGED, MISSING_CLOCK, MODEL_SKIP, NO_LINE, scout_sequence
+from .scout_review import AMOUNT_DISPUTE, HEADER_CHANGED, MISSING_CLOCK, MODEL_SKIP, NO_LINE, scout_sequence
 from .routine_config import TaskSpec, GoalConfig, RoutineConfig
 from .single_round import (PRICE, ROOT, ROSTER, SingleRunner, RoundSession, inventory,
                            prepare_queue, verified_battle)
@@ -466,6 +466,35 @@ def _scout_call(records, deploy, metrics, *, offensive_actions=0):
         raise REFUSED("选边调用或投放次数核验失败")
 
 
+def _unused_amount_response(call, deploy, metrics):
+    """Account for a discarded final reply. It cannot supply a decision or a pass."""
+    from .deepseek_protocol import RULE_VERSION
+
+    if (metrics["deployment_error"] != AMOUNT_DISPUTE or metrics["search_count"] != 2
+            or call["sequence"] != 2 or call["opponent"] != 0 or call["kind"] != "battle"
+            or call["battle_id"] != metrics["battle_id"] or call["rules"] != RULE_VERSION
+            or call["outcome"] != "invalid response" or call["phase"] != "parse"
+            or "rejected_part" in call and call["rejected_part"] not in {"message", "schema"}
+            or call["http_status"] != 200 or call["transport_started"] is not True
+            or Decimal(str(call["reserved_cny"])) != RESERVE_CNY
+            or not all(type(call[k]) is int for k in ("prompt_tokens", "completion_tokens", "prepared_ms",
+                                                       "first_body_ms", "elapsed_ms", "window_ms"))
+            or not 0 < call["prompt_tokens"] <= 16384 or not 0 < call["completion_tokens"] <= 160
+            or not 0 <= call["prepared_ms"] <= call["first_body_ms"] <= call["elapsed_ms"] < call["window_ms"]
+            or not 0 <= deploy["request_sec"] < deploy["decision_window_sec"] <= 25
+            or call["elapsed_ms"]/1000 + deploy["request_sec"] >= deploy["decision_window_sec"]
+            or deploy["strategy"] != "edrag_hybrid" or deploy.get("retryable")
+            or any(k in deploy for k in ("advice", "decision_sec", "minimum_zoom", "line", "direction",
+                                         "opening_ready_sec", "boundary_candidates", "zoom_candidates"))
+            or deploy["actions"] or deploy["completed"] is not False or deploy["verified"] is not False
+            or any(deploy[k] != 0 for k in ("offensive_actions", "attempted_placements", "issued_placements",
+                                            "deployed_units", "spells_used", "hero_abilities", "siege_deployed"))):
+        raise REFUSED("未采纳的侦察回包、时限或投放情况不符")
+    estimate = Decimal(2*call["prompt_tokens"] + 8*call["completion_tokens"]) / 1_000_000
+    if not 0 < estimate == Decimal(str(call["estimated_cny"])) <= RESERVE_CNY:
+        raise REFUSED("未采纳的侦察回包费用不符")
+
+
 def _scout_selection(records, deploy, metrics, events):
     """Verify the one known pre-deployment sequence after a valid model response."""
     _scout_call(records, deploy, metrics)
@@ -656,9 +685,10 @@ def _failed_scout(root, step, run):
     records = proof["hybrid_ai"]["records"]
     first_tap = trial["reason"] == "Active hybrid timer not verified"
     ground = trial["reason"] == GROUND_VETO
-    disputed = trial["reason"] == "Unconfirmed scout resource reading"
+    disputed = trial["reason"] == AMOUNT_DISPUTE
+    zoom_dispute = disputed and "minimum_zoom" not in deploy
     heading = trial["reason"] == HEADER_CHANGED and "minimum_zoom" not in deploy
-    sequence = trial["reason"] in (MISSING_CLOCK, NO_LINE, MODEL_SKIP) or (
+    sequence = zoom_dispute or trial["reason"] in (MISSING_CLOCK, NO_LINE, MODEL_SKIP) or (
         trial["reason"] == HEADER_CHANGED and not heading)
     count = metrics["search_count"] if sequence else 1
     if type(count) is not int or count not in (1, 2):
@@ -733,19 +763,24 @@ def _failed_scout(root, step, run):
             raise REFUSED("未核清两端投放与后续落点遮挡")
         return result
     if sequence:
-        for record in records:
+        discarded = zoom_dispute and records[-1]["outcome"] == "invalid response"
+        if discarded:
+            _unused_amount_response(records[-1], deploy, metrics)
+        for record in records[:-1] if discarded else records:
             _scout_call([record], deploy, metrics)
         if ([r["sequence"] for r in records] != list(range(1, count+1))
                 # The client records searches_left, including zero on the last scout.
                 or any(type(r["opponent"]) is not int or r["opponent"] != 2-i
                        for i, r in enumerate(records, 1))
-                or trial["reason"] != MODEL_SKIP and (
+                or trial["reason"] != MODEL_SKIP and not discarded and (
                     not 0 <= deploy["decision_sec"] < deploy["decision_window_sec"]
                     or not deploy["advice"]["entry"] or not set(deploy["advice"]["entry"]) <= {"A", "B"})
                 or review["scout_frames"] != scout_sequence(root, run, metrics, views, controls)):
             raise REFUSED("选边、侦察或换对手凭据不符")
         if trial["reason"] == MODEL_SKIP and metrics.get("preflight_retry_error") != MISSING_CLOCK:
             return dict(result, skipped=True)
+        if discarded:
+            return dict(result, discarded_response=True)
         return dict(result, no_lines=trial["reason"] == NO_LINE)
     kinds = ["tap", "input_prepared", "input_returned"]
     expected = kinds*2 + ["search_reserved"] + kinds

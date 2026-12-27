@@ -21,6 +21,7 @@ MISSING_CLOCK = "Current preparation countdown is unavailable"
 NO_LINE = "No continuous hybrid sweep on a recommended flank"
 MODEL_SKIP = "Hybrid scout skipped by model"
 HEADER_CHANGED = "Opponent changed"
+AMOUNT_DISPUTE = "Unconfirmed scout resource reading"
 
 
 def require(condition):
@@ -247,17 +248,61 @@ def _retry_frame(audit, first, scout, previous, frames):
     return retry
 
 
+def _check_amount(weak, confirmed):
+    """Re-read a rejected resource locally. Do not substitute it in the original observation."""
+    from .combat import _unverified_scout_amount
+    from .ocr import OCRText
+    from .terrain import measure_cloud_cover
+
+    info = weak.observations
+    require(_unverified_scout_amount(weak) and not _unverified_scout_amount(confirmed)
+            and info.get("resource_source") == confirmed.observations.get("resource_source") == "enemy_available"
+            and info.get("source_resolution") == [2560, 1440] and info.get("baseline_resolution") == [1280, 720]
+            and not measure_cloud_cover(weak.screenshot_path)["obscured"])
+    reader = ScreenshotRecognizer(OCRConfig(max_side_len=1280))
+    reader.client_version = "19.32.21"
+    texts = [OCRText(item["text"], item["confidence"], tuple(item["bbox"])) for item in info["ocr"]]
+    amounts, evidence = reader._enemy_resources(weak.screenshot_path, texts, (2560, 1440), scout=True)
+    for key in ("gold", "elixir", "dark_elixir"):
+        require(type(amounts[key]) is int and amounts[key] >= 0
+                and amounts[key] == confirmed.observations["resources"][key])
+        old = info["resource_evidence"][key]
+        if old["source"] == "unverified_scout_amount":
+            row = evidence[key]
+            require(info["resources"].get(key) is None and row["source"] == "native_scout_amount"
+                    and row["confidence"] >= .98 and old["original"]["source"] == "line_with_suffix"
+                    and row["original"]["text"] == old["original"]["text"]
+                    and len(row["native_reads"]) == 4)
+        else:
+            require(info["resources"][key] == amounts[key])
+    fresh = SceneSnapshot(weak.scene, weak.confidence, weak.screenshot_path,
+                          dict(info, resources=amounts, resource_evidence=evidence))
+    battle._same_opponent(confirmed, fresh)
+    return fresh
+
+
+def _amount_prefix(audit):
+    frames = []
+    while audit.controls and audit.controls[0]["kind"] == "scout_amount_reread":
+        marker = audit.controls[0]
+        require(len(frames) < 2 and marker["attempt"] == len(frames)+1)
+        frames.append(audit.scout(marker["frame"]))
+        audit.take("scout_amount_reread")
+    return frames
+
+
 def scout_sequence(root, run, metrics, views, controls):
     """Consume every control once. Only verified line vetoes and skips allow a switch."""
     searches = metrics["searches"]
     deployment = metrics["deployment"]
     clock = metrics["deployment_error"] == MISSING_CLOCK
     heading = metrics["deployment_error"] == HEADER_CHANGED
-    expired = not (clock or heading) and len(searches) == 1
-    require(metrics["deployment_error"] in {MISSING_CLOCK, NO_LINE, MODEL_SKIP, HEADER_CHANGED}
+    disputed = metrics["deployment_error"] == AMOUNT_DISPUTE
+    expired = not (clock or heading or disputed) and len(searches) == 1
+    require(metrics["deployment_error"] in {MISSING_CLOCK, NO_LINE, MODEL_SKIP, HEADER_CHANGED, AMOUNT_DISPUTE}
             and len(searches) in (1, 2))
     require(bool(metrics.get("preflight_retry_error")) == expired)
-    require(len(metrics["preflight_rejections"]) == len(searches)-int(clock or heading))
+    require(len(metrics["preflight_rejections"]) == len(searches)-int(clock or heading or disputed))
     audit = Evidence(frame_directory(root/run), views, controls)
     audit.tap("village", "attack")
     audit.tap("search", "find_match_regular")
@@ -266,6 +311,7 @@ def scout_sequence(root, run, metrics, views, controls):
     retry = None
     for i, search in enumerate(searches, 1):
         failed_timer = i == len(searches) and clock
+        failed_amount = i == len(searches) and disputed
         failed_heading = i == len(searches) and heading
         rejected = search.get("preflight_rejection")
         skipped = (rejected or {}).get("reason") == MODEL_SKIP
@@ -274,7 +320,7 @@ def scout_sequence(root, run, metrics, views, controls):
             require(not rejected and not deployment.get("retryable") and "boundary_candidates" not in deployment
                     and "line" not in deployment and "direction" not in deployment)
             names = deployment["evidence"]
-        elif failed_timer:
+        elif failed_timer or failed_amount:
             require(not rejected and "minimum_zoom" not in deployment and not deployment.get("retryable"))
             names = deployment["evidence"]
         else:
@@ -284,9 +330,13 @@ def scout_sequence(root, run, metrics, views, controls):
             if i == len(searches):
                 require(rejected["reason"] == metrics["deployment_error"])
             names = rejected["evidence"]
-        zoom_names = names[2:] if failed_timer else names[2:-1]
+        zoom_names = names[2:] if failed_timer or failed_amount else names[2:-1]
         require((skipped or 1 <= len(zoom_names) <= 4) and names[1] == search["frame"])
+        prefix = _amount_prefix(audit)
         first, scout = [audit.scout(n) for n in names[:2]]
+        for weak, after in zip(prefix, prefix[1:]+[first]):
+            _check_amount(weak, first)
+            require(_remaining_seconds(weak) > _remaining_seconds(after) and battle._motion(weak, after))
         battle._same_opponent(scout, first)
         require(_remaining_seconds(first) > _remaining_seconds(scout) and battle._motion(first, scout, zoom=True))
         if retry is not None:
@@ -311,6 +361,19 @@ def scout_sequence(root, run, metrics, views, controls):
         for j, name in enumerate(zoom_names, 1):
             audit.pair("zoom_out")
             shot = audit.scout(name)
+            if failed_amount and j == len(zoom_names):
+                require(deployment.get("zoom_probes", []) == probes
+                        and not any(k in deployment for k in ("line", "direction", "boundary_candidates")))
+                recovered = _check_amount(shot, scout)
+                battle._motion(before, recovered, zoom=True)
+                _paired_read(audit, first, scout, zoom+[shot])
+                follow = [p for p in audit.views if Path(p).name.endswith("-continuous-line-failure-check.png")]
+                require(len(follow) == 1)
+                later = audit.scout(follow[0])
+                battle._same_opponent(scout, later)
+                require(battle._motion(shot, later)
+                        and _remaining_seconds(before) > _remaining_seconds(shot) > _remaining_seconds(later))
+                break
             zoom.append(shot)
             battle._same_opponent(scout, shot)
             stable = battle._motion(before, shot, zoom=True)
@@ -324,7 +387,7 @@ def scout_sequence(root, run, metrics, views, controls):
             require(observed["frame"] == name and observed["converged"] is stable
                     and stable == (j == len(zoom_names)))
             probes.append(dict(frame=name, converged=stable))
-        if failed_timer:
+        if failed_timer or failed_amount:
             continue
         minimum = audit.take("line_minimum_zoom")
         require(minimum["frame"] == zoom_names[-1] and minimum["gesture_count"] == len(zoom_names)

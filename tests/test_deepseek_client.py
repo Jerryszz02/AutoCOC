@@ -176,6 +176,27 @@ def test_bad_envelopes(frame, raw):
         battle(api.DeepSeekClient(CONFIG, transport=lambda *_: raw), frame).result()
 
 
+@pytest.mark.parametrize("raw,part", [
+    (b"{", "envelope"), (envelope().replace(b"2800", b"true"), "usage"),
+    (envelope(SECRET), "message"), (envelope(refusal=SECRET), "message"),
+    (envelope(dict(VALID, reason=SECRET)), "schema"),
+])
+def test_invalid_reply_records_only_a_local_category_without_retry(frame, raw, part):
+    sent = []
+    def transport(*args):
+        sent.append(True)
+        return raw
+    client = api.DeepSeekClient(CONFIG, transport=transport)
+    with pytest.raises(FlowError, match="invalid response"):
+        battle(client, frame).result()
+    record, = client.records
+    assert record["rejected_part"] == part and record["phase"] == "parse"
+    assert record["reserved_cny"] == .05 and SECRET not in str(record)
+    with pytest.raises(FlowError, match="Duplicate"):
+        battle(client, frame, request_id="another")
+    assert sent == [True]
+
+
 def test_invalid_geometry_and_empty_ocr(frame, monkeypatch):
     sent = []
     for points in ({}, {"A": (1.1, .5)}, {"A": (float("nan"), .5)}, {SECRET: (.5, .5)},
