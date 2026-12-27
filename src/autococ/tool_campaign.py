@@ -352,6 +352,8 @@ def audit(root, plan, run):
 def _check_sample(root, reviewed, fingerprint):
     if not reviewed or not re.fullmatch("[a-f0-9]{32}", reviewed):
         raise REFUSED("首场需要人工复核只读编号")
+    if any((root/f"home-idle-{reviewed}-{suffix}.json").exists() for suffix in ("intent", "returned")):
+        raise REFUSED("主村重连后需要新的只读编号")
     sample_path = root/f"sample-{reviewed}.json"
     sample = read(sample_path)
     if (read(root/f"readonly-{reviewed}.json") != dict(run=reviewed, passed=True, source=fingerprint,
@@ -1300,6 +1302,11 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
         raise REFUSED("未付费首场继续只用于该阶段的核账或实机")
     if check_ledger and live:
         raise REFUSED("台账预检不可与实机同时使用")
+    if stage == "home-idle":
+        from . import campaign_home_idle
+        if games or allow_scout or allow_games:
+            raise REFUSED("主村重连不可附带其他操作")
+        return campaign_home_idle.run(path, reviewed, live=live, check_ledger=check_ledger)
     if stage == "recover-idle" or stage.startswith(("chest-", "defense-")):
         from . import campaign_recovery
         if games or allow_scout or allow_games:
@@ -1425,7 +1432,7 @@ def main(argv=None):
     from .campaign_defense import STAGES as defense_stages
     from .defense_review import ARCHIVE
     parser = argparse.ArgumentParser(description="工具验收，每次最多一场，默认离线", allow_abbrev=False)
-    parser.add_argument("stage", choices=("readonly", "board", "recover-idle", "chest-idle",
+    parser.add_argument("stage", choices=("readonly", "board", "home-idle", "recover-idle", "chest-idle",
                                           "chest-continue", *chest_stages, *defense_stages, ARCHIVE, *STEPS))
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--live", action="store_true")
