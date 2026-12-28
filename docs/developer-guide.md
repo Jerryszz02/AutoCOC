@@ -8,6 +8,7 @@
 
 | 入口或操作 | 首先查看 | 容易混淆的地方 |
 | --- | --- | --- |
+| [离线回放与模拟](offline-replay.md) | `daily_replay.py`、`local_navigation.py`、`panel_recovery.py`、`battle_timeline.py`、`timeline_execution.py`、`offline_round.py` | 使用现有队列预演、局部识别、模型替身和模拟时钟。真实战斗仍用原协议，不能用模拟回执放行实机 |
 | 启动与配置 | `gui.py`、`desktop.py`、`cli.py`、`config.py` | 桌面默认预演。命令行读取 `runtime.dry_run`，示例默认值为 false，预演要显式传 `--dry-run` |
 | 任务定义和调度 | `routine_config.py`、`flow.py`、`daily.py` | `run_routine` 处理日常队列，`run_profile` 保留旧方案。`--once` 对每个对战任务分别生效 |
 | 连接和输入 | `device.py`、`adb.py`、`mumu.py`、`session.py` | 绑定目标设备和显示器。物理截图显示器与逻辑输入显示器要对应。超时不能自动换通道重发 |
