@@ -312,6 +312,57 @@ def test_dim_event_balance_needs_unambiguous_native_digits(monkeypatch, fault):
             c._list_exit_target(frame, balances, provider=provider)
 
 
+@pytest.mark.parametrize("fault", ["", "clock", "label", "wrong_row", "offset", "duration", "weak", "missing",
+                                   "repeat", "extra", "confirm", "purchase", "open", "gems", "bottom", "shift"])
+def test_first_scroll_requires_two_timed_rows_and_bottom_heading(fault):
+    from autococ import tool_campaign as c
+    data = timed_list()[:2] + [
+        entry("活动预告", [214, 181, 290, 208]), entry("剩余时间：", [826, 181, 912, 208]),
+        entry("2天1小时", [947, 176, 1054, 209]), entry("突袭周末", [216, 394, 290, 420]),
+        entry("剩余时间：3小时27分钟", [825, 390, 1054, 420]), entry("部落竞赛", [216, 608, 290, 634]),
+    ] + timed_list()[8:]
+    balances = dict(gold=123456, elixir=1234567, dark_elixir=2345, gems=123)
+    frame = SceneSnapshot("unknown", 0, None, dict(ocr=data, event_panel={"events": True}))
+    if fault == "clock":
+        data[6]["text"] = "剩余时间：0小时0分"
+    if fault == "label":
+        data[5]["text"] = "其他活动"
+    if fault == "wrong_row":
+        data[6]["bbox"] = [825, 384, 1054, 412]
+    if fault == "offset":
+        data[5]["bbox"][0] = 190
+    if fault == "duration":
+        data[6]["text"] = "剩余时间：3小时60分钟"
+    if fault == "weak":
+        data[6]["confidence"] = .94
+    if fault == "missing":
+        del data[3]
+    if fault == "repeat":
+        data.append(data[6].copy())
+    if fault == "extra":
+        data.append(data[7].copy())
+    if fault == "confirm":
+        data.append(entry("确认", [670, 438, 728, 465]))
+    if fault == "purchase":
+        data.append(entry("购买宝石", [670, 438, 781, 465]))
+    if fault == "open":
+        data.append(entry("打开", [928, 650, 966, 677]))
+    if fault == "gems":
+        balances["gems"] += 1
+    if fault == "bottom":
+        data[7]["text"] = "部落冲突"
+    if fault == "shift":
+        data[7]["bbox"] = [216, 598, 290, 620]
+    if not fault:
+        assert nav.event_list(frame) and nav.safe_event_list(frame)
+        assert c._list_exit_target(frame, balances) == ("partial", 194, 407, 621)
+        with pytest.raises(FlowError):
+            nav.open_control(frame)
+    else:
+        with pytest.raises(FlowError):
+            c._list_exit_target(frame, balances)
+
+
 def _first_events():
     return listing()[:2] + [
         entry("X", [1031, 32, 1077, 75]),

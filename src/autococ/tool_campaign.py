@@ -1192,8 +1192,8 @@ def check_history(root, plan, reviewed, ai, fingerprint, old_cost, unpaid=None, 
 
 def _list_exit_target(frame, initial, *, provider=None):
     """Check the visible games row and all four balances without using the Open button."""
-    from .clan_games_navigation import open_control, safe_event_list
-    from .clan_games_scene import rows
+    from .clan_games_navigation import open_control, safe_event_list, _event_rows
+    from .clan_games_scene import rows, exact, center, norm
     obs = frame.observations
     if (frame.scene != "unknown" or not obs.get("event_panel") or obs.get("repeated_pixels")
             or (obs.get("cloud_cover") or {}).get("obscured") or not safe_event_list(frame)
@@ -1230,6 +1230,19 @@ def _list_exit_target(frame, initial, *, provider=None):
                 continue
         if len(line) != 1 or line[0][0] not in expected:
             raise REFUSED("活动列表库存未通过复核")
+    # After just one swipe the heading can be at the bottom of the list.
+    # This signature is only for Back. It is never a tap coordinate.
+    low = exact(frame, "部落竞赛", (205, 598, 307, 640))
+    if low:
+        signature = _event_rows(frame)
+        raid = [y for title, y in signature if title == "突袭周末"]
+        top = [y for title, y in signature if title not in ("突袭周末", "部落竞赛") and 180 <= y <= 206]
+        if (len(raid) != 1 or len(top) != 1 or not 205 <= raid[0]-top[0] <= 221
+                or not 205 <= center(low)[1]-raid[0] <= 221
+                or sum(norm(r["text"]) == "部落竞赛" for r in obs["ocr"]) != 1
+                or any(r["bbox"][1] >= 598 and norm(r["text"]) == "打开" for r in obs["ocr"])):
+            raise REFUSED("未核准底部竞赛标题")
+        return "partial", top[0], raid[0], center(low)[1]
     return open_control(frame)
 
 
@@ -1276,6 +1289,9 @@ def _board_detail_proof(root, run, listing=False, *, red=False):
         "Open event list", "View Clan Games", "Inspect active Clan Games progress"]
     expected = (["tap", "swipe_event_list", "swipe_event_list"] if listing else
                 ["tap"]+["swipe_event_list"]*(len(actions)//3-3)+["tap"]*2)
+    partial = listing and len(actions) == 6
+    if partial:
+        expected = ["tap", "swipe_event_list"]
     if red:
         taps = ["Open event list", "View Clan Games"]
         expected = ["tap", "swipe_event_list", "swipe_event_list", "tap"]
@@ -1284,7 +1300,7 @@ def _board_detail_proof(root, run, listing=False, *, red=False):
             or any(a["time"] > b["time"] for a, b in zip(events, events[1:]))
             or [e["reason"] for e in actions if e["kind"] == "tap"] != taps
             or [e["kind"] for e in actions[::3]] != expected
-            or len(actions) % 3 or not 9 <= len(actions) <= 21 or views[0]["scene"] != "village"
+            or len(actions) % 3 or not (partial or 9 <= len(actions) <= 21) or views[0]["scene"] != "village"
             or views[-2]["time"] < actions[-1]["time"]):
         raise REFUSED("竞赛读板动作不符")
     for i in range(0, len(actions), 3):
@@ -1305,14 +1321,16 @@ def _board_detail_proof(root, run, listing=False, *, red=False):
     if listing or red:
         from .clan_games_navigation import safe_event_list, open_control
         initial = proof["single_round"]["initial"]
-        if (report["profile"] != "daily" or board["metrics"].get("pending") or len(views) != (12 if red else 9)
+        expected_views = 12 if red else 8 if partial else 9
+        swipe_end = 5 if partial else 6
+        if (report["profile"] != "daily" or board["metrics"].get("pending") or len(views) != expected_views
                 or actions[0]["point"] != [314, 674] or actions[0]["scene"] != "village"
                 or inventory(frame(views[3])) != initial or events[-1]["kind"] != "task_result"
                 or any(action["frame"] != v["frame"] or v["time"] > action["time"]
-                       for action, v in zip(actions[::3], views[3:6]))
+                       for action, v in zip(actions[::3], views[3:swipe_end]))
                 or any(a["start"] != [390, 526] or a["end"] != [390, 246] or a["duration_ms"] != 800
                        for a in actions[3:9:3])
-                or not all(safe_event_list(frame(v)) for v in views[4:6])):
+                or not all(safe_event_list(frame(v)) for v in views[4:swipe_end])):
             raise REFUSED("活动列表的只读操作记录不符")
         account(frame(views[3]), reference_home())
         if red:
@@ -1328,7 +1346,7 @@ def _board_detail_proof(root, run, listing=False, *, red=False):
                 raise REFUSED("竞赛红框读数不一致")
             return panels[-1], events[0], initial
         before, latest = [_list_exit_target(frame(v), initial) for v in views[-2:]]
-        if before != latest:
+        if before != latest or partial != (latest[0] == "partial"):
             raise REFUSED("活动列表尚未停稳")
         return latest, events[0], initial
     before, latest = [observed_detail(frame(v)) for v in views[-2:]]
