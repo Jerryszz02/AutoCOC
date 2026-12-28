@@ -144,9 +144,15 @@ timing选择整套秒表1或2，表内按[卡号,起始秒,数量]列明，各�
 def schedule(scout, timing):
     require(integer(timing,1,2), "Unknown clock")
     delay = (timing-1)*3
-    table = [(1,0,1),(1,6+delay,4),(1,14+delay,5),(6,23+delay,1),(5,27+delay,1),(8,31+delay,1),
-             (9,35+delay,3),(16,42+delay*2,1),(15,45+delay*2,1),(18,48+delay*2,1),
-             (9,52+delay*2,3),(2,59+delay*2,3),(9,66+delay*2,3),(3,73+delay*2,2),(4,79+delay*2,2)]
+    # The first hero can auto-trigger before the previous +19s skill slot.
+    # Keep every skill close to its own deployment and preserve the spacer
+    # for the next card. Both variants are fixed before any command.
+    table = [(1, 0, 1), (1, 6+delay, 4), (1, 14+delay, 5),
+             (6, 23+delay, 1), (16, 25+delay, 1),
+             (5, 28+delay, 1), (15, 30+delay, 1),
+             (8, 33+delay, 1), (18, 35+delay, 1),
+             (9, 38+delay, 3), (2, 44+delay, 3), (9, 50+delay, 3),
+             (3, 56+delay, 2), (9, 61+delay, 3), (4, 67+delay, 2)]
     ids = {UNITS.index(c.unit)+1 for c in scout.cards}
     return [r for r in table if r[0]%10 in ids]
 

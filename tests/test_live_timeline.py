@@ -62,6 +62,12 @@ def test_live_options_are_fully_timed():
         plan=decode_choices(scout,dict(data,timing=timing))
         assert len(plan.actions)==32
         assert len({e.at_ms for e in plan.actions})==32
+        for i, item in enumerate(plan.actions):
+            if item.command.kind == "deploy_hero":
+                skill = plan.actions[i+1]
+                assert skill.at_ms - item.at_ms == 2000
+                assert skill.command.kind == "activate_ability"
+                assert skill.command.unit_id == item.command.unit_id
     for bad in (dict(timing=True),dict(flanks="X"),dict(heroes="Z7"),dict(spells=["G66"]*3)):
         with pytest.raises(FlowError):
             decode_choices(scout,{**data,**bad})
@@ -221,6 +227,9 @@ def test_hero_state_needs_enclosed_health_bar_and_portrait():
     im = np.zeros((720, 1280, 3), dtype=np.uint8)
     im[625:690, 510:570] = [105, 20, 230]
     assert hero_status(im, 540) == "unknown"
+    im[569:578, 505:575] = [20, 245, 95]
+    assert hero_status(im, 540) == "ready"
+    im[569:578, 505:575] = 0
     im[576:584, 505:575] = [20, 245, 95]
     assert hero_status(im, 540) == "ready"
     im[625:690, 510:570] = [150, 150, 150]
@@ -280,3 +289,36 @@ def test_exclude_header_before_ticket_keep_vetoes():
                       ((0, 0, 1900, 900), "large"), (None, "unbounded")]:
         with pytest.raises(ValueError):
             private_rows([(box, text), anchor])
+
+
+def test_border_jitter_cannot_change_card_identity_or_stack():
+    from autococ.live_battle import same_card
+    slot = Card("archer", "troop", 2, (447, 653))
+    assert same_card(slot, replace(slot, point=(443, 653)))
+    assert not same_card(slot, replace(slot, point=(440, 653)))
+    assert not same_card(slot, replace(slot, unit="wizard"))
+    assert not same_card(slot, replace(slot, count=1))
+    assert not same_card(slot, replace(slot, source="clan"))
+
+
+
+def test_transient_shift_requires_acknowledged_effect_and_stationary_reread(monkeypatch):
+    from unittest.mock import Mock
+    from autococ import live_battle as mod
+    session = Mock()
+    frame = Mock(scene="battle", confidence=.97, observations={}, screenshot_path="a")
+    session.observe.return_value = frame
+    battle = mod.Battle(session, None, {"evidence": []}, 0)
+    battle.base = Mock()
+    battle.check = Mock(return_value=True)
+    monkeypatch.setattr(mod, "_clear_view", lambda f: None)
+    shake = mod._TransientShift("shake")
+    monkeypatch.setattr(mod, "_motion", Mock(side_effect=[shake, True, shake, shake, shake]))
+    assert battle.observe(True, effect=Mock()) == frame
+    assert session.observe.call_count == 2
+    with pytest.raises(FlowError):
+        battle.observe(True, effect=Mock())
+    battle.check.return_value = False
+    with pytest.raises(FlowError):
+        battle.observe(True, effect=Mock())
+    session.frozen_battle_tap.assert_not_called()

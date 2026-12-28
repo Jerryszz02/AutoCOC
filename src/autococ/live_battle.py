@@ -12,7 +12,7 @@ from .battle_vision import selected_card_bbox
 from .deepseek_client import get_client
 from .deployment import _remaining
 from .errors import FlowError, DeploymentError
-from .hybrid_battle import (_Attack, Window, _motion, _preview, _clear_view, _input_window,
+from .hybrid_battle import (_Attack, _TransientShift, Window, _motion, _preview, _clear_view, _input_window,
                             _roster, _verify_scout_clock)
 from .hybrid_battle_map import image_at
 from .session import issue_zoom
@@ -66,12 +66,14 @@ def roster(frame):
 
 def hero_status(image, x):
     """A deployed hero has an enclosed, horizontal HP fill above its portrait."""
-    roi = image[568:617,x-46:x+46]
+    # Dragon Duke's raised portrait puts the HP bar at y=569. Keep its
+    # dark top rim in the crop as well as the lower Warden bar at y=574.
+    roi = image[560:617,x-46:x+46]
     hsv = cv2.cvtColor(roi,cv2.COLOR_BGR2HSV)
     gray = cv2.cvtColor(roi,cv2.COLOR_BGR2GRAY)
     stats = cv2.connectedComponentsWithStats(cv2.inRange(hsv,(33,125,150),(87,255,255)))[2]
     for l,t,w,h,area in stats[1:]:
-        if (3 <= t and t+h+3<len(roi) and 13<=w<=82 and 3<=h<=11 and area>=.75*w*h and l<20
+        if (6 <= t <= 25 and t+h+3<len(roi) and 13<=w<=82 and 3<=h<=11 and area>=.75*w*h and l<20
                 and max((gray[t-3:t,l:l+w]<100).mean(axis=1))>.75
                 and max((gray[t+h:t+h+3,l:l+w]<100).mean(axis=1))>.75):
             sat = cv2.cvtColor(image[625:690,x-29:x+29], cv2.COLOR_BGR2HSV)[:,:,1]
@@ -108,6 +110,14 @@ def read_stack(frame, slot, recognizer):
         require(not values or values[0]==count,"Stack confirmation disagrees")
         cache[x] = count
     return count
+
+
+def same_card(left, right):
+    # The rim may merge into terrain on one side. The measured center can
+    # move by 4px within the same 88px face. Always tap the newer center.
+    return (left.unit == right.unit and left.kind == right.kind and left.count == right.count
+            and left.skill == right.skill and left.source == right.source
+            and abs(left.point[0]-right.point[0]) <= 5 and abs(left.point[1]-right.point[1]) <= 3)
 
 
 class Battle:
@@ -157,9 +167,7 @@ class Battle:
         self.slots = {slot["point"][0]:slot for slot in a.frame.observations["battle"]["slots"]}
         prior_cards = roster(before)
         cards = tuple(c for c in roster(a.frame)
-                      if any(c.unit == p.unit and c.kind == p.kind and c.count == p.count
-                             and c.skill == p.skill and abs(c.point[0]-p.point[0]) <= 2
-                             and abs(c.point[1]-p.point[1]) <= 2 for p in prior_cards))
+                      if any(same_card(c, p) for p in prior_cards))
         require(len(cards)==4+len(EXTRA) and all(c.kind=="troop" for c in cards[:4]) and amounts(before.observations)==amounts(a.frame.observations),
                 "Scout roster or loot changed")
         for card in cards:
@@ -201,7 +209,7 @@ class Battle:
         self.current = self.observe(False)
         self.bound_at = time.monotonic()
 
-    def observe(self, active, *, opening=False):
+    def observe(self, active, *, opening=False, effect=None):
         frame = self.s.observe("timeline-hud",purpose="battle_hud")
         self.log["evidence"].append(str(frame.screenshot_path))
         transitioning = (opening and active and self.zero is not None
@@ -211,7 +219,18 @@ class Battle:
                 and not frame.observations.get("repeated_pixels") and not frame.observations.get("modal_visible")
                 and not frame.observations.get("account_in_use"), "Battle HUD changed or stale")
         _clear_view(frame)
-        _motion(self.base,frame)
+        try:
+            _motion(self.base, frame)
+        except _TransientShift:
+            # The command is already acknowledged. A new capture can confirm
+            # camera recovery, never replace a contradictory slot observation.
+            if effect is None or not active:
+                raise
+            self.current = frame
+            require(self.check(effect, True), "Unconfirmed effect during camera shake")
+            self.s.event("timeline_camera_reread", action=effect.action_id)
+            time.sleep(.12)
+            return self.observe(True)
         if (not active or transitioning) and frame.observations.get("recognition_scope")=="full":
             require(amounts(self.base.observations)==amounts(frame.observations), "Opponent changed")
         if transitioning:
@@ -287,7 +306,7 @@ class Battle:
         hero_effect = command.kind in ("deploy_hero", "activate_ability")
         time.sleep(.65 if opening else .50 if hero_effect else .26)
         for attempt in range(3 if hero_effect else 2):
-            self.current = self.observe(self.zero is not None, opening=opening and attempt == 0)
+            self.current = self.observe(self.zero is not None, opening=opening and attempt == 0, effect=command)
             row["after_frame"] = str(self.current.screenshot_path)
             if self.check(command,True):
                 break
