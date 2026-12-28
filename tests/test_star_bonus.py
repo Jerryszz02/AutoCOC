@@ -214,3 +214,14 @@ def test_no_replay_and_no_other_context(tmp_path, session):
     with pytest.raises(FlowError, match="不重复点击"):
         finish_star_bonus(session, first, [], {})
     session.tap.assert_called_once()
+
+
+def test_counters_sliding_in_after_continue_need_two_fresh_home_reads(tmp_path, session):
+    session.live_timeline = True
+    states = (4, 4, 4, 4, 3, 3, 2, 2, 1, 1, "stored", "stored", "home", "home", "home")
+    frames = [snapshot(tmp_path / f"{i}.png", state) for i, state in enumerate(states)]
+    frames[-3].observations["resources"].update(gems=None, gold=453, elixir=53)
+    session.observe.side_effect = frames[1:]
+    receipt = {}
+    assert finish_star_bonus(session, frames[0], [], receipt) is frames[-1]
+    assert session.tap.call_count == 5 and receipt["resources_after"] == BALANCE
