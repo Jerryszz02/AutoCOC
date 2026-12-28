@@ -1556,6 +1556,19 @@ class ScreenshotRecognizer:
                     if box[0] > roi[0] + 10:
                         # The small leading digit can drop below full-line height.
                         # Never use the tail alone or concatenate the fragments.
+                        if (verify_native and getattr(self, "live_timeline", False) is True
+                                and source == "full_ocr" and .95 <= item.confidence <= 1
+                                and len(row_items) <= 1 and roi[0]+10 < box[0] <= roi[0]+19
+                                and re.fullmatch("[0-9]{6}", item.text)):
+                            # The OCR box starts on the second digit group.
+                            # Never infer a prefix from the neighboring row.
+                            run = self._icon_run(native, name, top, double=False)
+                            if (run and run["confidence"] >= .95 and len(run["text"]) == 7
+                                    and run["text"][1:] == item.text
+                                    and abs(run["bbox"][2] - box[2]) <= 6):
+                                values[name] = int(run["text"])
+                                evidence[name] = dict(run, original=asdict(item), resource_icon=icon,
+                                                      source="native_scout_amount", line_roi_at_1280x720=roi)
                         if len(row_items) == 2 and source == "full_ocr" and score >= .94:
                             split = self._split_scout_gold(native, roi, row_items)
                             if split is not None:
