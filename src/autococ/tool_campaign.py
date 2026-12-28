@@ -906,6 +906,12 @@ def _failed_scout(root, step, run):
     if report["task_results"][-1]["reason"] == "游戏进程或前台显示绑定变化":
         return _home_only(root, step, run, report)
     if report["task_results"][-1]["reason"] == "奖励、弹窗或异常画面，停止验收":
+        if report["task_results"][-1]["task"] == "initialization":
+            from .campaign_launch_stop import review as launch_review
+            stage, failed, _ = launch_review(root, run)
+            if step != slice_for(stage):
+                raise REFUSED("启动时断线的复核阶段不符")
+            return failed
         from .returned_ground import CHEST_KIND, archived
         if receipt.exists() and read(receipt).get("kind") == CHEST_KIND:
             from .home_welcome import after_defense
@@ -1123,7 +1129,7 @@ def _replacement(root, step, run, reviewed, fingerprint):
     if (not re.fullmatch("[a-f0-9]{64}", fingerprint)
             or (failed["source"] == fingerprint and not (
                 failed.get("no_lines") or failed.get("home_only") or failed.get("skipped")
-                or failed.get("network_only") or failed.get("rejected_reply")))
+                or failed.get("network_only") or failed.get("rejected_reply") or failed.get("launch_stop")))
             or [e["kind"] for e in events] != ["session_connected", "observation", "observation"]
             or events[0]["time"] <= failed["ended"] or events[0]["client_version"] != "19.32.21"
             or events[0]["transport"] != "mumu_native" or any(e["run"] != folder.name for e in events)
