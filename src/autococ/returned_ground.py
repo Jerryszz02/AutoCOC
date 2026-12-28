@@ -22,7 +22,10 @@ SUPPORT_KIND = "returned_support_veto"
 SCOUT_STAGE = "scout-reconcile"
 SCOUT_KIND = "returned_unconfirmed_scout"
 SPLIT_KIND = "returned_split_gold"
-KINDS = (KIND, ZOOM_KIND, SUPPORT_KIND, SCOUT_KIND, SPLIT_KIND)
+CHEST_STAGE = "chest-reconcile"
+CHEST_KIND = "returned_free_chest"
+SHORT_RETURNS = (SPLIT_KIND, CHEST_KIND)
+KINDS = (KIND, ZOOM_KIND, SUPPORT_KIND, SCOUT_KIND, *SHORT_RETURNS)
 
 
 def _transition(view, reference, balances, *, bright=False):
@@ -129,11 +132,11 @@ def _closing(folder, display, end, reference, balances, *, recognize):
     return dict(session=directory.name, native=native, home=home, events=campaign.digest(log), ended=events[-1]["time"])
 
 
-def _origin(root, run, source, *, split=False):
+def _origin(root, run, source, *, short_retest=False):
     path, = [p for p in root.glob("retested-*.json") if campaign.read(p).get("run") == run]
     previous = path.stem.removeprefix("retested-")
     result = campaign.read(path)
-    stage = result["stage"] if split else "short-1"
+    stage = result["stage"] if short_retest else "short-1"
     _need(re.fullmatch(RUN, previous) and previous != run and re.fullmatch("short-[1-4]", stage)
           and result == dict(run=run, stage=stage, passed=False))
     prior = root/f"replacement-{previous}.json"
@@ -141,9 +144,74 @@ def _origin(root, run, source, *, split=False):
     _need(claim["prior"]["failed"] == previous and claim["source"] == source
           and claim["plan"] == campaign.slice_for(stage)
           and claim["prior"]["receipt"] == campaign.digest(root/f"review-{previous}/receipt.json"))
-    if split:
+    if short_retest:
         _need(campaign.read(root/f"{stage}.reserved.json") == claim["plan"])
     return stage, dict(previous=previous, result=campaign.digest(path), claim=campaign.digest(prior))
+
+
+def _chest_timeline(folder, evidence, start):
+    """Account for every recovery input after the original battle in strict time order."""
+    from . import campaign_chest as chest
+    stages = ["idle", *chest.STAGES, chest.RESULT]
+    if (folder/"chest-idle-intent.json").exists():
+        stages.insert(1, "chest-idle")
+    for suffix in ("intent", "returned"):
+        _need({p.name for p in folder.glob(f"*-{suffix}.json")} == {f"{s}-{suffix}.json" for s in stages})
+    steps = []
+    for stage in stages:
+        intent = folder/f"{stage}-intent.json"
+        proof = campaign.read(intent)
+        _need(re.fullmatch(stage+"-[a-f0-9]{32}", proof["session"]))
+        directory = folder/proof["session"]
+        events = defense.events_for(directory, evidence, start)
+        returned = folder/f"{stage}-returned.json"
+        _need(not events[0]["reused_foreground"] and events[-1]["kind"] == "input_returned"
+              and events[-1]["simulated"] is False and campaign.read(returned) == dict(
+                  intent=campaign.digest(intent), events=campaign.digest(directory/"events.jsonl")))
+        steps.append(dict(stage=stage, returned=campaign.digest(returned)))
+        start = events[-1]["time"]
+    return steps, start
+
+
+def _reward_balance(evidence):
+    """Item rewards are not loot. A defense or any currency difference needs a separate review."""
+    from .campaign_chest import POTION
+    initial, result, prize = evidence["initial"], evidence["result"], evidence["prize"]
+    _need(evidence["deployments"] == 17 and prize["inventory_verified"] is False
+          and ((prize["item"] == POTION and prize["amount"] is None)
+               or (prize["item"] == "glowy" and type(prize["amount"]) is int and 0 < prize["amount"] < 100)))
+    keys = set(recovery.HUD)
+    _need(set(initial) == keys | {"gems"} and set(result["balances"]) == set(result["loot"]) == keys
+          and all(type(v) is int and v >= 0 for source in (initial, result["balances"], result["loot"])
+                  for v in source.values())
+          and all(result["balances"][k] == initial[k]+result["loot"][k]-(PRICE if k == "gold" else 0)
+                  for k in keys))
+    return dict(result["balances"], gems=initial["gems"])
+
+
+def _chest_return(root, run, folder, marker, pending):
+    from . import campaign_chest as chest
+    from .hybrid_battle_map import image_at
+    evidence, last = recovery.battle_proof(root, run)
+    _need(evidence.get("deployments") == 17)
+    stage, origin = _origin(root, run, evidence["source"], short_retest=True)
+    _need(stage == evidence["stage"] and origin["claim"] == evidence["claim"] and origin["result"] == evidence["retest"])
+    saved = campaign.read(folder/f"{chest.RESULT}-intent.json")["evidence"]
+    evidence.update(pending=marker, recovery_source=saved["recovery_source"])
+    ended = chest.completed_result(folder, evidence, image_at(last))
+    _need(evidence == saved)
+    events = (root/run/"events.jsonl").read_bytes().splitlines()
+    steps, end = _chest_timeline(folder, evidence, json.loads(events[-1])["time"])
+    _need(end == ended)
+    final = _reward_balance(evidence)
+    closing = _closing(folder, evidence["display"], end, campaign.reference_home().read_bytes(), final, recognize=pending)
+    _need(campaign.digest(root/f"run-{run}.json") == evidence["report"]
+          and campaign.digest(root/run/"events.jsonl") == evidence["events"])
+    return dict(kind=CHEST_KIND, run=run, stage=stage, passed=False, completed=False, source=evidence["source"],
+                origin=origin, paid_searches=1, game_gold=PRICE, deployments=17, calls=1, gems_spent=0,
+                initial=evidence["initial"], final=final, display=evidence["display"], closing=closing,
+                pending_sha256=marker, report_sha256=evidence["report"], events_sha256=evidence["events"],
+                ground_frames=evidence["ground_frames"], reward=evidence["prize"], recovery=steps)
 
 
 def replay(root, run, *, pending):
@@ -159,6 +227,8 @@ def replay(root, run, *, pending):
     source, summary = proof["source_fingerprint_sha256"], proof["single_round"]
     launch, trial = data["task_results"]
     m = trial["metrics"]
+    if trial["reason"] == recovery.STOP and (m.get("deployment") or {}).get("completed") is True:
+        return _chest_return(root, run, folder, marker, pending)
     if trial["reason"] == AMOUNT_DISPUTE and m.get("deployment") is None:
         from . import scout_return
         # No candidate was accepted, so the original report has zero completed
@@ -195,7 +265,7 @@ def replay(root, run, *, pending):
           and m["returned_home"] is True and m["inventory_reconciled"] is True and m["rounds_completed"] == 1
           and not m.get("battle_reward") and not m.get("star_bonus")
           and m["search_cost_dark_elixir"] == m["search_cost_elixir"] == 0)
-    stage, origin = _origin(root, run, source, split=split)
+    stage, origin = _origin(root, run, source, short_retest=split)
     count = m["search_count"]
     _need(type(count) is int and count in (1, 2) and count == len(calls)+int(split)
           and [s["search_cost_gold"] for s in m["searches"]] == [PRICE]*count
@@ -280,7 +350,7 @@ def archive(root, record):
 
 
 def run(path, reviewed, *, live, check_ledger, stage=STAGE):
-    _need(stage in (STAGE, SCOUT_STAGE))
+    _need(stage in (STAGE, SCOUT_STAGE, CHEST_STAGE))
     _need(reviewed and re.fullmatch(RUN, reviewed) and live != check_ledger)
     root = campaign.directory()
     config, _ = campaign.prior._config(path, "board", live=live, allow_redacted=False)
@@ -289,7 +359,8 @@ def run(path, reviewed, *, live, check_ledger, stage=STAGE):
     campaign.historical(campaign.prior._campaign_directory())
     with run_lock():
         record = replay(root, reviewed, pending=True)
-        _need((stage == SCOUT_STAGE) == (record["kind"] in (SCOUT_KIND, SPLIT_KIND)))
+        _need((stage == CHEST_STAGE) == (record["kind"] == CHEST_KIND)
+              and (stage == SCOUT_STAGE) == (record["kind"] in (SCOUT_KIND, SPLIT_KIND)))
         if live:
             archive(root, record)
     return dict(stage=stage, run=reviewed, archived=live, device=False, inputs=0, requests=0, checks=dict(blockers=[]))

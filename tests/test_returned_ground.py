@@ -11,6 +11,99 @@ RUN = "20260508-112244-123456-11223344"
 PREVIOUS = "20260507-222122-321123-11223355"
 
 
+@pytest.mark.parametrize("fault", ["", "ore", "quantity", "used", "unknown", "wrong", "partial", "currency",
+                                   "extra", "negative", "missing", "fraction", "defense", "cost", "bool"])
+def test_item_reward_never_offsets_currency_or_claims_inventory(fault):
+    from autococ.campaign_chest import POTION
+    initial = dict(gold=2000, elixir=1100, dark_elixir=100, gems=30)
+    loot = dict(gold=100, elixir=210, dark_elixir=30)
+    balances = dict(gold=300, elixir=1310, dark_elixir=130)
+    prize = dict(item=POTION, amount=None, inventory_verified=False)
+    evidence = dict(initial=initial, result=dict(loot=loot, balances=balances), deployments=17, prize=prize)
+    if fault == "ore":
+        prize.update(item="glowy", amount=30)
+    if fault == "quantity":
+        prize["amount"] = 1
+    if fault == "used":
+        prize["inventory_verified"] = True
+    if fault == "unknown":
+        prize["item"] = "unknown"
+    if fault == "wrong":
+        prize.update(item="glowy", amount=0)
+    if fault == "partial":
+        evidence["deployments"] = 15
+    if fault == "currency":
+        loot["gems"] = 1
+    if fault == "extra":
+        balances["gems"] = 29
+    if fault == "negative":
+        initial["gems"] = -1
+    if fault == "missing":
+        del loot["elixir"]
+    if fault == "fraction":
+        loot["elixir"] = 210.0
+    if fault == "defense":
+        balances["dark_elixir"] -= 1
+    if fault == "cost":
+        balances["gold"] += 1800
+    if fault == "bool":
+        initial["gems"] = False
+    if fault in ("", "ore"):
+        assert review._reward_balance(evidence) == dict(balances, gems=30)
+    else:
+        with pytest.raises(FlowError):
+            review._reward_balance(evidence)
+
+
+@pytest.mark.parametrize("fault", ["", "reload", "extra", "out_of_order", "missing", "binding", "reused",
+                                   "changed", "simulated", "wrong_stage", "unconfirmed", "bad_hash"])
+def test_recovery_timeline_checks_all_and_only_the_confirmed_inputs(tmp_path, fault):
+    import json
+    from autococ import campaign_chest as chest
+    evidence = dict(display=[3, "test"])
+    stages = ["idle", *chest.STAGES, chest.RESULT]
+    if fault == "reload":
+        stages.insert(1, "chest-idle")
+    for i, stage in enumerate(stages, 1):
+        name = f"{stage}-"+"a"*32
+        directory = tmp_path/name
+        directory.mkdir()
+        log = directory/"events.jsonl"
+        start = i*3
+        conn = dict(kind="session_connected", transport="mumu_native", run=name, time=start,
+                    client_version="19.32.21", client_version_code=190032022, logical_display_id=3,
+                    physical_display_id="test", launch_requested=False, launch_issued=False, reused_foreground=False)
+        ack = dict(kind="input_returned", run=name, simulated=False, time=start+1)
+        if i == 3:
+            if fault == "out_of_order":
+                conn["time"] = 6
+            if fault == "binding":
+                conn["logical_display_id"] = 4
+            if fault == "reused":
+                conn["reused_foreground"] = True
+            if fault == "simulated":
+                ack["simulated"] = True
+            if fault == "unconfirmed":
+                ack["kind"] = "input_prepared"
+        log.write_bytes(("\n".join(map(json.dumps, (conn, ack)))+"\n").encode())
+        intent = tmp_path/f"{stage}-intent.json"
+        campaign.prior._save(intent, dict(session="other" if fault == "wrong_stage" and i == 3 else name))
+        if fault == "missing" and i == 4:
+            continue
+        campaign.prior._save(tmp_path/f"{stage}-returned.json", dict(
+            intent=campaign.digest(intent), events="stale" if fault == "bad_hash" and i == 2 else campaign.digest(log)))
+        if fault == "changed" and i == 5:
+            intent.write_bytes(intent.read_bytes()+b"\n")
+    if fault == "extra":
+        (tmp_path/"defense-menu-intent.json").touch()
+    if fault in ("", "reload"):
+        steps, ended = review._chest_timeline(tmp_path, evidence, 1)
+        assert ended == 3*len(stages)+1 and [s["stage"] for s in steps] == stages
+    else:
+        with pytest.raises(FlowError):
+            review._chest_timeline(tmp_path, evidence, 1)
+
+
 @pytest.mark.parametrize("fault", ["", "extra", "absent", "late", "reserve", "cost", "second", "order", "veto",
                                    "window", "start", "schema", "rules", "status", "ready", "previous", "frame",
                                    "decision", "battle", "next", "after", "boolean"])
@@ -69,7 +162,7 @@ def test_split_ticket_belongs_to_the_first_opponent_only(fault):
         review._split_ticket(m, calls, events)
 
 
-@pytest.mark.parametrize("fault", ["", "legacy", "different", "old", "other", "claim", "reserved", "stage"])
+@pytest.mark.parametrize("fault", ["", "chest", "legacy", "different", "old", "other", "claim", "reserved", "stage"])
 def test_split_return_binds_the_real_failed_stage(tmp_path, fault):
     root, folder, marker, record = prepared(tmp_path)
     stage = "short-3" if fault != "old" else "old-01"
@@ -89,14 +182,14 @@ def test_split_return_binds_the_real_failed_stage(tmp_path, fault):
         receipt.write_bytes(b"changed")
     if fault in ("legacy", "different", "old", "claim", "reserved"):
         with pytest.raises(FlowError):
-            review._origin(root, RUN, "version", split=fault != "legacy")
+            review._origin(root, RUN, "version", short_retest=fault != "legacy")
         return
-    result, origin = review._origin(root, RUN, "version", split=True)
+    result, origin = review._origin(root, RUN, "version", short_retest=True)
     assert result == stage and origin["result"] == campaign.digest(path)
-    record.update(stage="short-2" if fault == "stage" else stage,
-                  kind=review.ZOOM_KIND if fault == "other" else review.SPLIT_KIND, origin=origin)
+    record.update(stage="short-2" if fault == "stage" else stage, origin=origin,
+                  kind={"other": review.ZOOM_KIND, "chest": review.CHEST_KIND}.get(fault, review.SPLIT_KIND))
     review.archive(root, record)
-    if fault:
+    if fault not in ("", "chest"):
         with pytest.raises(FlowError):
             home.available(root, RUN)
     else:
@@ -325,7 +418,8 @@ def test_equal_timestamp_only_for_the_archived_report(tmp_path, fault):
 
 @pytest.mark.parametrize("option", ["allow_scout", "allow_games", "games", "unpaid", "replace_failed",
                                     "project_frames", "close_detail"])
-def test_review_has_no_game_or_network_options(tmp_path, monkeypatch, option):
+@pytest.mark.parametrize("stage", [review.STAGE, review.SCOUT_STAGE, review.CHEST_STAGE])
+def test_review_has_no_game_or_network_options(tmp_path, monkeypatch, option, stage):
     monkeypatch.setattr(campaign, "directory", lambda: tmp_path)
     with pytest.raises(FlowError):
-        campaign.run(review.STAGE, tmp_path/"unused", reviewed=RUN, check_ledger=True, **{option: True})
+        campaign.run(stage, tmp_path/"unused", reviewed=RUN, check_ledger=True, **{option: True})

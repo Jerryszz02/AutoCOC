@@ -61,13 +61,13 @@ def available(root, reviewed):
           and not any((root/f"{STAGE}-{reviewed}-{suffix}.json").exists() for suffix in ("intent", "returned")))
     path = root/f"readonly-{reviewed}.json"
     if returned:
-        from .returned_ground import KINDS, SPLIT_KIND
+        from .returned_ground import KINDS, SHORT_RETURNS
         record = campaign.read(root/f"review-{reviewed}/receipt.json")
         _need(record.get("kind") in KINDS and record["run"] == reviewed
               and re.fullmatch(campaign.RUN, record["origin"]["previous"])
               and not (root/f"replacement-{reviewed}.json").exists())
         path = root/f"retested-{record['origin']['previous']}.json"
-        stage = record["stage"] if record["kind"] == SPLIT_KIND else "short-1"
+        stage = record["stage"] if record["kind"] in SHORT_RETURNS else "short-1"
         _need(re.fullmatch("short-[1-4]", stage) and campaign.read(path) == dict(run=reviewed, stage=stage, passed=False)
               and campaign.digest(path) == record["origin"]["result"])
     cutoff = path.stat().st_mtime_ns
