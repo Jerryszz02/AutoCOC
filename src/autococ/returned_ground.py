@@ -141,9 +141,15 @@ def _origin(root, run, source, *, short_retest=False):
           and result == dict(run=run, stage=stage, passed=False))
     prior = root/f"replacement-{previous}.json"
     claim = campaign.read(prior)
+    folder = root/f"review-{previous}"
+    proof = folder/"receipt.json"
+    if short_retest and claim["prior"].get("launch_stop"):
+        _need(not proof.exists() and not proof.is_symlink()
+              and claim["prior"]["gold"] == claim["prior"]["searches"] == 0)
+        proof = folder/"summary.json"
     _need(claim["prior"]["failed"] == previous and claim["source"] == source
           and claim["plan"] == campaign.slice_for(stage)
-          and claim["prior"]["receipt"] == campaign.digest(root/f"review-{previous}/receipt.json"))
+          and claim["prior"]["receipt"] == campaign.digest(proof))
     if short_retest:
         _need(campaign.read(root/f"{stage}.reserved.json") == claim["plan"])
     return stage, dict(previous=previous, result=campaign.digest(path), claim=campaign.digest(prior))

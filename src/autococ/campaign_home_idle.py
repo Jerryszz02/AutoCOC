@@ -105,9 +105,14 @@ def available(root, reviewed, *, after_reload=False):
     path = root/f"readonly-{reviewed}.json"
     if returned:
         from .returned_ground import KINDS, SHORT_RETURNS
-        record = campaign.read(root/f"review-{reviewed}/receipt.json")
+        folder = root/f"review-{reviewed}"
         _need(not (root/f"replacement-{reviewed}.json").exists())
-        if "kind" in record:
+        if not (folder/"receipt.json").exists():
+            from .campaign_launch_stop import review
+            stage, failed, _ = review(root, reviewed)
+            origin = failed["launch_stop"]["origin"]
+            record = campaign.read(folder/"summary.json")
+        elif "kind" in (record := campaign.read(folder/"receipt.json")):
             _need(record["kind"] in KINDS and record["run"] == reviewed)
             origin = record["origin"]
             stage = record["stage"] if record["kind"] in SHORT_RETURNS else "short-1"
@@ -138,6 +143,10 @@ def proof(root, reviewed, *, after_reload=False):
     if re.fullmatch(campaign.RUN, reviewed):
         from .returned_ground import archived
         folder = root/f"review-{reviewed}"
+        if not (folder/"receipt.json").exists():
+            from .campaign_launch_stop import home_info, review
+            _, failed, ref = review(root, reviewed, recognize=True)
+            return home_info(failed), ref
         record = campaign.read(folder/"receipt.json")
         if "kind" not in record:
             checked = campaign._failed_scout(root, campaign.slice_for(record["stage"]), reviewed)
@@ -237,6 +246,10 @@ def _network_target(frame, reference):
 
 
 def home_action(frame, reference, info):
+    if "launch_stop" in info:
+        if info["launch_stop"]["network"]:
+            return _network_target(frame, reference), NETWORK_REASON
+        return target(frame, reference), REASON
     if "scout_origin" in info and any(b.get("text") == "重试" for b in frame.observations.get("buttons", ())):
         return _network_target(frame, reference), NETWORK_REASON
     return target(frame, reference), REASON
@@ -305,6 +318,10 @@ def reload_once(session, root, info, reference, *, stage=STAGE):
                                      for i, label in enumerate(("games-list-resume", "games-list-resume-confirm"), 1)])
     else:
         available(root, reviewed)
+        if "launch_stop" in info:
+            from .campaign_launch_stop import home_info, review
+            _, failed, _ = review(root, reviewed)
+            _need(home_info(failed) == info)
         if "scout_origin" in info:
             path = root/f"review-{reviewed}/receipt.json"
             _need(info["receipt"] == campaign.digest(path)

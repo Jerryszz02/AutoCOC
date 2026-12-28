@@ -147,14 +147,21 @@ def after_defense(root, failed):
 
 def after_scout_reload(root, run, failed):
     """Bind either an unchanged village or a separately proven defense to a scout retest."""
-    if not (failed.get("no_lines") or failed.get("skipped") or failed.get("rejected_reply")):
+    if not (failed.get("no_lines") or failed.get("skipped") or failed.get("rejected_reply")
+            or failed.get("launch_stop")):
         return failed
     reload_paths = [root/f"{idle.STAGE}-{run}-{k}.json" for k in ("intent", "returned")]
     welcome = [root/f"{STAGE}-{run}-{k}.json" for k in ("intent", "returned")]
     if not any(p.exists() or p.is_symlink() for p in reload_paths+welcome):
         return failed
     _need(failed["failed"] == run and all(p.resolve() == p and p.is_file() for p in reload_paths))
-    info, reference = idle.scout_home(root, run, failed, recognize=False)
+    if "launch_stop" in failed:
+        from .campaign_launch_stop import home_info
+        info = home_info(failed)
+        sample = failed["launch_stop"]["sample"]
+        reference = image_at(root/f"readonly-{sample}"/"frames"/"00002-readonly.png")
+    else:
+        info, reference = idle.scout_home(root, run, failed, recognize=False)
     reload_hash, at = verify_action(root, info, reference, info["closed"])
     checked = dict(failed, display=info["display"], closing_home=info["balances"], ended=at, reload=reload_hash)
     if not any(p.exists() or p.is_symlink() for p in welcome):
@@ -214,8 +221,8 @@ def run(path, reviewed, *, live, check_ledger):
     with live_guard(config) if live else run_lock():
         available(root, reviewed)
         info, reference = idle.proof(root, reviewed, after_reload=True)
-        record = campaign.read(root/f"review-{reviewed}/receipt.json")
-        ended = info["closed"] if "scout_origin" in info else record["closing"]["ended"]
+        ended = info["closed"] if "closed" in info else campaign.read(
+            root/f"review-{reviewed}/receipt.json")["closing"]["ended"]
         reload_hash, _ = verify_action(root, info, reference, ended)
         info.update(reload=reload_hash)
         if not live:
