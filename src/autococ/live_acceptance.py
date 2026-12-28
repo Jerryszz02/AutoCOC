@@ -28,6 +28,7 @@ class LiveSession(RoundSession):
         frame = super().observe(*args, **kwargs)
         if frame.scene == "village":
             account(frame, self.reference)
+            self.verified_home = True
         return frame
 
 
@@ -159,6 +160,12 @@ def run(path, output, stage, *, live=False):
         journal = root.parent/"timeline-1"
         journal.mkdir(exist_ok=True)
         require(journal.resolve()==journal and not (output/"STOP").exists(),"Acceptance stopped")
+        for hold in journal.glob("panel-*.hold.json"):
+            require(read(hold)["reserved"] == str(RESERVE_CNY), "Invalid panel reservation")
+            cost += RESERVE_CNY
+        if config.hybrid_ai.battle_enabled:
+            from .timeline_panel import HomePanel
+            runner.recovery = HomePanel(journal, runner.recovery.records)
         completed = []
         reservations = sorted(journal.glob("*.reserved.json"))
         for mark in reservations:
@@ -203,7 +210,8 @@ def run(path, output, stage, *, live=False):
                       and not (root.parent / "single-pending.json").exists())
         result = dict(stage=stage,run=stats.run_id,passed=passed,settled=not (root.parent/"single-pending.json").exists(),
                       elapsed=round(time.monotonic()-stats.started_monotonic,2),reserved=str(reserve),
-                      total_reserved=str(cost+reserve),calls=calls,searches=metrics.get("search_count"),
+                      total_reserved=str(cost+reserve+len(runner.recovery.records)*RESERVE_CNY),
+                      panel_calls=runner.recovery.records, calls=calls, searches=metrics.get("search_count"),
                       paid_inputs=confirmed,searches_reserved=len(reservations),gold_reserved=sum(reservations),
                       net=runner.summary.get("net"),stars=metrics.get("stars"),damage=metrics.get("percentage"),
                       tasks=[(r.task,r.status,r.reason) for r in stats.task_results])

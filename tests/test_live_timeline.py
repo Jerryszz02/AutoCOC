@@ -404,3 +404,55 @@ def test_before_action_rechecks_only_small_transient_shift(monkeypatch):
         battle.before_action(command)
     assert session.event.call_count == 2
     session.frozen_battle_tap.assert_not_called()
+
+@pytest.mark.parametrize("case", ["safe", "pending", "changed", "duplicate", "unverified"])
+def test_notice_only_uses_catalog_icon_after_verified_home(tmp_path, monkeypatch, case):
+    import time
+    from unittest.mock import Mock
+    from autococ import timeline_panel as mod
+    from autococ.panel_recovery import Panel, CLOSE
+    start = time.monotonic()
+    frames = [Mock(scene="popup", index=i) for i in range(4)]
+    home = Mock()
+    session = Mock(boundary="battle", verified_home=(case != "unverified"), live_timeline=True,
+                   deadline=start+80, task_deadline=start+80, last_snapshot=frames[0])
+    session.config.hybrid_ai.api_key_env = "FAKE_TEST_KEY"
+    session.pending.run_id = "local"
+    session.capture.serial = "test"
+    if case == "pending":
+        session.pending.check.side_effect = FlowError("pending")
+    queue = iter(frames[1:]+[home])
+
+    def observe(_):
+        session.last_snapshot = next(queue)
+        return session.last_snapshot
+
+    def panel(frame, **options):
+        digest = "b"*64 if frame.index == 3 and case == "changed" else "a"*64
+        return Panel(str(frame.index), start-1+.25*frame.index, digest, (800, 120))
+
+    session.observe.side_effect = observe
+    monkeypatch.setattr(mod.time, "sleep", lambda sec: None)
+    monkeypatch.setattr(mod, "home_navigation_verified", lambda frame: frame is home)
+    monkeypatch.setattr(mod, "inspect", panel)
+    monkeypatch.setattr(mod, "candidate", lambda f: ("公告", (800, 120), panel(f).digest, b"private"))
+    monkeypatch.setenv("FAKE_TEST_KEY", "offline")
+    policy = mod.HomePanel(tmp_path, [])
+    policy.confirm_home = Mock(return_value=home)
+    policy.advise = Mock(return_value=dict(usage=dict(prompt_tokens=111, completion_tokens=20),
+        choices=[dict(finish_reason="stop", message=dict(
+            content='{"action":"dismiss","target_id":"A","reason_code":"promo_close"}'))]))
+    if case == "duplicate":
+        (tmp_path/("panel-"+"a"*64+".hold.json")).touch()
+    if case == "safe":
+        assert policy.recover(session, frames[0]) is home
+        assert policy.records[0]["usage"] == [111, 20]
+        session.tap.assert_called_once_with(frames[3], (800, 120), reason="Revalidated Home notice X")
+    else:
+        with pytest.raises(FlowError):
+            policy.recover(session, frames[0])
+        session.tap.assert_not_called()
+    if case in ("safe", "changed"):
+        policy.advise.assert_called_once_with(session, "offline", CLOSE.read_bytes(), "home")
+    else:
+        policy.advise.assert_not_called()
