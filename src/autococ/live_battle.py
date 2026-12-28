@@ -143,6 +143,21 @@ def same_loot_glyphs(first, second, expected, actual):
             cv2.matchTemplate(*masks, cv2.TM_CCOEFF_NORMED)[0, 0] >= .985)
 
 
+def verify_alignment(base, previous, current):
+    """Only the original scout may authorize input. An adjacent-frame
+    match can justify waiting for a new frame, never accepting this one.
+    """
+    try:
+        _motion(base, current, timeline=True)
+    except _TransientShift:
+        raise
+    except FlowError as error:
+        if previous is None or previous.scene != "battle" or current.scene != "battle":
+            raise
+        _motion(previous, current, timeline=True)
+        raise _TransientShift("Require fresh alignment to scout") from error
+
+
 class Battle:
     def __init__(self, session, scout, receipt, start):
         self.s = session
@@ -265,7 +280,7 @@ class Battle:
                 and not frame.observations.get("account_in_use"), "Battle HUD changed or stale")
         _clear_view(frame)
         try:
-            _motion(self.base, frame, timeline=True)
+            verify_alignment(self.base, self.current, frame)
         except _TransientShift:
             # The command is already acknowledged. A new capture can confirm
             # camera recovery, never replace a contradictory slot observation.

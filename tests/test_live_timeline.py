@@ -503,3 +503,21 @@ def test_one_missing_row_can_be_reread_without_ignoring_a_conflict():
     for value in (None, 5995, True):
         obs["resources"]["dark_elixir"] = value
         assert not incomplete_loot(obs, expected)
+
+
+def test_adjacent_match_never_replaces_original_scout(monkeypatch):
+    from unittest.mock import Mock
+    from autococ import live_battle as mod
+    base = Mock(scene="enemy_village")
+    previous, current = Mock(scene="battle"), Mock(scene="battle")
+    bad = FlowError("uncertain")
+    motion = Mock(side_effect=[bad, True, bad, bad, bad])
+    monkeypatch.setattr(mod, "_motion", motion)
+    with pytest.raises(mod._TransientShift):
+        mod.verify_alignment(base, previous, current)
+    with pytest.raises(FlowError) as failure:
+        mod.verify_alignment(base, previous, current)
+    assert failure.value is bad
+    with pytest.raises(FlowError) as failure:
+        mod.verify_alignment(base, base, current)
+    assert failure.value is bad and motion.call_count == 5
