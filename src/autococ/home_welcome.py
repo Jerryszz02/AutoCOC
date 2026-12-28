@@ -63,12 +63,12 @@ def verify_action(root, info, reference, start, *, stage=idle.STAGE):
     _need(not events[0]["reused_foreground"] and [e["kind"] for e in events[1:]] == [
         "observation", "observation", "tap", "input_prepared", "input_returned"])
     frames = [defense.native(folder, events[i], i, stage) for i in (1, 2)]
-    check = (lambda frame: idle.target(frame, reference)) if stage == idle.STAGE else (
-        lambda frame: target(frame, reference, info["balances"]))
-    items = [item(frame, check(frame)) for frame in frames]
+    checks = [idle.home_action(frame, reference, info) if stage == idle.STAGE else
+              (target(frame, reference, info["balances"]), REASON) for frame in frames]
+    items = [item(frame, check[0]) for frame, check in zip(frames, checks)]
     point = defense.pair(items)
     tap, prep, result = events[-3:]
-    _need(items == saved["frames"] and tap["reason"] == (idle.REASON if stage == idle.STAGE else REASON)
+    _need(items == saved["frames"] and tap["reason"] == checks[0][1] == checks[1][1]
           and tap["frame"] == str(frames[1].screenshot_path) and tap["point"] == point
           and tap["scene"] == frames[0].scene == frames[1].scene and result["simulated"] is False
           and all((e["input_id"], e["operation"], e["display"], e["point"])
@@ -145,6 +145,28 @@ def after_defense(root, failed):
     return dict(failed, defense_home=home["balances"], later_defense=loss, ended=home["ended"])
 
 
+def after_scout_reload(root, run, failed):
+    """Bind either an unchanged village or a separately proven defense to a scout retest."""
+    if not (failed.get("no_lines") or failed.get("skipped") or failed.get("rejected_reply")):
+        return failed
+    reload_paths = [root/f"{idle.STAGE}-{run}-{k}.json" for k in ("intent", "returned")]
+    welcome = [root/f"{STAGE}-{run}-{k}.json" for k in ("intent", "returned")]
+    if not any(p.exists() or p.is_symlink() for p in reload_paths+welcome):
+        return failed
+    _need(failed["failed"] == run and all(p.resolve() == p and p.is_file() for p in reload_paths))
+    info, reference = idle.scout_home(root, run, failed, recognize=False)
+    reload_hash, at = verify_action(root, info, reference, info["closed"])
+    checked = dict(failed, display=info["display"], closing_home=info["balances"], ended=at, reload=reload_hash)
+    if not any(p.exists() or p.is_symlink() for p in welcome):
+        return checked
+    _need(all(p.resolve() == p and p.is_file() for p in welcome))
+    summary, ended = verify_action(root, dict(info, reload=reload_hash), reference, at, stage=STAGE)
+    home = first_home(root, info, ended)
+    debit = warehouse_loss(info["balances"], home["balances"])
+    loss = dict(reload=reload_hash, summary=summary, home=home, warehouse_debit=debit, gems_spent=0)
+    return dict(checked, defense_home=home["balances"], later_defense=loss, ended=home["ended"])
+
+
 def available(root, reviewed):
     _need(re.fullmatch(campaign.RUN, reviewed))
     idle.available(root, reviewed, after_reload=True)
@@ -193,7 +215,8 @@ def run(path, reviewed, *, live, check_ledger):
         available(root, reviewed)
         info, reference = idle.proof(root, reviewed, after_reload=True)
         record = campaign.read(root/f"review-{reviewed}/receipt.json")
-        reload_hash, _ = verify_action(root, info, reference, record["closing"]["ended"])
+        ended = info["closed"] if "scout_origin" in info else record["closing"]["ended"]
+        reload_hash, _ = verify_action(root, info, reference, ended)
         info.update(reload=reload_hash)
         if not live:
             return dict(stage=STAGE, run=reviewed, device=False, inputs=0, requests=0, checks=dict(blockers=[]))
