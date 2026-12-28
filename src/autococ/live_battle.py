@@ -213,8 +213,11 @@ class Battle:
                 "Scout roster or loot changed")
         for card in cards:
             x = card.point[0]
-            if x not in self.slots and card.kind=="hero":
-                self.slots[x]=dict(point=card.point,bbox=[x-44,595,x+44,711])
+            if card.kind == "hero":
+                # Floating equipment can merge with the idle hero rim.
+                # Use the calibrated idle height, not the equipment's top,
+                # when testing all four sides of the expanded selection.
+                self.slots[x] = dict(point=card.point, bbox=[x-44, 595, x+44, 711])
         self.log.update(expires=window.expires, decision_window_sec=window.deadline-self.start,
                         roster=[asdict(c) for c in cards], minimum_zoom=True)
         first = previous.observations["observed_at_monotonic"]
