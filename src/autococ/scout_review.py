@@ -81,7 +81,45 @@ class Evidence:
         row = self.take("search_reserved")
         require((row["cost"], row["total"], row["remaining"]) == (PRICE, index*PRICE, 2-index))
 
-    def snapshot(self, name, scene):
+    def finish(self, metrics):
+        """Replay an optional verified exit and the real destination in input order."""
+        if "early_exit" in metrics:
+            from .campaign_exit import confirmation, deadline, exit_button
+
+            proof = metrics["early_exit"]
+            require(set(proof) == {"frame", "confirmation", "result", "scene"}
+                    and metrics.get("deployment_error") and not metrics["deployment"].get("completed")
+                    and not metrics.get("deployment_recovery_error"))
+            for name, action in (("frame", "end_battle"), ("confirmation", "confirm")):
+                path = proof[name]
+                if name == "confirmation" and path is None:
+                    continue
+                view = self.views[path]
+                frame = self._recorded(path, view["scene"])
+                if name == "frame":
+                    require(path.endswith(("-continuous-line-failure-check.png", "-trial-exit-active.png")))
+                    button = exit_button(frame)
+                else:
+                    require(path.endswith("-trial-exit-result.png"))
+                    button = confirmation(frame)
+                tap = self.controls[0]
+                require(tap["reason"] == f"Recognized {action}: {button['text']}"
+                        and frame.observations["observed_at_monotonic"] <= view["monotonic"]
+                        <= tap["monotonic"] <= self.controls[1]["monotonic"] < deadline(frame))
+                self.tap(frame.scene, action, frame=path)
+            dest = proof["result"]
+            suffix = "-trial-exit-confirmed.png" if proof["confirmation"] else "-trial-exit-result.png"
+            require(dest.endswith(suffix) and proof["scene"] in ("village", "settlement"))
+            target = self._recorded(dest, proof["scene"])
+            if target.scene == "village":
+                from .single_round import inventory
+                require(inventory(target) == metrics["resources_after"] and not self.controls)
+                return
+            require(metrics["settlement_reads"][0]["frame"] == dest)
+        self.tap("settlement", "return_home")
+        require(not self.controls)
+
+    def _recorded(self, name, scene):
         view = self.views[name]
         path = Path(name)
         require(view["time"] >= self.last and view["scene"] == scene and .8 <= view["confidence"] <= 1)
@@ -94,6 +132,10 @@ class Evidence:
         # event unchanged so another replay must verify the same missing clock.
         snap = SceneSnapshot(view["scene"], view["confidence"], path, deepcopy(view["observations"]))
         require(not snap.observations.get("repeated_pixels"))
+        return snap
+
+    def snapshot(self, name, scene):
+        snap = self._recorded(name, scene)
         battle._clear_view(snap)
         return snap
 
@@ -708,6 +750,5 @@ def _sequence(root, run, metrics, views, controls, *, opening):
             if expired:
                 _expired_switch(audit, metrics, veto, first, scout, zoom, edge)
     require(not opening)
-    audit.tap("settlement", "return_home")
-    require(not audit.controls)
+    audit.finish(metrics)
     return audit.hashes

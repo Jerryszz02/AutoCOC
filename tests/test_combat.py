@@ -1439,6 +1439,49 @@ class CombatTests(unittest.TestCase):
                    side_effect=lambda active, current, evidence: (current, _read_army(current))):
             return session, battle(session)
 
+    def test_interrupted_trial_exit_reuses_real_result_and_never_retries(self):
+        for attempted in (0, 1):
+            with self.subTest(attempted=attempted):
+                settled = frame(8, "settlement", settlement=deepcopy(SETTLEMENT))
+                home = frame(9, "village", resources=deepcopy(AFTER))
+                def finish(active, metrics, evidence):
+                    self.assertEqual(metrics["deployment_error"], "Continuous plan could not be frozen")
+                    return active.observe("early-exit-result")
+                with patch.object(FakeSession, "end_failed_battle", finish, create=True):
+                    session, result = self._continuous_preparation_failure(
+                        complete_frames()[:4] + [settled, home], attempted=attempted, issued=attempted)
+                self.assertEqual(session.observe_labels.count("early-exit-result"), 1)
+                self.assertNotIn("battle-settlement", session.observe_labels)
+                self.assertNotIn("continuous-line-failure-check", session.observe_labels)
+                self.assertTrue(result.metrics["inventory_reconciled"])
+                self.assertEqual(result.metrics["rounds_completed"], 1)
+                self.assertEqual(session.deploy_calls, 1)
+                self.assertEqual(result.status, "failed")
+
+    def test_interrupted_trial_direct_home_preserves_missing_result_and_debit(self):
+        for change in (0, 1):
+            with self.subTest(change=change):
+                after = dict(BEFORE, gold=BEFORE["gold"]-10, gems=BEFORE["gems"]-change)
+                home = frame(9, "village", resources=after)
+                def finish(active, metrics, evidence):
+                    return active.observe("early-exit-home")
+                with (patch.object(FakeSession, "end_failed_battle", finish, create=True),
+                      patch("autococ.single_round.read_inventory", return_value=after)):
+                    session, result = self._continuous_preparation_failure(complete_frames()[:4] + [home])
+                self.assertEqual(session.observe_labels.count("early-exit-home"), 1)
+                self.assertNotIn("battle-settlement", session.observe_labels)
+                self.assertEqual(result.metrics["inventory_reconciled"], not change)
+                self.assertEqual(result.status, "failed")
+                self.assertNotIn("stars", result.metrics)
+                self.assertIsNone(result.metrics["settlement_observed"])
+                self.assertNotIn("rounds_completed", result.metrics)
+
+    def test_normal_completed_deployment_does_not_request_early_exit(self):
+        ready = FakeSession(complete_frames())
+        ready.end_failed_battle = Mock(side_effect=AssertionError("unexpected exit"))
+        self.assertEqual(battle(ready).status, "succeeded")
+        ready.end_failed_battle.assert_not_called()
+
     def test_unstarted_continuous_line_exits_only_from_fresh_enemy_preview(self):
         frames = complete_frames()[:4] + [frame(7, "enemy_village"),
                  frame(8, "village"), frame(9, "village", resources=deepcopy(BEFORE))]

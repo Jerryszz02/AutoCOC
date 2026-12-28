@@ -514,6 +514,29 @@ def run_battle(session: GameSession) -> TaskResult:
             attempted = exc.partial_receipt.get("attempted_placements", 0)
             attempted_line = line_mode and (type(issued) is int and issued > 0 or
                                            type(attempted) is int and attempted > 0)
+            end_failed = getattr(session, "end_failed_battle", None) if line_mode else None
+            if end_failed is not None:
+                # All permitted scouting switches are already exhausted. Only
+                # the campaign session can authorize ending this failed trial.
+                metrics["deployment_error"] = str(exc)
+                try:
+                    last = end_failed(metrics, evidence)
+                    if last.scene == "village":
+                        # A pre-deployment exit may return home without a
+                        # result screen. Never synthesize loot, stars or a win.
+                        from .single_round import read_inventory
+                        home = return_to_village(session, initial_snapshot=last)
+                        after = read_inventory(session, home, evidence)
+                        if (attempted_line or units or offensive or verified_partial or verified_before is None
+                                or after != dict(verified_before, gold=verified_before["gold"]-total_search_cost)):
+                            raise FlowError("Early exit did not reconcile with the paid searches")
+                        metrics.update(returned_home=True, resources_after=after, inventory_reconciled=True,
+                                       inventory_delta={k: v-verified_before[k] for k, v in after.items()})
+                except AutoCOCError as recovery_error:
+                    metrics["deployment_recovery_error"] = str(recovery_error)
+                    raise exc
+                if last.scene == "village":
+                    raise
             if attempted_line and last is None and exc.partial_receipt.get("interruption") != "account_in_use":
                 # A failed capture clears GameSession.last_snapshot. The old
                 # preview must never authorize recovery input after a probe.
@@ -567,8 +590,8 @@ def run_battle(session: GameSession) -> TaskResult:
                 and type(offensive) is int and offensive == 0
                 and exc.partial_receipt.get("input_sent") is not True
                 and not verified_partial)
-            if unstarted_continuous_line or (getattr(session, "single_round", False) is True and not attempted_line
-                                             and not verified_partial):
+            if end_failed is None and (unstarted_continuous_line or (
+                    getattr(session, "single_round", False) is True and not attempted_line and not verified_partial)):
                 # Freezing may consume the preview without placing anything.
                 # The old scout cannot authorize an exit after that delay.
                 metrics["deployment_error"] = str(exc)
@@ -604,7 +627,8 @@ def run_battle(session: GameSession) -> TaskResult:
             # A positively observed battle still needs settlement/home cleanup;
             # it never makes this failed deployment a successful receipt.
             expired_preview = (line_mode and last is not None
-                               and (last.scene == "battle" or (hybrid or natural_end) and last.scene == "settlement")
+                               and (last.scene == "battle" or (hybrid or natural_end or end_failed is not None)
+                                    and last.scene == "settlement")
                                and math.isfinite(last.confidence) and last.confidence >= .8)
             if (last is None or not (verified_partial or attempted_line or expired_preview)
                     or last.scene not in {"enemy_village", "battle", "settlement"}):

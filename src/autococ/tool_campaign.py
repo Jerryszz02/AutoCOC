@@ -143,6 +143,21 @@ def reference_home():
 class TrialSession(prior.AcceptanceSession):
     campaign_trial = True
 
+    def _guard(self, frame):
+        if frame.scene == "popup" and getattr(self, "_exit_prompt_generation", None) is not None:
+            from .campaign_exit import confirmation
+            self.check_deadline()
+            if (self.board or self.pending.action != "battle" or self._uncertain_input
+                    or self._exit_prompt_generation != self._input_attempt_generation):
+                self._deny("结束战斗确认与本次输入不符")
+            confirmation(frame)
+            return
+        super()._guard(frame)
+
+    def end_failed_battle(self, metrics, evidence):
+        from .campaign_exit import finish
+        return finish(self, metrics, evidence)
+
     def check_device(self):
         self.check_deadline()
         target = self.reader.binding[0]
@@ -851,6 +866,34 @@ def _menu_only(root, step, run):
                 display=[connection["logical_display_id"], connection["physical_display_id"]])
 
 
+def verify_scout_return(metrics, summary):
+    """An exit straight to HOME has no settlement. Only accept the exact search debit."""
+    if (metrics.get("early_exit") or {}).get("scene") != "village":
+        verify_ledger(metrics, summary)
+        return False
+    start, end = summary["initial"], summary["final"]
+    count = metrics["search_count"]
+    deploy = metrics["deployment"]
+    if (not metrics.get("deployment_error") or metrics.get("deployment_recovery_error")
+            or type(count) is not int or count not in (1, 2)
+            or metrics["search_cost_gold"] != count*PRICE or metrics["confirmed_search_cost_gold"] != count*PRICE
+            or metrics.get("rounds_completed", 0) != 0 or metrics["inventory_reconciled"] is not True
+            or metrics["returned_home"] is not True or metrics.get("battle_reward") or metrics.get("star_bonus")
+            or metrics.get("settlement_reads") or any(metrics.get(k) is not None for k in (
+                "settlement_observed", "stars", "percentage", "victory"))
+            or deploy["actions"] or deploy["completed"] is not False or any(
+                type(deploy[k]) is not int or deploy[k] != 0 for k in (
+                    "attempted_placements", "issued_placements", "deployed_units", "offensive_actions"))
+            or set(start) != {"gold", "elixir", "dark_elixir", "gems"}
+            or any(type(v) is not int or v < 0 for row in (start, end) for v in row.values())
+            or end != dict(start, gold=start["gold"]-count*PRICE)
+            or metrics["resources_before"] != start or metrics["resources_after"] != end
+            or metrics["inventory_delta"] != summary["net"]
+            or summary["net"] != {k: end[k]-v for k, v in start.items()}):
+        raise REFUSED("提前结束后的搜敌扣费或主村读数不符")
+    return True
+
+
 def _failed_scout(root, step, run):
     """Reconcile a known early interruption without granting a pass."""
     if not re.fullmatch(RUN, run) or step["games"] or step["strategy"] != "edrag_hybrid":
@@ -902,7 +945,9 @@ def _failed_scout(root, step, run):
         raise REFUSED("资源筛选与搜敌次数不符")
     calls = count-filtered
     attempts = 15 if support else 2 if ground else int(first_tap)
-    verify_ledger(metrics, summary)
+    direct = verify_scout_return(metrics, summary)
+    if direct and (attempts or not sequence):
+        raise REFUSED("直接回村缺少可复核的零投放侦察记录")
     if (report["run_id"] != run or report["events_path"] != str(log)
             or report["mode"] != "live" or report["profile"] != "daily"
             or report["failures"] != 1 or report["battles_completed"] != 0 or report["goals_completed"] != 0
@@ -914,19 +959,20 @@ def _failed_scout(root, step, run):
             or (not (attempts or disputed or heading or sequence) and trial["reason"] != "Scout identity changed")
             or ((attempts or disputed or heading or sequence) and len(records) != calls)
             or metrics["deployment_error"] != trial["reason"] or metrics["strategy"] != step["strategy"]
-            or metrics["receipt_kind"] != "battle" or metrics["rounds_completed"] != 1
+            or metrics["receipt_kind"] != "battle" or not direct and metrics["rounds_completed"] != 1
             or metrics["returned_home"] is not True or metrics["inventory_reconciled"] is not True
             or metrics["resources_before"] != initial or metrics["resources_after"] != final
             or not attempts and final != dict(initial, gold=initial["gold"]-charge)
             or metrics["search_count"] != count or [s["search_cost_gold"] for s in metrics["searches"]] != [PRICE]*count
             or metrics["search_cost_gold"] != charge or metrics["confirmed_search_cost_gold"] != charge
             or metrics.get("battle_reward") or metrics.get("star_bonus")
-            or any(metrics[k] != 0 for k in ("stars", "search_cost_elixir", "search_cost_dark_elixir"))
-            or not 0 <= metrics["percentage"] < 50 or not attempts and metrics["percentage"] != 0
+            or any(metrics[k] != 0 for k in ("search_cost_elixir", "search_cost_dark_elixir"))
+            or not direct and (metrics["stars"] != 0 or not 0 <= metrics["percentage"] < 50
+                               or not attempts and metrics["percentage"] != 0)
             or deploy["completed"] is not False or len(deploy["actions"]) != (5 if support else attempts)
             or deploy["deployed_units"] != (attempts if ground else 0)
             or any(deploy[k] != attempts for k in ("attempted_placements", "issued_placements"))):
-        raise REFUSED("无法核实单次搜敌、投放次数及自然回村")
+        raise REFUSED("无法核实搜敌、投放次数及回村")
     home = review["home"]
     extra = {"first_card": review["first_card"]} if first_tap else {}
     if heading:
