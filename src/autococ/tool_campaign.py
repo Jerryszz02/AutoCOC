@@ -1164,7 +1164,29 @@ def check_history(root, plan, reviewed, ai, fingerprint, old_cost, unpaid=None, 
     return cost
 
 
-def _board_detail_proof(root, run):
+def _list_exit_target(frame, initial):
+    """Check the visible games row and all four balances without using the Open button."""
+    from .clan_games_navigation import open_control, safe_event_list
+    from .clan_games_scene import rows
+    obs = frame.observations
+    if (frame.scene != "unknown" or not obs.get("event_panel") or obs.get("repeated_pixels")
+            or (obs.get("cloud_cover") or {}).get("obscured") or not safe_event_list(frame)
+            or any(obs.get(k) for k in ("account_in_use", "battle_reward", "surrender_dialog", "star_bonus"))):
+        raise REFUSED("活动列表未通过复核")
+    for name, top in (("gold", 14), ("elixir", 64), ("dark_elixir", 114), ("gems", 164)):
+        line = rows(frame, (1085, top, 1235, top+45))
+        if type(initial[name]) is not int or initial[name] < 0:
+            raise REFUSED("主村库存记录无效")
+        # Compare only to the known balance. Do not parse or infer an amount from a dash.
+        expected = {str(initial[name]), f"{initial[name]:,}"}
+        if name == "elixir" and 1_000_000 <= initial[name] < 10_000_000:
+            expected.add(f"{initial[name]:,}".replace(",", "-"))
+        if len(line) != 1 or line[0][0] not in expected:
+            raise REFUSED("活动列表库存未通过复核")
+    return open_control(frame)
+
+
+def _board_detail_proof(root, run, listing=False):
     """Only the last, fully acknowledged read-only inspection can be closed."""
     from .clan_games_scene import observed_detail
     from .scene import SceneSnapshot
@@ -1181,19 +1203,23 @@ def _board_detail_proof(root, run):
             or proof["errors"] or proof["hybrid_ai"]["records"] != []
             or launch["task"] != "launch" or launch["status"] != "succeeded"
             or (board["task"], board["status"], board["metrics"]["games_mode"]) != ("board", "failed", "read_only")
-            or board["reason"] != "Cannot act on a stale or unrecognized screenshot"):
+            or board["reason"] != ("Unconfirmed games transition: scroll" if listing else
+                                   "Cannot act on a stale or unrecognized screenshot")):
         raise REFUSED("不能核实只读竞赛中断")
     events = [json.loads(line) for line in path.read_bytes().splitlines()]
     views = [e for e in events if e["kind"] == "observation"]
     actions = [e for e in events if e["kind"] not in {
         "session_connected", "task_result", "single_checkpoint", "observation",
         "games_timer_verified", "games_counters_verified"}]
+    taps = ["Open event list"] if listing else [
+        "Open event list", "View Clan Games", "Inspect active Clan Games progress"]
+    expected = (["tap", "swipe_event_list", "swipe_event_list"] if listing else
+                ["tap"]+["swipe_event_list"]*(len(actions)//3-3)+["tap"]*2)
     if (events[0]["kind"] != "session_connected" or events[0]["client_version"] != "19.32.21"
             or events[0]["transport"] != "mumu_native" or any(e["run"] != run for e in events)
             or any(a["time"] > b["time"] for a, b in zip(events, events[1:]))
-            or [e["reason"] for e in actions if e["kind"] == "tap"] != [
-                "Open event list", "View Clan Games", "Inspect active Clan Games progress"]
-            or [e["kind"] for e in actions[::3]] != ["tap"]+["swipe_event_list"]*(len(actions)//3-3)+["tap"]*2
+            or [e["reason"] for e in actions if e["kind"] == "tap"] != taps
+            or [e["kind"] for e in actions[::3]] != expected
             or len(actions) % 3 or not 9 <= len(actions) <= 21 or views[0]["scene"] != "village"
             or views[-2]["time"] < actions[-1]["time"]):
         raise REFUSED("竞赛读板动作不符")
@@ -1212,6 +1238,23 @@ def _board_detail_proof(root, run):
         return SceneSnapshot(view["scene"], view["confidence"], image, view["observations"])
 
     account(frame(views[0]), reference_home())
+    if listing:
+        from .clan_games_navigation import safe_event_list
+        initial = proof["single_round"]["initial"]
+        if (report["profile"] != "daily" or board["metrics"].get("pending") or len(views) != 9
+                or actions[0]["point"] != [314, 674] or actions[0]["scene"] != "village"
+                or inventory(frame(views[3])) != initial or events[-1]["kind"] != "task_result"
+                or any(action["frame"] != v["frame"] or v["time"] > action["time"]
+                       for action, v in zip(actions[::3], views[3:6]))
+                or any(a["start"] != [390, 526] or a["end"] != [390, 246] or a["duration_ms"] != 800
+                       for a in actions[3::3])
+                or not all(safe_event_list(frame(v)) for v in views[4:6])):
+            raise REFUSED("活动列表的只读操作记录不符")
+        account(frame(views[3]), reference_home())
+        before, latest = [_list_exit_target(frame(v), initial) for v in views[-2:]]
+        if before != latest:
+            raise REFUSED("活动列表尚未停稳")
+        return latest, events[0], initial
     before, latest = [observed_detail(frame(v)) for v in views[-2:]]
     if (not before or not latest or before != dict(latest, countdown=before["countdown"])
             or not 0 <= before["countdown"]-latest["countdown"] <= 60
@@ -1220,13 +1263,13 @@ def _board_detail_proof(root, run):
     return latest, events[0], proof["single_round"]["initial"]
 
 
-def close_board_detail(config, run):
+def close_board_detail(config, run, listing=False):
     """Reobserve an interrupted board. Only verified Back actions are available."""
     from .clan_games_navigation import Navigator, home
     from .clan_games_scene import observed_detail
     root = directory()
     with live_guard(config):
-        last, connection, initial = _board_detail_proof(root, run)
+        last, connection, initial = _board_detail_proof(root, run, listing)
         directory_name = f"exit-{run}"
         folder = root/directory_name
         folder.mkdir(exist_ok=False)
@@ -1237,6 +1280,19 @@ def close_board_detail(config, run):
                     != (connection["logical_display_id"], str(connection["physical_display_id"]))):
                 raise REFUSED("竞赛显示已变化")
             nav = Navigator(session, None, [])
+            if listing:
+                first = nav.observe("list-resume")
+                fresh = nav.observe("list-resume-confirm")
+                if (any(_list_exit_target(v, initial) != last for v in (first, fresh))
+                        or session.action_count or getattr(session, "_uncertain_input", False)):
+                    raise REFUSED("当前活动列表与上次不符")
+                session.pending.check()
+                session.back(nav.anchored(fresh), reason="Close event list")
+                time.sleep(.65)
+                after = nav.wait("after-list", home)
+                if not home(after) or inventory(after) != initial:
+                    raise REFUSED("退出列表后主村库存不符")
+                return dict(passed=True, run=directory_name, stage="close-list", returned_home=True)
             first = observed_detail(nav.observe("resume"))
             fresh = nav.observe("resume-confirm")
             detail = observed_detail(fresh)
@@ -1312,10 +1368,14 @@ def _project_capture(config, free):
 
 
 def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, allow_games=False,
-        check_ledger=False, unpaid=None, replace_failed=None, close_detail=None, project_frames=False):
+        check_ledger=False, unpaid=None, replace_failed=None, close_detail=None, close_list=None, project_frames=False):
     from .daily import validate_routine_files
     from .clan_games_scene import Profile
     root = directory()
+    if close_list is not None:
+        if close_detail is not None:
+            raise REFUSED("退出列表和详情不能同时执行")
+        close_detail = close_list
     if project_frames and stage not in STEPS:
         raise REFUSED("外置本机截图目录仅用于独立战斗")
     if close_detail is not None and (stage != "board" or not (live or check_ledger)):
@@ -1375,7 +1435,7 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
             previous = historical(prior._campaign_directory())
             history = dict(old_cny=str(previous), old_searches=2, old_gold=3600)
             if close_detail is not None:
-                _board_detail_proof(root, close_detail)
+                _board_detail_proof(root, close_detail, close_list is not None)
                 if (root/f"exit-{close_detail}").exists():
                     raise REFUSED("已尝试退出，请复核当前画面")
             if stage in STEPS:
@@ -1389,7 +1449,7 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
         return readonly(config, fingerprint)
     if stage == "board":
         if close_detail is not None:
-            return close_board_detail(config, close_detail)
+            return close_board_detail(config, close_detail, close_list is not None)
         if (root/"active.lock").exists():
             raise REFUSED("验收中断，需先复核")
         stats = TrialRunner(config).run_routine(config.routine)
@@ -1477,6 +1537,7 @@ def main(argv=None):
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--reviewed")
     parser.add_argument("--close-detail", metavar="FAILED_BOARD", help="仅在复核只读竞赛中断后返回主村")
+    parser.add_argument("--close-list", metavar="FAILED_BOARD", help="仅在核清只读活动列表中断后返回主村")
     parser.add_argument("--replace-failed", metavar="FAILED_RUN",
                         help="核清侦察失败后，凭修复版只读编号单独补测同一阶段")
     parser.add_argument("--continue-unpaid", dest="unpaid", metavar="FAILED_RUN",
@@ -1496,7 +1557,7 @@ def main(argv=None):
             result = run(args.stage, args.config, live=args.live, reviewed=args.reviewed,
                          games=args.games, allow_scout=args.allow_scout, allow_games=args.allow_games,
                          check_ledger=args.check_ledger, unpaid=args.unpaid, replace_failed=args.replace_failed,
-                         close_detail=args.close_detail, project_frames=args.project_frames)
+                         close_detail=args.close_detail, close_list=args.close_list, project_frames=args.project_frames)
             if args.performance_cores:
                 result = dict(result, performance_cores=True, ocr_threads=THREADS)
         print(json.dumps(result, ensure_ascii=False, default=str, indent=2))

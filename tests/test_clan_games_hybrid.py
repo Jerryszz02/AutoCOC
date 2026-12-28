@@ -223,6 +223,63 @@ def test_active_inspection_requires_same_ratio_in_both_frames(replay, monkeypatc
     assert not replay.actions
 
 
+def timed_list():
+    return [entry("活动", [608, 34, 672, 76]), entry("X", [1032, 32, 1077, 74], .945),
+            entry("部落竞赛", [216, 274, 290, 302]), entry("剩余时间：7小时36分钟", [824, 268, 1054, 303]),
+            entry("打开", [928, 419, 966, 446]), entry("其他活动", [221, 488, 418, 514]),
+            entry("剩余时间：", [823, 488, 910, 514]), entry("8小时", [946, 482, 1054, 518]),
+            entry("123456", [1099, 22, 1219, 52]), entry("1-234-567", [1118, 70, 1220, 100]),
+            entry("2345", [1128, 122, 1219, 148]), entry("123", [1157, 172, 1221, 200])]
+
+
+@pytest.mark.parametrize("fault", ["", "short", "past", "long", "extra", "prefix", "offset", "confidence",
+                                   "day", "misplaced", "one", "other", "payment", "amount", "minus", "duplicate",
+                                   "panel", "repeat", "cloud", "cancel", "button"])
+def test_merged_clan_clock_is_only_a_passive_anchor(fault):
+    from autococ import tool_campaign as c
+    data = timed_list()
+    frame = SceneSnapshot("unknown", 0, None, dict(ocr=data, event_panel={"events": True}))
+    balances = dict(gold=123456, elixir=1234567, dark_elixir=2345, gems=123)
+    times = {"short": "剩余时间:1小时1分", "past": "剩余时间：0小时0分钟", "long": "剩余时间：24小时8分",
+             "extra": "剩余时间：3小时40分钟续时", "prefix": "剩余：2小时18分钟", "day": "剩余时间：1天2小时"}
+    if fault in times:
+        data[3]["text"] = times[fault]
+    if fault == "offset":
+        data[3]["bbox"][0] = 790
+    if fault == "confidence":
+        data[3]["confidence"] = .94
+    if fault == "misplaced":
+        data[3]["bbox"][1:4:2] = [300, 330]
+    if fault == "one":
+        del data[5:8]
+    if fault == "other":
+        data[2]["text"] = "另外的活动"
+    if fault == "payment":
+        data.append(entry("支付", [750, 420, 850, 450]))
+    if fault == "amount":
+        balances["elixir"] += 1
+    if fault == "minus":
+        data[9]["text"] = "-1234567"
+    if fault == "duplicate":
+        data.append(dict(data[3]))
+    if fault == "panel":
+        frame.observations["event_panel"] = None
+    if fault == "repeat":
+        frame.observations["repeated_pixels"] = True
+    if fault == "cloud":
+        frame.observations["cloud_cover"] = dict(obscured=True)
+    if fault == "cancel":
+        frame.observations["surrender_dialog"] = dict(active=True)
+    if fault == "button":
+        data[4]["text"] = "领取"
+    if fault in ("", "short"):
+        assert nav.safe_event_list(frame) and len(nav._event_rows(frame)) == 2
+        assert c._list_exit_target(frame, balances) == nav.open_control(frame)
+    else:
+        with pytest.raises((c.REFUSED, FlowError)):
+            c._list_exit_target(frame, balances)
+
+
 def _first_events():
     return listing()[:2] + [
         entry("X", [1031, 32, 1077, 75]),

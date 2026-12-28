@@ -51,7 +51,7 @@ def calendar_point(session, frame):
 
 
 def _event_rows(frame):
-    """Visible event headers paired with a separate, right-aligned countdown."""
+    """Visible event headers paired with a right-aligned countdown."""
     lines = rows(frame, (185, 85, 1080, 640))
     found = []
     for title, box in lines:
@@ -59,6 +59,19 @@ def _event_rows(frame):
             continue
         y = center(box)[1]
         near = [(t, b) for t, b in lines if abs(center(b)[1] - y) <= 15]
+        # On the last day the label and timer can share a single OCR box.
+        # This remains a passive row anchor. open_control checks the button separately.
+        clocks = [(t, b) for t, b in near if b[0] >= 800]
+        if title == "部落竞赛" and len(clocks) == 1:
+            text, bounds = clocks[0]
+            merged = re.fullmatch(r"剩余时间[:：]([0-9]{1,2}小时[0-9]{1,2}分(?:钟)?)", text)
+            if merged and 820 <= bounds[0] <= 845 and 1025 <= bounds[2] <= 1065:
+                try:
+                    if 0 < seconds(merged[1]) < 86400:
+                        found.append((title, y))
+                except FlowError:
+                    pass
+                continue
         if not any(t in ("剩余时间：", "剩余时间:") and 800 <= b[0] < 870 for t, b in near):
             continue
         for t, b in near:
