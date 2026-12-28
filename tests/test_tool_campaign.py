@@ -1045,6 +1045,58 @@ def test_thirty_yuan_limit_includes_old_reservations_and_respects_lower_config(c
 def test_detail_exit_cannot_be_combined_with_another_stage(config, stage):
     with pytest.raises(c.REFUSED):
         c.run(stage, config, check_ledger=True, close_detail=FAILED)
+    with pytest.raises(c.REFUSED):
+        c.run(stage, config, check_ledger=True, close_list=FAILED)
+    with pytest.raises(c.REFUSED):
+        c.run("board", config, check_ledger=True, close_list=FAILED, close_detail=FAILED)
+
+
+@pytest.mark.parametrize("fault", ["", "old", "changed", "pending", "display", "balance", "unconfirmed"])
+def test_interrupted_list_exit_has_one_back_and_no_taps(config, monkeypatch, fault):
+    from autococ import clan_games_navigation as nav
+    from autococ.scene import SceneSnapshot
+
+    root = c.directory()
+    root.mkdir(parents=True)
+    connection = dict(logical_display_id=3, physical_display_id="43")
+    point = (947, 432)
+    def proof(root, run, listing):
+        assert listing and run == FAILED
+        return point, connection, {"gold": 17}
+    monkeypatch.setattr(c, "_board_detail_proof", proof)
+    target = SimpleNamespace(logical_id=3, physical_id=44 if fault == "display" else 43)
+    actions = []
+    session = SimpleNamespace(reader=SimpleNamespace(binding=[target]), action_count=0, last_snapshot=None,
+                              pending=PendingAction(root/"pending", FAILED), close=lambda: actions.append("close"))
+    session.back = lambda frame, reason: actions.append(reason)
+    session._uncertain_input = fault == "unconfirmed"
+    monkeypatch.setattr(c.TrialRunner, "_connect", lambda *args: session)
+    if fault == "pending":
+        session.pending.begin("fake")
+    home = SimpleNamespace(scene="village")
+    monkeypatch.setattr(nav, "home", lambda value: value is home)
+    monkeypatch.setattr(nav, "event_list", lambda value: value.scene == "unknown")
+    monkeypatch.setattr(c, "inventory", lambda value: {"gold": 18 if fault == "balance" else 17})
+    monkeypatch.setattr(nav.time, "sleep", lambda s: None)
+    def observe(self, label):
+        session.last_snapshot = SceneSnapshot("unknown", 0, Path(label), {})
+        return session.last_snapshot
+    def check(value, initial):
+        if fault == "old" or fault == "changed" and value.screenshot_path.name.endswith("confirm"):
+            return (900, 386)
+        return point
+    monkeypatch.setattr(c, "_list_exit_target", check)
+    monkeypatch.setattr(nav.Navigator, "observe", observe)
+    monkeypatch.setattr(nav.Navigator, "wait", lambda *args: home)
+    cfg, _ = c.prior._config(config, "board", live=True, allow_redacted=False)
+    if not fault:
+        assert c.close_board_detail(cfg, FAILED, listing=True)["returned_home"]
+    else:
+        with pytest.raises(FlowError):
+            c.close_board_detail(cfg, FAILED, listing=True)
+    assert actions == (["Close event list", "close"] if fault in ("", "balance") else ["close"])
+    with pytest.raises(FileExistsError):
+        c.close_board_detail(cfg, FAILED, listing=True)
 
 
 @pytest.mark.parametrize("fault", ["none", "display", "stale", "changed", "expired", "pending", "account", "repeat"])
