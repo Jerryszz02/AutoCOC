@@ -96,6 +96,86 @@ def test_header_ocr_dropout_requires_identical_glyphs_and_map(monkeypatch, fault
 
 
 @pytest.mark.parametrize("fault", [
+    "", "reverse", "weak", "both_medium", "middle", "digit", "replace", "extra_row", "shifted", "mark",
+    "no_mark", "no_letter", "additional", "lost", "outline", "color", "space", "moved", "map", "battle",
+    "loot", "missing", "phase", "cloud", "repeat", "short", "gap", "truncated", "resize", "clipped",
+])
+def test_spaced_scout_heading_includes_marks_and_outline(monkeypatch, fault):
+    from autococ import images
+
+    a, b = frame("base", 100, 25), frame("edge", 109, 16, fault == "battle")
+    for shot, label, score in ((a, "abcde", .925), (b, "bcde", .996)):
+        shot.observations.update(source_resolution=[2560, 1440], baseline_resolution=[1280, 720],
+                                 ocr=[dict(text=label, confidence=score, bbox=[61, 12, 204, 45])])
+        shot.observations["resources"]["dark_elixir"] = 30
+    row = b.observations["ocr"][0]
+    row["text"] = dict(middle="acde", digit="bcd1", replace="abcef").get(fault, row["text"])
+    if fault == "weak":
+        row["confidence"] = .89
+    if fault == "both_medium":
+        row["confidence"] = .96
+    if fault == "extra_row":
+        b.observations["ocr"].append(dict(row))
+    if fault == "shifted":
+        row["bbox"][0] += 5
+    if fault == "truncated":
+        row["bbox"][2] -= 3
+    if fault == "loot":
+        b.observations["resources"]["elixir"] += 1
+    if fault == "missing":
+        del b.observations["resources"]["dark_elixir"]
+    if fault == "phase":
+        b.observations["battle"]["phase"] = "active"
+    if fault == "cloud":
+        b.observations["cloud_cover"] = dict(obscured=True)
+    if fault == "repeat":
+        b.observations["repeated_pixels"] = True
+    base = np.zeros((1440, 2560, 3), np.uint8)
+    for left, width in ((138, 30), (189, 12), (222, 35), (274, 40), (333, 31), (384, 10), (417, 12)):
+        base[64 if left in (189, 417) else 44:79, left:left+width] = 255
+    if fault == "mark":
+        base[44:64, 417:429] = 255
+    if fault == "no_mark":
+        base[:, 417:429] = 0
+    if fault == "no_letter":
+        base[:, 138:168] = 0
+    if fault == "additional":
+        base[44:73, 470:490] = 255
+    if fault == "short":
+        base[44:65, 138:168] = 0
+    if fault == "gap":
+        base[44:79, 168:187] = 255
+    if fault == "clipped":
+        base[44:79, 116:138] = 255
+    fresh = base.copy()
+    if fault == "lost":
+        fresh[75, 420] = 0
+    if fault == "outline":
+        fresh[79, 425] = 2
+    if fault == "space":
+        fresh[71, 410] = 5
+    if fault == "color":
+        fresh[55, 138, 1] = 254
+    if fault == "moved":
+        fresh = np.roll(fresh, 1, axis=1)
+    if fault == "resize":
+        fresh = fresh[:720]
+    monkeypatch.setattr(images, "read_frame", lambda p: base if p == a.screenshot_path else fresh)
+
+    def motion(*args, **kwargs):
+        if fault == "map":
+            raise FlowError("different map")
+        return True
+
+    monkeypatch.setattr(h, "_motion", motion)
+    if fault in ("", "reverse"):
+        h._same_opponent(*(b, a) if fault == "reverse" else (a, b))
+    else:
+        with pytest.raises(FlowError):
+            h._same_opponent(a, b, active=fault == "battle")
+
+
+@pytest.mark.parametrize("fault", [
     "", "reverse", "both_weak", "both_strong", "below", "different", "numeric", "ascii", "multiple",
     "lost", "extra", "faint", "merged", "edge", "motion", "missing", "loot", "battle", "box", "height",
 ])
