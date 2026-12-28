@@ -20,13 +20,51 @@ UNITS = ("electro_dragon", "healer", "wizard", "archer", "dragon_duke", "grand_w
 @dataclass(frozen=True)
 class LiveGrid(Grid):
     """Visible parts of four oblique deployment margins at minimum zoom."""
+    shifts: tuple[int, ...] = (0,) * 36
+
+    @classmethod
+    def calibrated(cls, first, second):
+        """Move edge labels onto open ground before the opponent ticket is created."""
+        from .hybrid_battle_map import _grass
+        require(first.shape == second.shape == (720, 1280, 3), "Unexpected scout scale")
+        ground = cv2.bitwise_and(_grass(first), _grass(second))
+        shifts = []
+        for label, (x, y) in cls().points()[0].items():
+            direction = 1 if label[0] in "AD" else -1
+            top = label[0] in "AB"
+            # Upper corners can contain fences or snow. Lower corners can be
+            # very close to buildings, so prefer a little more space outside.
+            offsets = range(0, 69, 4) if top else range(-20, 13, 4)
+            def clear(dx):
+                at = x + direction * dx
+                return (165 <= at <= 1115 and
+                        cv2.countNonZero(ground[y-6:y+7, at-6:at+7]) >= 150)
+            shifts.append(next((dx for dx in offsets if clear(dx)), None))
+        # On a decorative object, use the calibrated margin of adjacent
+        # labels on the same side. Never extrapolate across a corner.
+        result = []
+        for i, dx in enumerate(shifts):
+            near = [v for j, v in enumerate(shifts)
+                    if v is not None and i//9 == j//9 and abs(i-j) <= 2]
+            if dx is None:
+                dx = round(sum(near)/len(near)) if near else 0
+                if i % 9 == 0 and i >= 18:
+                    dx = max(-7, dx)
+            result.append(dx)
+        return cls(shifts=tuple(result))
+
     def points(self):
+        require(len(self.shifts) == 36, "Invalid deployment grid")
         edge = {}
         for side in "ABCD":
             for i in range(9):
                 top = side in "AB"
                 y = (108 + i*13) if top else (382 + i*13)
                 x = round(((389-y) if top else (y-253))/.75)
+                dx = self.shifts[len(edge)]
+                require(integer(dx, 0, 68) if top else integer(dx, -20, 12), "Unsafe edge shift")
+                x += dx
+                require(165 <= x <= 445, "Unsafe edge")
                 edge[f"{side}{i+1}"] = (1280-x if side in "BC" else x), y
         inside = {f"G{r}{c}": (640+(c-3)*120, 310+(r-3)*84)
                   for r in range(1, 6) for c in range(1, 6)}

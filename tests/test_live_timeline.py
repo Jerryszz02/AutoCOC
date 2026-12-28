@@ -367,3 +367,18 @@ def test_first_star_button_still_needs_both_exact_same_session_anchors():
     assert observer.guard(image, timer_text=True)[0] == "battle"
     image[528:552, 59:125] //= 2
     assert observer.guard(image, timer_text=True) is None
+
+def test_ground_is_calibrated_before_locking_the_plan():
+    import numpy as np
+    a = np.full((720, 1280, 3), (50, 140, 50), np.uint8)
+    b = a.copy()
+    b[110:130, 340:381] = 0
+    grid = LiveGrid.calibrated(a, b)
+    edge, inside = grid.points()
+    assert edge["A2"][0] >= 385 and edge["A2"][1] == 121
+    assert edge["B2"] == LiveGrid().points()[0]["B2"]
+    assert len(set(edge.values())) == 36 and inside == LiveGrid().points()[1]
+    with pytest.raises(FlowError):
+        replace(grid, shifts=(99,)*36).points()
+    with pytest.raises(FlowError):
+        LiveGrid.calibrated(a, b[:600])

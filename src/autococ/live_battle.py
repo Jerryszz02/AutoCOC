@@ -179,7 +179,8 @@ class Battle:
         first = previous.observations["observed_at_monotonic"]
         scout = Scout(f"{s.battle_id}-{s.searches_left}",a.frame.observations["scout_sha256"],cards,
                       first,min(first+30,window.expires),min(s.task_deadline,s.deadline),s.searches_left,
-                      s.config.battle.resource_filter,LiveGrid())
+                      s.config.battle.resource_filter,
+                      LiveGrid.calibrated(image_at(before.screenshot_path), image_at(a.frame.screenshot_path)))
         self.log["opponent"] = scout.opponent
         s.event("timeline_attempt",opponent=scout.opponent,view=scout.view,deadline=scout.deadline)
         ticket = get_client(s).start_timeline(scout,a.frame)
