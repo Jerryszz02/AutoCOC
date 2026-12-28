@@ -71,6 +71,64 @@ def test_reload_requires_the_original_shaded_village(tmp_path, monkeypatch, case
             h.target(frame, old)
 
 
+@pytest.mark.parametrize("fault", ["", "offset", "wrong", "other", "rim", "base", "bright", "left", "unshaded",
+                                   "missing", "reference", "wrong_home", "flat", "balance", "gems", "name"])
+def test_idle_over_animated_battle_icon_needs_versioned_template_and_rim(tmp_path, monkeypatch, fault):
+    from autococ import images
+
+    rng = np.random.default_rng(85)
+    reference = rng.integers(0, 255, (720, 1280, 3), dtype=np.uint8)
+    template = rng.integers(80, 245, (75, 75, 3), dtype=np.uint8)
+    builder = rng.integers(0, 255, (68, 74, 3), dtype=np.uint8)
+    reference[591:666, 45:120] = template
+    original = reference.copy()
+    # Animate only the interior, retaining the calibrated center and rim.
+    moved = template.copy()
+    moved[14:45, 20:55] = np.flip(moved[14:45, 20:55], axis=0)
+    x = 45+int(fault == "offset")
+    original[591:666, x:x+75] = moved
+    now = (original*.4).astype(np.uint8)
+    if fault == "wrong":
+        now[591:666, 45:120] = 0
+    if fault == "other":
+        builder = moved[:68, :74].copy()
+    if fault == "rim":
+        now[581:667, 121:140] = 0
+    if fault == "base":
+        now[677:690, 43:122] = 0
+    if fault == "left":
+        now[581:667, 32:43] = 0
+    if fault == "bright":
+        now[591:666, 45:120] = moved
+    if fault == "unshaded":
+        now = original
+    if fault == "missing":
+        template = None
+    if fault == "reference":
+        reference[591:666, 45:120] = 0
+    if fault == "wrong_home":
+        template = np.flip(template, axis=1).copy()
+    if fault == "flat":
+        builder[:] = 0
+    if fault == "balance":
+        now[18:154, 1090:1225] = 0
+    if fault == "gems":
+        now[164:201, 1090:1225] = 0
+    if fault == "name":
+        now[51:84, 120:240] = 0
+    monkeypatch.setattr(images, "read_template", lambda p: builder if "builder" in p.name else template)
+    monkeypatch.setattr(h.recovery, "reload_point", lambda _: [381, 419])
+    monkeypatch.setattr(h, "image_at", lambda _: now)
+    frame = SceneSnapshot("disconnected", .95, tmp_path/"idle.png", {})
+    if fault:
+        with pytest.raises(FlowError):
+            h.target(frame, reference)
+    else:
+        with pytest.raises(FlowError):
+            h.defense.match(now, reference, ((44, 585, 121, 667),), dim=True)
+        assert h.target(frame, reference) == [381, 419]
+
+
 @pytest.mark.parametrize("case", ["ok", "unknown", "last_mismatch", "active", "repeated"])
 def test_no_second_attempt_after_any_intent(tmp_path, monkeypatch, case):
     root = root_with_read(tmp_path)
