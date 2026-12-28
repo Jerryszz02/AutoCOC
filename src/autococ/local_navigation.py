@@ -1,16 +1,17 @@
 """Local daily decisions. An intent is never a device or effect receipt."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import re
 
 import cv2
 
-from . import clan_games_navigation as games, league_menu
+from . import campaign_chest, campaign_recovery, clan_games_navigation as games, league_menu
 from .clan_games_scene import observed_board, observed_detail, observed_progress
 from .errors import FlowError
 from .home_evidence import home_navigation_verified
 from .hybrid_acceptance import Refused
 from .hybrid_battle_map import image_at
+from .recovery import welcome_back_point
 from .scene import SceneSnapshot
 from .vision import recognize_village_type
 
@@ -39,7 +40,7 @@ class Page:
 WAIT = Page("wait")
 DANGER = Page("blocked")
 BLOCK = re.compile(r"另一个设备|登录|登陆|验证码|切换账号|确认购买|支付|充值|强制更新|维护中|花费.*宝石|[¥￥]")
-ROUTES = {"games": "home", "menu": "home", "return": "settlement"}
+ROUTES = {"games": "home", "menu": "home", "return": "settlement", "checkpoint": "checkpoint", "chest": "chest"}
 
 
 def _button(obs, name, x, y):
@@ -82,18 +83,58 @@ def _events(frame):
     return WAIT
 
 
+def _checkpoint(frame):
+    """Only standalone historical inputs. A matched return does not prove the UI effect."""
+    obs = frame.observations
+    if frame.scene == "disconnected":
+        return Page("reload", Intent("tap", tuple(campaign_recovery.reload_point(frame))))
+    if frame.scene == "popup":
+        point = welcome_back_point(frame)
+        if (point and len(obs["buttons"]) == 1 and _color(frame, 655, 601, True) > .25
+                and list(_button(obs, "confirm", 655, 601).point) == point):
+            return Page("defense", Intent("tap", tuple(point)))
+        return DANGER
+    if frame.scene not in ("unknown", "battle_reward"):
+        return DANGER
+    raw = frame
+    if frame.scene == "battle_reward":
+        proof = obs.get("battle_reward")
+        if not proof or obs["buttons"] != [proof["button"]]:
+            return DANGER
+        raw = replace(frame, scene="unknown", observations=dict(obs, buttons=[], battle_reward=None))
+    for read in (campaign_chest.chest, campaign_chest._ore_result, campaign_chest._potion_result):
+        try:
+            proof = read(raw)
+        except (Refused, ValueError):
+            continue
+        if raw is not frame and proof != obs["battle_reward"]:
+            return DANGER
+        action = Intent("tap", tuple(proof["button"]["point"]))
+        if "remaining" in proof:
+            return Page("chest", action, (proof["rarity"], proof["remaining"]))
+        return Page("reward", action, (proof["item"], proof["amount"]))
+    campaign_chest.animation(raw)
+    return WAIT
+
+
 def recognize(frame: SceneSnapshot, layout: Layout, route: str) -> Page:
     """Re-evaluate local pixels and anchors. OCR rows can come from the archive."""
     obs = frame.observations
     if (layout != Layout() or tuple(obs["baseline_resolution"]) != (1280, 720)
             or tuple(obs["source_resolution"]) != (2560, 1440)
             or any(obs.get(key) is not None for key in ("account_in_use", "surrender_dialog", "request_dialog",
-                                                        "battle_reward_claim", "battle_reward", "event_reward_track"))
-            or frame.scene in {"account_in_use", "maintenance", "disconnected", "popup"}
+                                                        "battle_reward_claim", "event_reward_track"))
+            or frame.scene in {"account_in_use", "maintenance"}
             or BLOCK.search("".join("".join(r["text"].split()) for r in obs["ocr"]))):
         return DANGER
     if obs.get("repeated_pixels") or (obs.get("cloud_cover") or {}).get("obscured"):
         return WAIT
+    if route == "checkpoint" or route == "chest" and frame.scene != "village":
+        return _checkpoint(frame)
+    if (obs.get("battle_reward") is not None or any(button.get("name") in {
+            "send", "confirm", "cancel", "buy", "purchase", "retry", "accept_challenge", "claim_battle_reward"
+    } for button in obs.get("buttons", []))):
+        return DANGER
     if frame.scene == "village":
         if (not home_navigation_verified(frame) or obs.get("village_type") != "home"
                 or obs.get("event_panel") or obs.get("settlement")
@@ -144,6 +185,8 @@ class Navigation:
         self.repeats = 0
         self.rows = set()
         self.progress = None
+        self.hammers = 4
+        self.rarity = "ordinary"
 
     def _advance(self, phase, action=None):
         self.phase, self.previous, self.started = phase, None, self.last_at
@@ -164,6 +207,27 @@ class Navigation:
         if page == WAIT:
             return None
         name, phase = page.name, self.phase
+        if phase == "chest" and name == "chest":
+            rarity, remaining = page.signature
+            if remaining == self.hammers+1:
+                return None  # Previous strike is still visible.
+            if (remaining == self.hammers and rarity in {"ordinary", "rare"}
+                    and (self.rarity == "ordinary" or rarity == "rare")
+                    and page.action == Intent("tap", (640, 390))):
+                if prior != page:
+                    return None
+                self.hammers -= 1
+                self.rarity = rarity
+                return self._advance("chest" if self.hammers else "reward", page.action)
+        if phase == "reward":
+            if name == "chest" and page.signature[1] == 1:
+                return None
+            if name == "reward" and page.signature[0] in {"glowy", campaign_chest.POTION}:
+                return self._advance("returning", page.action) if prior == page else None
+        if phase == "checkpoint" and name in {"reload", "defense", "chest", "reward"}:
+            if prior == page:
+                return self._advance("acknowledgment", page.action)
+            return None
         if phase == "home" and name == "home":
             return self._advance("events" if self.route == "games" else "menu", page.action)
         if phase in ("menu", "dismissed"):
@@ -181,7 +245,10 @@ class Navigation:
             if name == "home":
                 return None
             if name == "list" and len(self.rows) < 4:
-                if page.signature in self.rows:
+                # Coasting by a few pixels cannot justify another swipe.
+                if any(len(rows) == len(page.signature)
+                       and all(a == b and abs(y-z) < 30 for (a, y), (b, z) in zip(rows, page.signature))
+                       for rows in self.rows):
                     return None
                 self.rows.add(page.signature)
                 return self._advance("events", page.action)
@@ -216,7 +283,7 @@ class Navigation:
                 return self._advance("done")
             if self.route == "games" and name in ("list", "open") and phase != "close_list":
                 return self._advance("close_list", Intent("back"))
-            if name in ("settlement", "board", "active", "list", "open"):
+            if name in ("settlement", "board", "active", "list", "open", "reward"):
                 return None
         self.phase = "stopped"
         raise FlowError("Unexpected page for this task")

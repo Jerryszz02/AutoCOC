@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,12 +31,13 @@ GROUPS = {
                ("daily", "single_round", "combat", "strategy_runtime", "tool_campaign")),
     "ledger": (("tool_campaign", "history_resources", "hybrid_acceptance"), ("single_round", "hybrid_queue")),
     "selection": (("test_changes",), ()),
+    "history": (("recheck_daily",), ("history_resources", "tool_campaign")),
 }
 MODULES = {
     "league_menu": "league", "local_navigation": "navigation", "clan_games_navigation": "navigation",
     "daily_replay": "replay", "replay_daily": "replay", "panel_recovery": "popup",
     "battle_timeline": "battle", "timeline_execution": "battle", "simulate_round": "round",
-    "offline_round": "round", "daily": "round", "test_changes": "selection",
+    "offline_round": "round", "daily": "round", "test_changes": "selection", "recheck_daily": "history",
     **dict.fromkeys(("session", "actions", "locator", "device", "vision", "adb", "capture", "images"), "shared"),
     **dict.fromkeys(("tool_campaign", "history_resources", "hybrid_acceptance"), "ledger"),
 }
@@ -92,7 +94,8 @@ def fingerprint(cases, samples, root=ROOT):
         deps.update(p for p in (root / directory).rglob("*") if p.is_file() and "__pycache__" not in p.parts)
     # Cacheable synthetic tests do not load the historical screenshot tree.
     # A caller replaying specific files supplies --sample for each dependency.
-    deps.update(root.glob("*.toml"))
+    deps.update(root.glob("*.example.toml"))
+    deps.add(root / "docs/examples/hybrid-daily.toml")
     deps.update((root / "tests").glob("conftest.py"))
     deps.update(root / case.split("::")[0] for case in cases)
     for p in sorted(deps.union(samples)):
@@ -118,7 +121,7 @@ def main():
         return 0
     # Only self-contained cases are cacheable. Never reuse the result of an
     # unbounded fallback suite or a test with undeclared local dependencies.
-    pure = {"local_navigation", "daily_replay", "test_changes", "battle_timeline", "offline_round", "panel_recovery"}
+    pure = {"local_navigation", "daily_replay", "test_changes", "battle_timeline", "offline_round", "panel_recovery", "recheck_daily"}
     cacheable = all(Path(c.split("::")[0]).stem.removeprefix("test_") in pure or
                     c.startswith("tests/test_league_menu.py::") for c in cases)
     if cacheable:
@@ -128,8 +131,13 @@ def main():
             print(f"Reused successful offline selection ({time.monotonic()-started:.2f}s)")
             return 0
     env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
-    result = subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", *cases],
-                            cwd=ROOT, env=env)
+    with TemporaryDirectory(prefix="autococ-test-home-") as home:
+        env.update(HOME=home, USERPROFILE=home)
+        for key in list(env):
+            if key.upper().startswith("DEEPSEEK_"):
+                del env[key]
+        result = subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", *cases],
+                                cwd=ROOT, env=env)
     if not result.returncode and cacheable and key == fingerprint(cases, args.sample):
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(key)

@@ -17,7 +17,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="Directory containing events.jsonl")
     parser.add_argument("--archive", type=Path, default=PROJECT, help="Original project frame archive")
-    parser.add_argument("--route", choices=ROUTES)
+    parser.add_argument("--route", choices=sorted(ROUTES.keys() - {"chest"}))
     parser.add_argument("--at", type=int, help="Replay from the input preceding this frame")
     parser.add_argument("--delay-ms", type=int, default=0, help="Inject a change in input timing")
     parser.add_argument("--pixels", action="store_true", help="Also recompute OCR from local originals")
@@ -38,7 +38,7 @@ def main():
                 reader.client_version = recording.layout.client_version
             result = replay(recording, args.route, at=args.at, delay_ms=args.delay_ms, reader=reader)
         print(json.dumps(result, indent=2))
-        return {"observed": 0, "diverged": 2, "incomplete": 3}[result["outcome"]]
+        return {"observed": 0, "acknowledged": 0, "diverged": 2, "incomplete": 3}[result["outcome"]]
     except (AutoCOCError, OSError, LookupError, TypeError, ValueError) as exc:
         print("Replay blocked:", str(exc) if isinstance(exc, AutoCOCError) else type(exc).__name__, file=sys.stderr)
         return 1

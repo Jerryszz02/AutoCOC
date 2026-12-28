@@ -1,6 +1,6 @@
 # 本地页面状态机和战前固定计划
 
-2026-12-28 · **计划中** · [逐日排期](development-roadmap.md) · [验收与回退](tool-validation.md) · [规划索引](README.md)
+2026-12-28 · **[已实现离线子集](../offline-replay.md)，实机接入待验证** · [逐日排期](development-roadmap.md) · [验收与回退](tool-validation.md) · [规划索引](README.md)
 
 按本轮确认的分工，日常任务的顺序、目标和停止条件仍归[队列](../../src/autococ/daily.py)。本地状态机负责操作已知页面，陌生页面按需请求帮助。进攻时 DeepSeek 在战前决定是否进攻、全场做什么、在哪里做、何时做。第一笔进攻后，本地只按锁定的计划执行、核实结果或停手。
 

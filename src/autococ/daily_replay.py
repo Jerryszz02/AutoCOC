@@ -26,7 +26,14 @@ class Recording:
         directory = directory.absolute()
         self.run = directory.name
         log, marker = directory / "events.jsonl", directory / "project-frames"
-        _require(re.fullmatch(RUN, self.run) and log.resolve() == log, "Invalid recording location")
+        auxiliary = re.fullmatch(r"(?:home-idle|home-welcome|league-return|chest-(?:[1-4]|continue))-[a-f0-9]{32}",
+                                 self.run)
+        _require((re.fullmatch(RUN, self.run) or auxiliary) and log.resolve() == log, "Invalid recording location")
+        summary = directory.parent / f"review-{self.run}" / "summary.json"
+        if summary.is_file():
+            audit = json.loads(summary.read_bytes())
+            _require(audit["run"] == self.run and audit["events_sha256"] == hashlib.sha256(log.read_bytes()).hexdigest(),
+                     "Changed event history")
         if marker.exists() or marker.is_symlink():
             _require(marker.resolve() == marker and marker.read_bytes() == self.run.encode("ascii")
                      and not (directory / "frames").exists(), "Invalid frame location marker")
@@ -106,6 +113,9 @@ class Recording:
     def start(self, route, at=None):
         """Locate the last preceding action. Restore only the required stable reads."""
         candidates = [n for n in self.views if self.controls[n] and (at is None or n < at)]
+        if route == "checkpoint":
+            _require(len(candidates) == 1, "Expected one standalone checkpoint input")
+            return 1, None
         if at is None:
             scene = "settlement" if route == "return" else "village"
             candidates = [n for n in candidates if self.views[n]["scene"] == scene]
@@ -133,6 +143,7 @@ def replay(recording, route, *, at=None, delay_ms=0, reader=None):
         machine.phase = phase
     origin = recording.views[start]["monotonic"]
     rows, seen_inputs = [], set()
+    last_digest = None
     report = dict(route=route, source="pixels" if reader else "pixels+archived_ocr",
                   start=start, frames=rows, outcome="incomplete", phase=machine.phase)
     for n in range(start, len(recording.views)+1):
@@ -141,6 +152,9 @@ def replay(recording, route, *, at=None, delay_ms=0, reader=None):
         frame, digest = recording.snapshot(n)
         if reader:
             frame = reader.recognize(frame.screenshot_path)
+        if digest == last_digest:
+            frame.observations["repeated_pixels"] = True
+        last_digest = digest
         page = recognize(frame, recording.layout, route)
         action = machine.step(page, stamp)
         row = dict(frame=n, ms=round(1000*(stamp-origin)), page=page.name, phase=machine.phase,
@@ -164,5 +178,8 @@ def replay(recording, route, *, at=None, delay_ms=0, reader=None):
         if action != expected or action and delay_ms:
             report.update(outcome="diverged", first_difference=n,
                           reason="timing" if action == expected else "input", delay_ms=delay_ms)
+            break
+        if machine.phase == "acknowledgment":
+            report["outcome"] = "acknowledged"
             break
     return report
