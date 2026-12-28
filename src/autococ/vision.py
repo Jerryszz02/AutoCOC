@@ -1553,22 +1553,25 @@ class ScreenshotRecognizer:
                 cropped = source in {"line_roi", "line_with_suffix"}
                 if not cropped:
                     box = scale_box(item.bbox, from_resolution=self.baseline_resolution, to_resolution=(1280, 720))
+                    if (verify_native and getattr(self, "live_timeline", False) is True
+                            and source == "full_ocr" and .95 <= item.confidence <= 1
+                            and len(row_items) <= 1 and roi[0]+8 <= box[0] <= roi[0]+19
+                            and re.fullmatch(r"[0-9]{3}(?: ?[0-9]{3})?", item.text)):
+                        # A narrow leading digit can be entirely outside the
+                        # full-OCR box. Require a complete native glyph run,
+                        # two agreeing reads and an exact suffix match.
+                        run = self._icon_run(native, name, top, double=False)
+                        tail = item.text.replace(" ", "")
+                        if (run and run["confidence"] >= .95 and run["text"][1:] == tail
+                                and abs(run["bbox"][2] - box[2]) <= 6):
+                            values[name] = int(run["text"])
+                            evidence[name] = dict(run, original=asdict(item), resource_icon=icon,
+                                                  source="native_scout_amount", line_roi_at_1280x720=roi)
+                            continue
+                        if not run or run["text"] != tail:
+                            continue
                     if box[0] > roi[0] + 10:
-                        # The small leading digit can drop below full-line height.
-                        # Never use the tail alone or concatenate the fragments.
-                        if (verify_native and getattr(self, "live_timeline", False) is True
-                                and source == "full_ocr" and .95 <= item.confidence <= 1
-                                and len(row_items) <= 1 and roi[0]+10 < box[0] <= roi[0]+19
-                                and re.fullmatch("[0-9]{6}", item.text)):
-                            # The OCR box starts on the second digit group.
-                            # Never infer a prefix from the neighboring row.
-                            run = self._icon_run(native, name, top, double=False)
-                            if (run and run["confidence"] >= .95 and len(run["text"]) == 7
-                                    and run["text"][1:] == item.text
-                                    and abs(run["bbox"][2] - box[2]) <= 6):
-                                values[name] = int(run["text"])
-                                evidence[name] = dict(run, original=asdict(item), resource_icon=icon,
-                                                      source="native_scout_amount", line_roi_at_1280x720=roi)
+                        # Never use the tail alone or concatenate fragments.
                         if len(row_items) == 2 and source == "full_ocr" and score >= .94:
                             split = self._split_scout_gold(native, roi, row_items)
                             if split is not None:

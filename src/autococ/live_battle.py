@@ -41,7 +41,7 @@ def roster(frame):
     result = [Card(s["unit_id"], "troop", s["count"], tuple(s["point"])) for s in slots]
     image = image_at(frame.screenshot_path)
     shift = slots[0]["point"][0]-60
-    require(shift in (0, 96, 97), "Unexpected event toolbar offset")
+    require(shift in (-1, 0, 1, 96, 97), "Unexpected event toolbar offset")
     # The temporary event card can appear before or after the four troops.
     # Resolve the second group independently from its own portraits.
     offsets = [dx for dx in (0, 96)
@@ -180,15 +180,18 @@ class Battle:
         from .hybrid_battle import decision_deadline
         a.window = window = Window(expires,decision_deadline(first,expires,min(s.task_deadline,s.deadline)),
                                    second,right)
-        expected = amounts(self.scout.observations)
-        if incomplete_loot(previous.observations, expected):
+        missing_latest = any(self.scout.observations["resources"].get(k) is None
+                             for k in ("gold", "elixir", "dark_elixir"))
+        full, other = (previous, self.scout) if missing_latest else (self.scout, previous)
+        expected = amounts(full.observations)
+        if incomplete_loot(other.observations, expected):
             a.observe("first-loot-reread")
             _verify_scout_clock(s, a.frame, window)
             window.tighten(a.frame)
             _motion(self.scout, a.frame)
             require(amounts(a.frame.observations) == expected, "Unverified scout loot")
         else:
-            require(amounts(previous.observations) == expected, "Scout amount changed")
+            require(amounts(other.observations) == expected, "Scout amount changed")
         self.log["expires"] = window.expires
         a.verify_cards()
         manifest = self.scout.observations.get("expected_army_manifest") or {}

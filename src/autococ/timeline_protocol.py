@@ -84,7 +84,7 @@ def amounts(obs):
         if item.get("bbox"):
             x, y, r, b = item["bbox"]
             text = item.get("text", "")
-            require(re.fullmatch(r"[0-9]+|[0-9]{1,3}(?:[ ,.，][0-9]{3}){1,2}|[0-9]{4} [0-9]{3}|[0-9] [0-9]{6}", text), "Invalid digit groups")
+            require(re.fullmatch(r"[0-9]+|[0-9]{1,3}(?:[ ,.，][0-9]{3}){1,2}|[0-9]{4}[ ,.，][0-9]{3}|[0-9][ ,.，][0-9]{6}", text), "Invalid digit groups")
             digits = re.sub("[ ,.，]", "", text)
             require(48 <= x < r <= 232 and top-3 <= y < b <= top+47 and re.fullmatch("[0-9]{1,7}", digits)
                     and int(digits) == value and .9 <= item.get("confidence", 0) <= 1, "Loot region mismatch")

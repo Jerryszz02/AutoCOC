@@ -43,7 +43,7 @@ def test_only_redrawn_numbers():
         for key,t in zip(names,(88,128,168))}}
     assert amounts(obs)==[12345]*3
     obs["resources"]["gold"] = 1590096
-    for text in ("1 590 096", "1590 096", "1 590096", "1590096"):
+    for text in ("1 590 096", "1590 096", "1 590096", "1.590096", "1590096"):
         obs["resource_evidence"]["gold"]["text"] = text
         assert amounts(obs)[0] == 1590096
     for text in ("15 90096", "15900 96", "1 590 097"):
