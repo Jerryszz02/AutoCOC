@@ -1924,7 +1924,10 @@ class ScreenshotRecognizer:
         if not 1 <= len(boxes) <= 9:
             return None
         start, end = left + boxes[0][0], left + sum(boxes[-1])
-        if not 2 <= right - end <= 28 or any(not 0 <= x - a - w <= 25
+        # Adjacent sloped 7 and 4 glyphs can overlap by one column while
+        # remaining two disconnected components. Still require two full reads.
+        min_gap = -1 if hud and len(boxes) == 8 and self.client_version == "19.32.21" else 0
+        if not 2 <= right - end <= 28 or any(not min_gap <= x - a - w <= 25
                                               for (a, w), (x, _) in zip(boxes, boxes[1:])):
             return None
         readings = []
