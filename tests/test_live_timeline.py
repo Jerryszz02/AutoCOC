@@ -521,3 +521,16 @@ def test_adjacent_match_never_replaces_original_scout(monkeypatch):
     with pytest.raises(FlowError) as failure:
         mod.verify_alignment(base, base, current)
     assert failure.value is bad and motion.call_count == 5
+
+
+def test_interrupted_comparison_keeps_the_match_but_not_unplayed_searches():
+    from autococ.live_acceptance import comparison_outcome
+    loss = dict(stage="new-01", damage=12, stars=0, paid_inputs=1)
+    proof = dict(searches=1)
+    assert comparison_outcome(loss, proof)
+    assert not comparison_outcome(loss, None)
+    assert not comparison_outcome(dict(loss, stage="short-3"), proof)
+    assert not comparison_outcome(dict(loss, damage=0), proof)
+    assert comparison_outcome(dict(loss, damage=0, engaged=True), proof)
+    assert not comparison_outcome(dict(loss, paid_inputs=2), proof)
+    assert not comparison_outcome(dict(loss, damage=None), proof)

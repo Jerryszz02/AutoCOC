@@ -37,7 +37,9 @@ def connect(config, adb, serial, directory, **options):
     options["launch"] = False
     session = LiveSession.connect(config, reader.adb, reader.serial, directory, **options)
     try:
-        session.live_timeline = config.hybrid_ai.battle_enabled
+        # Use the same client UI, reward and balance checks for both arms.
+        # Only edrag_hybrid is allowed to dispatch the live planner.
+        session.live_timeline = True
         session.recognizer.live_timeline = session.live_timeline
         session.reader = reader
         session.reference = reference_home()
@@ -125,6 +127,23 @@ def build_config(path, output, stage):
                           strict_scout_names=True,max_requests=2,max_cost_cny=float(2*RESERVE_CNY))))
 
 
+def comparison_outcome(result, proof):
+    """A reconciled fight counts in the comparison even after an interrupted plan.
+
+    Do not replace a played loss with another try. A search or a rejected
+    plan without a battle does not consume one of the ten matches.
+    """
+    if not result["stage"].startswith(("old-", "new-")) or not proof:
+        return False
+    observed = proof.get("settlement") or {}
+    damage = observed.get("percentage", result["damage"])
+    stars = observed.get("stars", result["stars"])
+    return (result["paid_inputs"] == proof["searches"] and 1 <= proof["searches"] <= 2
+            and type(damage) is int and 0 <= damage <= 100
+            and type(stars) is int and 0 <= stars <= 3
+            and (damage > 0 or result.get("engaged") is True))
+
+
 def run(path, output, stage, *, live=False):
     from threading import Event
     from decimal import Decimal
@@ -173,6 +192,7 @@ def run(path, output, stage, *, live=False):
             cost += Decimal(entry["reserved"])
             result = read(mark.with_name(mark.name.replace("reserved","result")))
             require(result["stage"]==entry["stage"], "Stage mismatch")
+            proof = None
             if not result["settled"]:
                 from .tool_campaign import digest
                 proof = read(mark.with_name(mark.name.replace("reserved","reconciled")))
@@ -182,9 +202,13 @@ def run(path, output, stage, *, live=False):
                         and len(set(proof["home"]))==2
                         and proof["initial"]["gems"]==proof["final"]["gems"]
                         and proof["fee"]==1800*proof["searches"], "Unreconciled history")
-            if result["passed"]:
+            if result["passed"] or comparison_outcome(result, proof):
                 completed.append(entry["stage"])
-        require(len(reservations)<60 and completed==list(STEPS[:STEPS.index(stage)]),"Unexpected stage or attempt limit")
+        # Separate bounded allowances for diagnosis and comparison. Each
+        # invocation still permits at most two searches, with no auto-retry.
+        comparisons = sum(read(p)["stage"].startswith(("old-", "new-")) for p in reservations)
+        room = len(reservations) < 60 if stage.startswith("short-") else comparisons < 40
+        require(room and completed == list(STEPS[:STEPS.index(stage)]), "Unexpected stage or attempt limit")
         mark = f"{len(reservations)+1:03}"
         reserve = 2*RESERVE_CNY if config.hybrid_ai.battle_enabled else Decimal("0")
         prior._save(journal/f"{mark}.reserved.json",dict(stage=stage,source=checks["fingerprint"],
@@ -213,6 +237,7 @@ def run(path, output, stage, *, live=False):
                       total_reserved=str(cost+reserve+len(runner.recovery.records)*RESERVE_CNY),
                       panel_calls=runner.recovery.records, calls=calls, searches=metrics.get("search_count"),
                       paid_inputs=confirmed,searches_reserved=len(reservations),gold_reserved=sum(reservations),
+                      engaged=bool((metrics.get("deployment") or {}).get("deployed_units")),
                       net=runner.summary.get("net"),stars=metrics.get("stars"),damage=metrics.get("percentage"),
                       tasks=[(r.task,r.status,r.reason) for r in stats.task_results])
         prior._save(journal/f"{mark}.result.json",result)

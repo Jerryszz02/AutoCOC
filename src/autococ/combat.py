@@ -789,7 +789,7 @@ def run_battle(session: GameSession) -> TaskResult:
             if settlement_error is not None or settlement is None or line_mode and not stable_line_result:
                 raise FlowError(settlement_error or "Battle chest settlement was not stable")
             from .battle_rewards import finish_claimed_battle_reward
-            if timeline and session.client_version == "19.32.21":
+            if getattr(session, "live_timeline", False) is True and session.client_version == "19.32.21":
                 from .timeline_rewards import finish as finish_claimed_battle_reward
             home_after, metrics["battle_reward"] = finish_claimed_battle_reward(
                 session, settlement_frame, evidence)
