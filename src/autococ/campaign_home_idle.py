@@ -54,11 +54,12 @@ def list_proof(root, reviewed):
                 images=images), frame
 
 
-def available(root, reviewed):
+def available(root, reviewed, *, after_reload=False):
     returned = re.fullmatch(campaign.RUN, reviewed)
     _need((returned or re.fullmatch("[0-9a-f]{32}", reviewed))
           and not (root/"active.lock").exists() and not (root.parent/"single-pending.json").exists()
-          and not any((root/f"{STAGE}-{reviewed}-{suffix}.json").exists() for suffix in ("intent", "returned")))
+          and all((root/f"{STAGE}-{reviewed}-{suffix}.json").exists() == after_reload
+                  for suffix in ("intent", "returned")))
     path = root/f"readonly-{reviewed}.json"
     if returned:
         from .returned_ground import KINDS, SHORT_RETURNS
@@ -85,8 +86,8 @@ def available(root, reviewed):
                   and campaign.digest(other) == record.get("report_sha256"))
 
 
-def proof(root, reviewed):
-    available(root, reviewed)
+def proof(root, reviewed, *, after_reload=False):
+    available(root, reviewed, after_reload=after_reload)
     if re.fullmatch(campaign.RUN, reviewed):
         from .returned_ground import archived
         folder = root/f"review-{reviewed}"
