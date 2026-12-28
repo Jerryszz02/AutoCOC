@@ -6,12 +6,13 @@ from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import unittest
 
 import cv2
 
 from autococ.flow import return_to_village
+from autococ.history_resources import history_resources
 from autococ.home_evidence import home_navigation_verified
 from autococ.ocr import OCRText
 from autococ.vision import ScreenshotRecognizer, recognize_village_type
@@ -72,6 +73,19 @@ class HomeEvidenceTests(unittest.TestCase):
         self.assertIs(returned, shot)
         session.back.assert_not_called()
         session.click.assert_not_called()
+
+    def test_only_history_omits_collector_scan_and_preserves_home_proof(self):
+        with patch("autococ.vision.detect_collectibles", return_value=["marker"]) as scan:
+            with history_resources():
+                archived = self._recognize()
+                scan.assert_not_called()
+            live = self._recognize()
+            scan.assert_called_once()
+        self.assertTrue(home_navigation_verified(archived))
+        self.assertEqual(archived.observations["collectibles"], [])
+        self.assertEqual(live.observations["collectibles"], ["marker"])
+        for key in ("resources", "home_hud_proof", "buttons", "village_type_evidence"):
+            self.assertEqual(archived.observations[key], live.observations[key])
 
     def test_existing_shop_caption_still_uses_old_two_control_contract(self):
         shot = self._recognize(rows=HOME_OCR + [OCRText("商店", .99, (1190, 376, 1235, 407))])

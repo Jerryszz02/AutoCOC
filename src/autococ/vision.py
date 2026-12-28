@@ -12,6 +12,7 @@ import re
 import time
 
 from .config import OCRConfig
+from .history_resources import current_history
 from .images import read_frame, read_template
 from .errors import LocatorError, OCRError, SceneError
 from .locator import find_color_feature, find_template, scale_box
@@ -725,7 +726,10 @@ class ScreenshotRecognizer:
             observations["resource_source"] = "village_inventory"
             observations["resource_capacities"] = self._village_resource_capacities(
                 texts, new_home_hud=new_home_hud)
-            observations["collectibles"] = detect_collectibles(path, baseline_resolution=self.baseline_resolution)
+            # Archived battle checks use the village HUD, account and balances.
+            # They neither inspect nor authorize resource collector actions.
+            if current_history.get() is None:
+                observations["collectibles"] = detect_collectibles(path, baseline_resolution=self.baseline_resolution)
         elif scene == SCENE_TRAINING:
             observations["army"] = self._army_capacities(path, texts, resolution)
             from .army_manifest import recognize_army_manifest
