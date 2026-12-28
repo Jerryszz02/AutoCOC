@@ -53,7 +53,8 @@ def item(frame, point):
 
 def verify_action(root, info, reference, start, *, stage=idle.STAGE):
     """Rebuild the original receipt from the two bound frames and the one actual input."""
-    _need(stage in (idle.STAGE, STAGE))
+    from . import league_menu
+    _need(stage in (idle.STAGE, STAGE, league_menu.STAGE))
     intent = root/f"{stage}-{info['reviewed']}-intent.json"
     ack = root/f"{stage}-{info['reviewed']}-returned.json"
     saved = campaign.read(intent)
@@ -63,8 +64,12 @@ def verify_action(root, info, reference, start, *, stage=idle.STAGE):
     _need(not events[0]["reused_foreground"] and [e["kind"] for e in events[1:]] == [
         "observation", "observation", "tap", "input_prepared", "input_returned"])
     frames = [defense.native(folder, events[i], i, stage) for i in (1, 2)]
-    checks = [idle.home_action(frame, reference, info) if stage == idle.STAGE else
-              (target(frame, reference, info["balances"]), REASON) for frame in frames]
+    if stage == league_menu.STAGE:
+        checks = [league_menu.target(frame, reference) for frame in frames]
+    elif stage == idle.STAGE:
+        checks = [idle.home_action(frame, reference, info) for frame in frames]
+    else:
+        checks = [(target(frame, reference, info["balances"]), REASON) for frame in frames]
     items = [item(frame, check[0]) for frame, check in zip(frames, checks)]
     point = defense.pair(items)
     tap, prep, result = events[-3:]
