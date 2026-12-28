@@ -6,6 +6,7 @@ The original failure, search reservation and pending marker remain in force.
 from __future__ import annotations
 
 from dataclasses import replace
+from decimal import Decimal
 import json
 from pathlib import Path
 import re
@@ -46,7 +47,35 @@ def _one(rows, pattern, area):
     return matched[0]
 
 
-def _surface(frame):
+def _gold_row(frame, row, reader):
+    """Verify a weak seven-digit total on the dim defeat HUD, never infer it from loot."""
+    from .hybrid_samples_capture import _decode
+
+    digits = "".join(row["text"].split())
+    _need(.90 <= row["confidence"] < .95 and re.fullmatch("[1-9][0-9]{6}", digits)
+          and _box_in(row["bbox"], HUD["gold"]))
+    left, top, right, bottom = row["bbox"]
+    _need(1090 <= left <= 1120 and 1215 <= right <= 1226 and 20 <= top <= 29 and 45 <= bottom <= 58)
+    patch = _decode(frame.screenshot_path.read_bytes())[2*top:2*bottom, 2*left:2*right]
+    grey = patch.min(axis=2)
+    peak = int(grey.max())
+    _need(frame.scene == "unknown" and 124 <= peak <= 132)
+    binary = (grey > peak*.8).astype("uint8")*255
+    glyphs = sorted((x, y, w, h) for x, y, w, h, area in cv2.connectedComponentsWithStats(binary)[2][1:]
+                    if h >= 16 and area >= 75)
+    _need(len(glyphs) == 7 and all(0 < x and x+w < grey.shape[1] and 0 < y and y+h < grey.shape[0]
+                                  and 7 <= w <= 34 and 24 <= h <= 36 for x, y, w, h in glyphs)
+          and max(g[1] for g in glyphs)-min(g[1] for g in glyphs) <= 4)
+    for i, (a, b) in enumerate(zip(glyphs, glyphs[1:])):
+        gap = b[0]-a[0]-a[2]
+        _need(12 <= gap <= 22 if i in (0, 3) else 1 <= gap <= 8)
+    for image in (patch, binary):
+        rows = reader.provider.recognize_line_image(image)
+        _need(len(rows) == 1 and .98 <= rows[0].confidence <= 1 and "".join(rows[0].text.split()) == digits)
+    return int(digits)
+
+
+def _surface(frame, *, reader=None):
     obs = frame.observations
     rows = obs["ocr"]
     _need(not obs.get("repeated_pixels") and not (obs.get("cloud_cover") or {}).get("obscured")
@@ -61,17 +90,21 @@ def _surface(frame):
     _need(0 <= value < 50)
     balances = {}
     for key, box in HUD.items():
-        digits = _one([r for r in rows if _box_in(r["bbox"], box)], r"[0-9]{1,9}", box)
+        local = [r for r in rows if _box_in(r["bbox"], box)]
+        if reader is not None and key == "gold" and len(local) == 1 and local[0]["confidence"] < .95:
+            balances[key] = _gold_row(frame, local[0], reader)
+            continue
+        digits = _one(local, r"[0-9]{1,9}", box)
         balances[key] = int("".join(digits["text"].split()))
     image = image_at(frame.screenshot_path)
     _need(_score(image, "battle_reward_claim_button", (530, 585, 755, 655)) >= .99)
     return value, balances, image
 
 
-def settlement(recognizer, path, initial):
+def settlement(recognizer, path, initial, *, deployed=False):
     """Independently require the native loot digits, row icons, result and credited HUD."""
     frame = recognizer.recognize(path)
-    percent, balances, _ = _surface(frame)
+    percent, balances, _ = _surface(frame, reader=recognizer if deployed else None)
     _need(frame.scene == "unknown" and not frame.observations["buttons"])
     rows = [OCRText(r["text"], r["confidence"], r["bbox"]) for r in frame.observations["ocr"]]
     data = recognizer._settlement_observation(path, rows, (2560, 1440))
@@ -144,43 +177,88 @@ def pending(root, run):
     return campaign.digest(marker)
 
 
+def _full_scout(metrics, call, events):
+    """Bind the sole paid target to its usable model reply and full deployment."""
+    from .deepseek_protocol import RULE_VERSION
+    from .scene import SceneSnapshot
+    from .scout_review import _screened
+    deploy = metrics["deployment"]
+    _need(len(metrics["searches"]) == 1 and not metrics["preflight_rejections"]
+          and not metrics.get("star_bonus") and not metrics.get("preflight_retry_error")
+          and call["sequence"] == call["opponent"] == 1
+          and deploy["completed"] is deploy["verified"] is True)
+    search = metrics["searches"][0]
+    positions = [i for i, e in enumerate(events) if e["kind"] == "battle_candidate"]
+    _need(len(positions) == 1 and positions[0] >= 2)
+    i = positions[0]
+    view, ready, candidate = events[i-2:i+1]
+    _need(view["kind"] == "observation" and view["scene"] == "enemy_village"
+          and ready["kind"] == "scout_camera_readiness" and ready["ready"] is True
+          and view["frame"] == ready["frame"] == candidate["frame"] == search["frame"] == deploy["evidence"][1]
+          and view["frame_number"] == ready["frame_number"] == candidate["frame_number"]
+          and ready["battle_id"] == candidate["battle_id"] == metrics["battle_id"]
+          and search["candidate"] == 1 and search["search_cost_gold"] == PRICE
+          and all(candidate[k] == search[k] for k in ("candidate", "decision", "search_cost_gold"))
+          and metrics["selected_target"] == search["decision"]["target"])
+    _screened(search, SceneSnapshot(view["scene"], view["confidence"], Path(view["frame"]), view["observations"]),
+              1, last=True)
+    _need(call["rules"] == RULE_VERSION and "rejected_part" not in call and "schema_rejection" not in call
+          and all(type(call[k]) is int for k in ("prompt_tokens", "completion_tokens", "prepared_ms", "first_body_ms",
+                                                 "elapsed_ms", "window_ms", "sequence", "opponent"))
+          and 0 < call["prompt_tokens"] <= 16384 and 0 < call["completion_tokens"] <= 160
+          and call["prepared_ms"] <= call["first_body_ms"] <= call["elapsed_ms"] < call["window_ms"] <= 25000
+          and 0 <= deploy["request_sec"] <= deploy["decision_sec"] < deploy["decision_window_sec"] <= 25
+          and deploy["request_sec"]+call["elapsed_ms"]/1000 <= deploy["decision_sec"]+.001)
+    estimate = Decimal(2*call["prompt_tokens"]+8*call["completion_tokens"])/1_000_000
+    _need(0 < estimate == Decimal(str(call["estimated_cny"])) <= campaign.RESERVE_CNY)
+
+
 def battle_proof(root, run):
-    """Reconstruct the stopped five-batch run. Never infer an input from a balance."""
+    """Reconstruct an interrupted retest. Never infer an input from a balance."""
     _need(re.fullmatch(RUN, run))
     report_path, log = root/f"run-{run}.json", root/run/"events.jsonl"
     review = root/f"review-{run}"
     report = campaign.read(report_path)
     summary = campaign.read(review/"summary.json")
     proof = report["provenance"]
+    launch, trial = report["task_results"]
+    m = trial["metrics"]
+    deployed = trial["reason"] == STOP and "deployment_error" not in m
     matches = [p for p in root.glob("retested-*.json") if campaign.read(p).get("run") == run]
-    _need(len(matches) == 1 and campaign.read(matches[0]) == dict(stage="short-1", run=run, passed=False))
+    _need(len(matches) == 1)
+    stage = campaign.read(matches[0])["stage"] if deployed else "short-1"
+    _need(re.fullmatch("short-[1-4]", stage) and campaign.read(matches[0]) == dict(stage=stage, run=run, passed=False))
     previous = matches[0].stem.removeprefix("retested-")
-    _need(re.fullmatch(RUN, previous) and previous != run)
+    _need(re.fullmatch(RUN, previous) and previous != run
+          and campaign.read(root/f"{stage}.reserved.json") == campaign.slice_for(stage))
     claim = campaign.read(root/f"replacement-{previous}.json")
-    _need(claim == campaign._replacement(root, campaign.slice_for("short-1"), previous,
+    inputs = 24
+    if deployed:
+        gestures = m["deployment"]["minimum_zoom"]["gesture_count"]
+        _need(type(gestures) is int and 1 <= gestures <= 4)
+        inputs += gestures
+    _need(claim == campaign._replacement(root, campaign.slice_for(stage), previous,
                                          claim["reviewed"], claim["source"])
           and claim["source"] == proof["source_fingerprint_sha256"] and not proof["errors"]
           and summary["run"] == report["run_id"] == run and report["events_path"] == str(log)
           and summary["events_sha256"] == campaign.digest(log) and summary["report_sha256"] == campaign.digest(report_path)
           and not summary["unknown_inputs"] and not summary["unpaired"]
-          and summary["returned_inputs"] == list(range(1, 25)) and report["mode"] == "live"
+          and summary["returned_inputs"] == list(range(1, inputs+1)) and report["mode"] == "live"
           and report["profile"] == "daily" and report["failures"] == 1
           and report["battles_completed"] == report["goals_completed"] == 0)
-    launch, trial = report["task_results"]
-    m = trial["metrics"]
     summary_round = proof["single_round"]
     initial = summary_round["initial"]
     _need(summary_round["completed"] == ["launch"] and summary_round["core_complete"] is False
           and summary_round["final"] is None and launch["task"] == "launch" and launch["status"] == "succeeded"
           and (trial["task"], trial["status"]) == ("trial", "failed")
-          and trial["reason"] == m["deployment_error"] == GROUND_VETO
+          and (deployed or trial["reason"] == m["deployment_error"] == GROUND_VETO)
           and m["strategy"] == "edrag_hybrid" and m["receipt_kind"] == "battle"
           and m["resources_before"] == initial and m["inventory_reconciled"] is False
           and m["settlement_observed"] is None and not m.get("returned_home") and not m.get("battle_reward")
           and m["search_count"] == 1 and m["search_cost_gold"] == m["confirmed_search_cost_gold"] == PRICE
           and m["search_cost_elixir"] == m["search_cost_dark_elixir"] == 0)
     records = proof["hybrid_ai"]["records"]
-    campaign._scout_call(records, m["deployment"], m, offensive_actions=15)
+    campaign._scout_call(records, m["deployment"], m, offensive_actions=17 if deployed else 15)
     _need(records[0]["sequence"] == records[0]["opponent"] == 1)
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
     verify_frames(root/run, events)
@@ -200,13 +278,20 @@ def battle_proof(root, run):
     rec = ScreenshotRecognizer(OCRConfig(max_side_len=1280))
     rec.client_version = "19.32.21"
     _need(inventory(rec.recognize(home)) == initial)
-    audit = support_prefix(root, run, m, views, controls)
-    _need(audit.input_id == 24 and len(audit.controls) == 1 and audit.take("acceptance_stop")["reason"] == STOP)
+    if deployed:
+        _need(not first["reused_foreground"] and len([e for e in events if e["kind"] == "session_connected"]) == 1)
+        _full_scout(m, records[0], events)
+    audit = support_prefix(root, run, m, views, controls, deployed=deployed)
+    _need(audit.input_id == inputs and len(audit.controls) == 1 and audit.take("acceptance_stop")["reason"] == STOP)
     last = Path(views[-1]["frame"])
-    result = settlement(rec, last, initial)
-    return dict(run=run, source=claim["source"], report=summary["report_sha256"], events=summary["events_sha256"],
-                display=[first["logical_display_id"], str(first["physical_display_id"])], initial=initial,
-                ground_frames=audit.hashes, settlement=campaign.digest(last), result=result), last
+    result = settlement(rec, last, initial, deployed=deployed)
+    evidence = dict(run=run, source=claim["source"], report=summary["report_sha256"], events=summary["events_sha256"],
+                    display=[first["logical_display_id"], str(first["physical_display_id"])], initial=initial,
+                    ground_frames=audit.hashes, settlement=campaign.digest(last), result=result)
+    if deployed:
+        evidence.update(stage=stage, deployments=17, claim=campaign.digest(root/f"replacement-{previous}.json"),
+                        retest=campaign.digest(matches[0]))
+    return evidence, last
 
 
 class ReconnectSession(GameSession):
@@ -280,6 +365,7 @@ def run(path, reviewed, *, live, check_ledger, stage="recover-idle"):
         if stage == "recover-idle":
             _need(not any((folder/name).exists() for name in ("idle-intent.json", "idle-returned.json")))
         evidence, last = battle_proof(root, reviewed)
+        _need(not defense or "deployments" not in evidence)
         evidence.update(pending=marker, recovery_source=checks["fingerprint"])
         reference = image_at(last)
         if defense:

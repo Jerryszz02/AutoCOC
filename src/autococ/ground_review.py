@@ -163,19 +163,21 @@ def support_sequence(root, run, metrics, views, controls):
     return audit.hashes
 
 
-def support_prefix(root, run, metrics, views, controls):
+def support_prefix(root, run, metrics, views, controls, *, deployed=False):
     """Verify only the attack prefix. The caller must check the remaining controls."""
     deploy = metrics["deployment"]
     spent = len(deploy["actions"])
-    require(spent in (4, 5) and deploy["verified"] is False and deploy["completed"] is False
+    require((spent == 6 if deployed else spent in (4, 5))
+            and deploy["verified"] is deployed and deploy["completed"] is deployed
+            and (not deployed or battle._verified_observations(deploy))
             and "support_ground" not in deploy and "wizard_ground" not in deploy
             and battle._batch_receipts(deploy, battle.BATCHES[:spent]) and deploy["funnel"] == "timeout"
             and 0 <= deploy["decision_sec"] < deploy["decision_window_sec"] <= 25
             and deploy["first_input_remaining_sec"] > 1.5)
-    audit, scout, zoom, edge = ground_opening(root, run, metrics, deepcopy(views), controls)
+    audit, scout, zoom, edge = ground_opening(root, run, metrics, deepcopy(views), controls, deployed=deployed)
     session, before, cards, names = _through_flanks(audit, deploy, scout, zoom, edge, continued=True)
     history = []
-    for number in range(3, spent+2):
+    for number in range(3, spent+1 if deployed else spent+2):
         index, old, new, positions = battle.BATCHES[number-1]
         card = cards[index]
         points = [deploy["line"][i] for i in positions]
@@ -209,7 +211,8 @@ def support_prefix(root, run, metrics, views, controls):
         _consumption(audit, deploy, card, number, before, after)
         history = [before, after]
         before = after
-    require(False)
+    require(deployed and next(names, None) is None)
+    return audit
 
 
 def check_support(root, run, deploy, events):

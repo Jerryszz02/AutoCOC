@@ -507,27 +507,32 @@ def scout_sequence(root, run, metrics, views, controls):
     return _sequence(root, run, metrics, views, controls, opening=False)
 
 
-def ground_opening(root, run, metrics, views, controls):
+def ground_opening(root, run, metrics, views, controls, *, deployed=False):
     """Leave the remaining receipts to the ground reviewer after the last selection."""
-    require(metrics["deployment_error"] == GROUND_VETO)
+    if deployed:
+        require("deployment_error" not in metrics and metrics["deployment"]["completed"] is True
+                and metrics["deployment"]["verified"] is True and battle._verified_batches(metrics["deployment"]))
+    else:
+        require(metrics["deployment_error"] == GROUND_VETO)
     return _sequence(root, run, metrics, views, controls, opening=True)
 
 
 def _sequence(root, run, metrics, views, controls, *, opening):
     searches = metrics["searches"]
     deployment = metrics["deployment"]
-    clock = metrics["deployment_error"] == MISSING_CLOCK
-    heading = metrics["deployment_error"] == HEADER_CHANGED
-    disputed = metrics["deployment_error"] == AMOUNT_DISPUTE
-    invalid = metrics["deployment_error"] == BAD_REPLY
-    late = metrics["deployment_error"] == ZOOM_DEADLINE
-    screened_last = metrics["deployment_error"] == SEARCH_LIMIT
+    error = metrics.get("deployment_error")
+    clock = error == MISSING_CLOCK
+    heading = error == HEADER_CHANGED
+    disputed = error == AMOUNT_DISPUTE
+    invalid = error == BAD_REPLY
+    late = error == ZOOM_DEADLINE
+    screened_last = error == SEARCH_LIMIT
     if screened_last:
         require(not opening and len(searches) == 2 and "selected_target" not in metrics
                 and metrics["next_search_cost_unconfirmed"] is False)
     terminal = clock or heading or disputed or opening or invalid or late or screened_last
     expired = not terminal and len(searches) == 1
-    require((terminal or metrics["deployment_error"] in {NO_LINE, MODEL_SKIP})
+    require((terminal or error in {NO_LINE, MODEL_SKIP})
             and len(searches) in (1, 2))
     require(bool(metrics.get("preflight_retry_error")) == expired)
     filtered = int(filtered_first(metrics))
