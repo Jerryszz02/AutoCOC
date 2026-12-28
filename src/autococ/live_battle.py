@@ -26,11 +26,13 @@ EXTRA = ((5, 565, "dragon_duke", 1), (6, 662, "grand_warden", 1),
          (8, 856, "archer_queen", 1), (9, 964, "totem_spell", 9))
 
 
-def portrait(im, name, x):
+def portrait(im, name, x, *, selected=False):
     path = ROOT/"assets/catalogs/units"/(name+"_battle_18_647_2.png")
     template = cv2.imread(str(path))
     require(template is not None, "Missing portrait")
-    scores = cv2.matchTemplate(im[610:688,x-42:x+42], template, cv2.TM_CCOEFF_NORMED)
+    if selected:
+        template = cv2.resize(template, None, fx=1.08, fy=1.08, interpolation=cv2.INTER_CUBIC)
+    scores = cv2.matchTemplate(im[600:695,x-42:x+42], template, cv2.TM_CCOEFF_NORMED)
     return cv2.minMaxLoc(scores)[1]
 
 
@@ -232,7 +234,9 @@ class Battle:
         if (command.kind=="select")==after and selected_card_bbox(frame.screenshot_path,slot["bbox"]) is None:
             return False
         if card.kind=="hero":
-            return portrait(image,card.unit,x)>.86
+            outlined = (command.kind == "select") == after
+            return max(portrait(image, card.unit, x),
+                       portrait(image, card.unit, x, selected=outlined)) >= .94
         expected = self.remaining[card.unit] - int(after and command.kind!="select")
         count = read_stack(frame,slot,self.s.recognizer)
         if count!=expected:

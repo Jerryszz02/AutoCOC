@@ -58,6 +58,34 @@ def amounts(obs):
     return result
 
 
+def private_rows(rows):
+    """Remove player identifiers from the excluded HUD before constructing a ticket.
+
+    The top 96 rows never enter the cell grid. A tag marker wholly inside the
+    player name strip is private by construction. All other safety vetoes apply.
+    """
+    from .deepseek_images import _SENSITIVE
+    safe = []
+    for box, text in rows:
+        if (not isinstance(box, (list, tuple)) or len(box) != 4 or not isinstance(text, str)
+                or not all(type(x) is int for x in box)):
+            raise ScoutRedactionError("Invalid OCR box")
+        l, t, r, b = box
+        if not (0 <= l < r <= 1280 and 0 <= t < b <= 720):
+            raise ScoutRedactionError("Unbounded OCR box")
+        compact = "".join(text.split())
+        if 45 <= l < r <= 320 and 8 <= t < b <= 65:
+            if _SENSITIVE.search(re.sub("[#＃@＠]", "", compact)):
+                raise ScoutRedactionError("Unsafe header")
+            continue
+        if b <= 96:
+            check_scout([(box, compact)])
+            continue
+        safe.append((tuple(box), compact))
+    check_scout(safe)
+    return safe
+
+
 def diagram(path, digest, rows, grid, loot):
     """Remove HUD and text before aggregating a 12px cell into a palette index.
 

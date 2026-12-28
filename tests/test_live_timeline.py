@@ -227,3 +227,56 @@ def test_hero_state_needs_enclosed_health_bar_and_portrait():
     assert hero_status(im, 540) == "used"
     im[574:585, 505:575] = 255
     assert hero_status(im, 540) == "unknown"
+
+
+def test_live_timer_ignores_background_but_rejects_dimming_and_missing_exit():
+    import numpy as np
+    from autococ.battle_vision import BattleObserver
+    from unittest.mock import Mock
+    observer = BattleObserver(Mock())
+    timer = np.zeros((32, 144, 3), np.uint8)
+    timer[8:24, 7:137:3] = [212, 213, 254]
+    end = np.arange(32*32*3, dtype=np.uint8).reshape(32, 32, 3)
+    observer.anchors["battle"] = [((553, 9, 697, 41), timer), ((25, 500, 57, 532), end)]
+    image = np.zeros((720, 1280, 3), np.uint8)
+    image[9:41, 553:697] = timer
+    image[500:532, 25:57] = end
+    image[9:14, 553:697] = 250
+    assert observer.guard(image) is None
+    assert observer.guard(image, timer_text=True)[0] == "battle"
+    dim = image.copy()
+    dim[9:41, 553:697] //= 2
+    assert observer.guard(dim, timer_text=True) is None
+    image[500:532, 25:57] = 0
+    assert observer.guard(image, timer_text=True) is None
+
+
+
+def test_chest_gate_rejects_other_versions_and_unbound_claim():
+    from types import SimpleNamespace
+    from autococ.timeline_rewards import claim, finish, identify
+    unbound = SimpleNamespace(scene="unknown", observations={"buttons": [{"name": "pay"}]})
+    assert identify(unbound) is None
+    with pytest.raises(FlowError):
+        claim(unbound)
+    with pytest.raises(FlowError):
+        finish(SimpleNamespace(client_version="18.647.2"), unbound, [])
+
+
+def test_claim_offer_rejected_before_button_match(tmp_path):
+    from autococ.battle_rewards import observe_battle_reward_claim
+    for text in ("购买", "充值", "支付", "另一个设备正在连接这个村庄"):
+        assert observe_battle_reward_claim(
+            tmp_path / "offer.png", [dict(text=text)], client_version="19.32.21") is None
+
+
+
+def test_exclude_header_before_ticket_keep_vetoes():
+    from autococ.timeline_protocol import private_rows
+    anchor = ((990, 480, 1110, 524), "下一个")
+    assert private_rows([((63, 38, 198, 62), "#private"), anchor]) == [anchor]
+    for box, text in [((63, 38, 198, 62), "支付"), ((63, 38, 198, 62), "验证码"),
+                      ((63, 38, 198, 101), "#private"), ((67, 102, 198, 125), "@name"),
+                      ((0, 0, 1900, 900), "large"), (None, "unbounded")]:
+        with pytest.raises(ValueError):
+            private_rows([(box, text), anchor])

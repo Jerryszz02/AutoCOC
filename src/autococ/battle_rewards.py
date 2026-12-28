@@ -97,7 +97,8 @@ def _button(name: str, text: str, bbox: tuple[int, int, int, int], confidence: f
 def observe_battle_reward_claim(frame_path: str | Path, ocr: list[dict], *,
                                 client_version: str, baseline_resolution: tuple[int, int] = BASELINE) -> dict | None:
     """Require full real result anchors and the single green chest claim control."""
-    image = _image(frame_path, client_version, baseline_resolution, ocr)
+    image = _image(frame_path, client_version, baseline_resolution, ocr,
+                   versions=(CLIENT_VERSION, "19.32.21"))
     if image is None:
         return None
     results = {name: _exact(ocr, text, (545, 175, 745, 260))
@@ -126,8 +127,12 @@ def observe_battle_reward_claim(frame_path: str | Path, ocr: list[dict], *,
             (result == "defeat" and int(re.sub(r"\D", "", percentages[0]["text"])) >= 50)):
         return None
     score = _score(image, "battle_reward_claim_button", (530, 585, 755, 655))
-    if score < .97:
+    if score < (.99 if client_version == "19.32.21" else .97):
         return None
+    if client_version == "19.32.21":
+        from .campaign_recovery import UNSAFE
+        if re.search(UNSAFE, "".join("".join(row["text"].split()) for row in ocr)):
+            return None
     claim = anchors["claim"]
     bbox = tuple(claim["bbox"])
     return {"surface": "battle_reward_claim_settlement", "result": result,

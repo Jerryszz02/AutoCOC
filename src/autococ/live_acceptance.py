@@ -37,6 +37,7 @@ def connect(config, adb, serial, directory, **options):
     session = LiveSession.connect(config, reader.adb, reader.serial, directory, **options)
     try:
         session.live_timeline = config.hybrid_ai.battle_enabled
+        session.recognizer.live_timeline = session.live_timeline
         session.reader = reader
         session.reference = reference_home()
         session.check_device()

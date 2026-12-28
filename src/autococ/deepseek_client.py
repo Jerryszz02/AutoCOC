@@ -193,11 +193,14 @@ class DeepSeekClient:
         return self._start("battle", image_path, request_id, deadline, (directions, zones))
 
     def start_timeline(self, scout, frame):
-        from .timeline_protocol import amounts
+        from .timeline_protocol import amounts, private_rows
         if (self._session is None or self._session.last_snapshot is not frame
                 or not self.config.strict_scout_names or scout.view != frame.observations.get("scout_sha256")):
             raise FlowError("Timeline requires a current private scout")
-        rows = [(row["bbox"], "".join(row["text"].split())) for row in frame.observations["ocr"]]
+        try:
+            rows = private_rows([(r.get("bbox"), r["text"]) for r in frame.observations["ocr"]])
+        except ValueError:
+            raise FlowError("Sensitive or missing scout evidence") from None
         return self._start("battle", frame.screenshot_path, scout.opponent, scout.deadline,
                            (scout, rows, amounts(frame.observations)))
 
@@ -228,7 +231,13 @@ class DeepSeekClient:
                 from .deepseek_images import check_scout
                 obs = frame.observations
                 try:
-                    check_scout([(r.get("bbox"), r["text"]) for r in obs.get("ocr", ())])
+                    rows = [(r.get("bbox"), r["text"]) for r in obs.get("ocr", ())]
+                    if len(args) == 3:
+                        from .timeline_protocol import private_rows
+                        if args[1] != private_rows(rows):
+                            raise ValueError("Changed scout crop")
+                    else:
+                        check_scout(rows)
                 except ValueError:
                     raise FlowError("Sensitive or missing scout evidence") from None
                 if (not .8 <= frame.confidence <= 1 or obs.get("resource_source") != "enemy_available"

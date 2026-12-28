@@ -429,7 +429,8 @@ class ScreenshotRecognizer:
                 scene, confidence, reasons = SCENE_POPUP, .95, ["current_ore_inventory_verified"]
         battle_reward_claim = None
         battle_reward = None
-        if (self.client_version == "18.647.2" and not account_claim_visible
+        if ((self.client_version == "18.647.2" or self.client_version == "19.32.21"
+             and getattr(self, "live_timeline", False) is True) and not account_claim_visible
                 and account_in_use is None and scene == SCENE_UNKNOWN):
             from .battle_rewards import observe_battle_reward_claim, observe_battle_chest
             current_ocr = [asdict(item) for item in texts]
