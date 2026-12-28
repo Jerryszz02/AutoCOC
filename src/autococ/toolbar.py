@@ -88,6 +88,39 @@ def _aligned_slots(image, slots, headers):
         yield s
 
 
+def missing_stack(native, slot, texts, line_reader, threshold):
+    """Double-read an empty header on an independently recognized idle troop."""
+    proof = slot["evidence"]
+    if (slot["kind"] != "troop" or slot["source"] != "army" or not slot["unit_id"]
+            or slot["count"] is not None or proof.get("count") or proof.get("header_conflict")
+            or proof.get("selection_outline") is not False or not .97 <= (slot["confidence"] or 0) <= 1
+            or not proof["identity"].get("version_verified") or native.shape != (1440, 2560, 3)
+            or not callable(line_reader)):
+        return None
+    x, _ = slot["point"]
+    l, t, r, b = slot["bbox"]
+    if (not (110 <= x <= 500 and 593 <= t <= 597 and 708 <= b <= 714 and 86 <= r-l <= 92)
+            or any(row.bbox and row.bbox[0] < r and row.bbox[2] > l
+                   and row.bbox[1] < 622 and row.bbox[3] > 595 for row in texts)):
+        return None
+    reads = []
+    for top, bottom, left in ((593, 620, -5), (591, 624, -14), (593, 621, -1)):
+        try:
+            lines = line_reader(native[2*top:2*bottom, 2*(x+left):2*(x+48)])
+        except OCRError:
+            return None
+        if len(lines) != 1 or not threshold <= lines[0].confidence <= 1:
+            continue
+        match = re.fullmatch(r"[xX×]([1-9][0-9]?)", lines[0].text)
+        if not match:
+            return None
+        reads.append((int(match[1]), lines[0].confidence))
+    if len(reads) < 2 or len({n for n, _ in reads}) != 1:
+        return None
+    return dict(text="x" + str(reads[0][0]), count=reads[0][0], confidence=min(c for _, c in reads),
+                bbox=(x-14, 591, x+48, 624), method="native_header", reads=reads)
+
+
 def fuse_toolbar(image, texts, slots, version, *, line_reader=None, threshold=.9):
     """No expected units/counts as input. Return original observations on ambiguity."""
     troops = [s for s in slots if s["kind"] == "troop"]

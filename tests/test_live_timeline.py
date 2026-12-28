@@ -322,9 +322,10 @@ def test_transient_shift_requires_acknowledged_effect_and_stationary_reread(monk
     battle.check = Mock(return_value=True)
     monkeypatch.setattr(mod, "_clear_view", lambda f: None)
     shake = mod._TransientShift("shake")
-    monkeypatch.setattr(mod, "_motion", Mock(side_effect=[shake, True, shake, shake, shake]))
+    monkeypatch.setattr(mod, "_motion", Mock(side_effect=[shake, shake, True, shake, shake, shake, shake]))
     assert battle.observe(True, effect=Mock()) == frame
-    assert session.observe.call_count == 2
+    assert session.observe.call_count == 3
+    assert battle.check.call_count == 2
     with pytest.raises(FlowError):
         battle.observe(True, effect=Mock())
     battle.check.return_value = False
@@ -401,7 +402,7 @@ def test_before_action_rechecks_only_small_transient_shift(monkeypatch):
     battle.zero = 123
     command, stable = Mock(), Mock()
     shake = mod._TransientShift("shake")
-    battle.observe = Mock(side_effect=[shake, stable, shake, shake, FlowError("moved"), shake])
+    battle.observe = Mock(side_effect=[shake, shake, stable, shake, shake, shake, FlowError("moved"), shake])
     monkeypatch.setattr(mod.time, "sleep", lambda seconds: None)
     assert battle.before_action(command) is stable
     with pytest.raises(mod._TransientShift):
@@ -411,7 +412,7 @@ def test_before_action_rechecks_only_small_transient_shift(monkeypatch):
     battle.zero = None
     with pytest.raises(mod._TransientShift):
         battle.before_action(command)
-    assert session.event.call_count == 2
+    assert session.event.call_count == 4
     session.frozen_battle_tap.assert_not_called()
 
 @pytest.mark.parametrize("case", ["safe", "pending", "changed", "duplicate", "unverified"])
@@ -534,3 +535,33 @@ def test_interrupted_comparison_keeps_the_match_but_not_unplayed_searches():
     assert comparison_outcome(dict(loss, damage=0, engaged=True), proof)
     assert not comparison_outcome(dict(loss, paid_inputs=2), proof)
     assert not comparison_outcome(dict(loss, damage=None), proof)
+
+
+def test_calendar_jitter_is_only_for_matching_stationary_rows():
+    from autococ.live_acceptance import same_list
+    from autococ.local_navigation import Page
+    first = Page("list", signature=(("A", 276), ("B", 491)))
+    assert same_list(first, Page("list", signature=(("A", 275), ("B", 491))))
+    assert not same_list(first, Page("list", signature=(("A", 274), ("B", 491))))
+    assert not same_list(first, Page("list", signature=(("A", 276), ("C", 491))))
+    assert not same_list(first, Page("open", signature=first.signature))
+    assert not same_list(Page("list"), Page("list"))
+
+
+@pytest.mark.parametrize("case", ["empty", "conflict", "weak", "selected", "occupied", "version", "clan"])
+def test_header_reread_requires_clear_idle_card_and_matching_native_digits(case):
+    import numpy as np
+    from autococ.ocr import OCRText
+    from autococ.toolbar import missing_stack
+    slot = dict(unit_id="wizard", kind="troop", point=[350, 653], count=None, confidence=.98,
+                source="clan" if case == "clan" else "army", bbox=[306, 595, 394, 711],
+                evidence=dict(identity=dict(version_verified=case != "version"),
+                              selection_outline=case == "selected"))
+    texts = [OCRText("x1", .98, (352, 596, 387, 621))] if case == "occupied" else []
+    lines = iter([OCRText("x2", .98, None), OCRText("x2", .87 if case == "weak" else .99, None),
+                  OCRText("x1" if case == "conflict" else "x2", .83 if case == "weak" else .96, None)])
+    reading = missing_stack(np.zeros((1440, 2560, 3), np.uint8), slot, texts, lambda _: [next(lines)], .9)
+    if case == "empty":
+        assert reading["count"] == 2
+    else:
+        assert reading is None

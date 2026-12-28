@@ -132,10 +132,28 @@ def recognize_earned_stars(image, *, client_version=None, percentage=None) -> di
             return result
     elif not 1 <= len(large) <= (2 if percentage >= 50 else 1):
         return result
+    edge_noise = False
     for shape in shapes:
         left, top, right, bottom = shape["bbox_at_1280x720"]
         if shape["area"] < 4000 and (shape["verified"] or max(right - left, bottom - top) >= 80):
-            return result
+            # A shaded background can touch the top of the star ROI.
+            # Never strip an interior fragment or infer a star from damage.
+            if (percentage >= 100 or len(large) != 1 or not large[0]["verified"]
+                    or shape["verified"] or top != 20 or shape["area"] >= 2600
+                    or left < 540 or right > 830 or bottom > 140):
+                return result
+            edge_noise = True
+    if edge_noise:
+        for patch in (image[56:78, 613:666], image[130:165, 739:784]):
+            if (patch.max(axis=2) < 150).mean() < .95:
+                return result
+        for level in (205, 220):
+            check = _count_silhouettes(image, level)
+            if check["count"] != 1 or len(check["evidence"]["shapes"]) != 1:
+                return result
+            box = check["evidence"]["shapes"][0]["bbox_at_1280x720"]
+            if any(abs(a-b) > 5 for a, b in zip(box, (458, 88, 583, 203))):
+                return result
     low, high = (195, 210) if percentage == 100 else (175, 195)
     foreground = _count_silhouettes(image, low)
     bright = _count_silhouettes(image, high)
@@ -154,7 +172,8 @@ def recognize_earned_stars(image, *, client_version=None, percentage=None) -> di
                 or any(abs(a - b) > 3 for a, b in zip(bounds, second["bbox_at_1280x720"]))
                 or abs(first["area"] - second["area"]) > .05 * first["area"]):
             return result
-    foreground["evidence"].update(brightness_checks=[low, high], bright_shapes=ordered(bright),
+    foreground["evidence"].update(brightness_checks=[low, high] + ([205, 220] if edge_noise else []),
+                                  bright_shapes=ordered(bright),
                                   initial_shapes=shapes)
     return foreground
 

@@ -3083,6 +3083,14 @@ class ScreenshotRecognizer:
                 slots[-1]["evidence"]["selection_outline"] = any(
                     abs(cv2.boundingRect(c)[0]-box[0]) <= 3 and cv2.boundingRect(c)[3] >= 105
                     and abs(cv2.boundingRect(c)[2]-(box[2]-box[0])) <= 4 for c in outlines)
+            if (getattr(self, "live_timeline", False) is True and self.client_version == "19.32.21"
+                    and tuple(self.baseline_resolution) == (1280, 720) and not counts
+                    and kind == "troop" and scene in {SCENE_ENEMY_VILLAGE, SCENE_BATTLE}):
+                from .toolbar import missing_stack
+                header = missing_stack(original, slots[-1], texts, line_reader, threshold)
+                if header:
+                    slots[-1]["count"] = header["count"]
+                    slots[-1]["evidence"]["count"] = dict(header, frame=str(path))
             if box in spent_neighbors:
                 slots[-1]["evidence"]["spent_left_neighbor"] = spent_neighbors[box]
         if scene == SCENE_ENEMY_VILLAGE and tuple(self.baseline_resolution) == (1280, 720):

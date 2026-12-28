@@ -1,6 +1,6 @@
 # 本地状态机与固定计划的验收表
 
-2026-12-28 · **[已有离线验证](../offline-replay.md)，尚未执行新版实机验收** · [逐日排期](development-roadmap.md) · [设计](technical-design.md) · [规划索引](README.md)
+2026-12-29 · **[实机记录与限制](../live-timeline.md)** · [离线回放](../offline-replay.md) · [逐日排期](development-roadmap.md) · [设计](technical-design.md) · [规划索引](README.md)
 
 目标是证明正常动作能完成、危险动作不会误触、战斗按原计划执行，最后再评价收益。旧版 2/4 场通过的结果继续保留。新版验收另设批次和协议版本，沿用原账户总预算、原始凭据和未决保护，不把旧的两场拼入新批，也不从旧第三场继续。
 

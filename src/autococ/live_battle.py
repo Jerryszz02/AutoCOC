@@ -272,7 +272,7 @@ class Battle:
         self.current = self.observe(False)
         self.bound_at = time.monotonic()
 
-    def observe(self, active, *, opening=False, effect=None):
+    def observe(self, active, *, opening=False, effect=None, rereads=2):
         frame = self.s.observe("timeline-hud",purpose="battle_hud")
         self.log["evidence"].append(str(frame.screenshot_path))
         transitioning = (opening and active and self.zero is not None
@@ -287,13 +287,13 @@ class Battle:
         except _TransientShift:
             # The command is already acknowledged. A new capture can confirm
             # camera recovery, never replace a contradictory slot observation.
-            if effect is None or not active:
+            if effect is None or not active or rereads <= 0:
                 raise
             self.current = frame
             require(self.check(effect, True), "Unconfirmed effect during camera shake")
             self.s.event("timeline_camera_reread", action=effect.action_id)
             time.sleep(.12)
-            return self.observe(True)
+            return self.observe(True, effect=effect, rereads=rereads - 1)
         if (not active or transitioning) and frame.observations.get("recognition_scope")=="full":
             require(amounts(self.base.observations)==amounts(frame.observations), "Opponent changed")
         if transitioning:
@@ -327,16 +327,15 @@ class Battle:
         return True
 
     def before_action(self, command):
-        try:
-            return self.observe(self.zero is not None)
-        except _TransientShift:
-            if self.zero is None:
-                raise
-            # No input yet. The next frame must pass the original alignment,
-            # card and deadline checks before any action can be issued.
-            self.s.event("timeline_before_reread", action=command.action_id)
-            time.sleep(.12)
-            return self.observe(True)
+        for attempt in range(3):
+            try:
+                return self.observe(self.zero is not None)
+            except _TransientShift:
+                if self.zero is None or attempt == 2:
+                    raise
+                # Rereads never extend the input deadline or replay a command.
+                self.s.event("timeline_before_reread", action=command.action_id)
+                time.sleep(.12)
 
     def action(self, command, at):
         s = self.s

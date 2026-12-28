@@ -50,7 +50,17 @@ def connect(config, adb, serial, directory, **options):
         raise
 
 
+def same_list(first, current):
+    """Allow a pixel of header jitter only for leaving a stationary calendar."""
+    return (first is not None and first.name == current.name == "list"
+            and bool(first.signature) and len(first.signature) == len(current.signature)
+            and all(a == b and abs(y - z) <= 1
+                    for (a, y), (b, z) in zip(first.signature, current.signature)))
+
+
 def walk(session, route, *, continuation=None):
+    stationary = None
+    count = 0
     nav = Navigation(route)
     initial = continuation
     calendar = Navigator(session, None, [])
@@ -64,13 +74,17 @@ def walk(session, route, *, continuation=None):
         if initial is None:
             require(page.name == "home", "Walk requires confirmed Home")
             initial = inventory(frame)
+        if same_list(stationary, page):
+            count += 1
+        else:
+            stationary, count = page, 1
+        intent = nav.step(page, frame.observations["observed_at_monotonic"])
         if (route == "games" and nav.phase == "events" and page.name == "list"
-                and page == nav.previous and nav.repeats >= 2):
+                and count >= 3 and intent is None):
             session.event("games_not_found", distinct_screens=len(nav.rows))
             session.back(calendar.anchored(frame), reason="Leave stable end of event list")
             frame = session.wait_for({"village"}, timeout_sec=25, label="calendar-return")
             break
-        intent = nav.step(page, frame.observations["observed_at_monotonic"])
         if intent and route == "games" and page.name != "home":
             frame = calendar.anchored(frame)
         if intent:
