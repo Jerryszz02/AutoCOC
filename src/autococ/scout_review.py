@@ -15,6 +15,8 @@ from .campaign_frames import frame_directory
 from .combat import _candidate_changed, _unverified_scout_amount
 from .config import BattleConfig, OCRConfig
 from .hybrid_acceptance import Refused
+from .images import read_frame
+from .ocr import OCRText
 from .prepared_battle import _remaining_seconds
 from .routine_config import ResourceFilter
 from .scene import SceneSnapshot
@@ -258,10 +260,67 @@ def _retry_frame(audit, first, scout, previous, frames):
     return retry
 
 
-def _check_amount(weak, confirmed):
+def _dark_prefix(reader, weak, confirmed, scout, rejected):
+    """Corroborate an unused four-digit row with trailing punctuation in the binary view only."""
+    raw = weak.observations["resource_evidence"]["dark_elixir"]
+    original = raw["original"]
+    value = confirmed.observations["resources"]["dark_elixir"]
+    digits = str(value)
+    box = tuple(original["bbox"])
+    l, t, r, b = box
+    require(type(value) is int and 1000 <= value <= 9999
+            and weak.observations["resources"]["dark_elixir"] is None
+            and raw["source"] == rejected["source"] == "unverified_scout_amount"
+            and original["source"] == rejected["original"]["source"] == "adjacent_row"
+            and original["text"] == rejected["original"]["text"] == digits
+            and .98 <= original["confidence"] == rejected["original"]["confidence"] <= 1
+            and box == tuple(rejected["original"]["bbox"])
+            and 60 <= l <= 66 and 168 <= t <= 173 and 120 <= r <= 144 and 194 <= b <= 200)
+    frames = (weak, confirmed, scout)
+    require(len({f.screenshot_path for f in frames}) == 3
+            and _remaining_seconds(weak) > _remaining_seconds(confirmed) > _remaining_seconds(scout) > 0
+            and tuple(rejected["resource_icon"]["bbox_at_1280x720"]) == (35, 170, 58, 195)
+            and .9 <= rejected["resource_icon"]["confidence"] <= 1)
+    mask, reads = None, []
+    for frame in frames:
+        info = frame.observations
+        proof = info["resource_evidence"]["dark_elixir"]
+        icon = proof["resource_icon"]
+        require(icon["bbox_at_1280x720"] == [35, 170, 58, 195] and .9 <= icon["confidence"] <= 1
+                and info["resource_source"] == "enemy_available")
+        image = read_frame(frame.screenshot_path)
+        require(image is not None and image.shape == (1440, 2560, 3))
+        patch = image[2*t:2*b, 2*l:2*r]
+        ink = (patch.min(axis=2) > 195).astype("uint8") * 255
+        if frame is weak:
+            # Never strip a character to form a number. Verify the defect, then require
+            # two fixed, tighter crops to independently read all four intact glyphs.
+            colour, binary = [reader.provider.recognize_line_image(x) for x in (patch, ink)]
+            require(len(colour) == len(binary) == 1 and colour[0].text == digits
+                    and binary[0].text in (digits+".", digits+",")
+                    and all(.98 <= row.confidence <= 1 for row in (colour[0], binary[0])))
+            mask = ink
+            insets = (1, 2)
+        else:
+            require(proof["source"] == "native_scout_amount" and proof["text"] == digits
+                    and tuple(proof["original"]["bbox"]) == box and proof["original"]["text"] == digits
+                    and info["resources"]["dark_elixir"] == value and not _unverified_scout_amount(frame)
+                    and len(proof["native_reads"]) == 2
+                    and all(row["digits"] == digits and .98 <= row["confidence"] <= 1 for row in proof["native_reads"])
+                    and (mask != ink).sum() <= 20)
+            insets = (0,)
+        for n in insets:
+            result = reader._confirm_scout_amount(image, (l+n, t+n, r-n, b-n),
+                                                  OCRText(digits, original["confidence"], box))
+            require(result is not None and result[0].text == digits and len(result[1]) == 2
+                    and all(row["digits"] == digits and .98 <= row["confidence"] <= 1 for row in result[1]))
+            if frame is weak:
+                reads.extend(result[1])
+    return value, dict(source="reviewed_dark_prefix", original=original, native_reads=reads)
+
+
+def _check_amount(weak, confirmed, *, later=None):
     """Re-read a rejected resource locally. Do not substitute it in the original observation."""
-    from .combat import _unverified_scout_amount
-    from .ocr import OCRText
     from .terrain import measure_cloud_cover
 
     info = weak.observations
@@ -274,6 +333,9 @@ def _check_amount(weak, confirmed):
     texts = [OCRText(item["text"], item["confidence"], tuple(item["bbox"])) for item in info["ocr"]]
     amounts, evidence = reader._enemy_resources(weak.screenshot_path, texts, (2560, 1440), scout=True)
     for key in ("gold", "elixir", "dark_elixir"):
+        if key == "dark_elixir" and later is not None and amounts[key] is None:
+            amounts[key], evidence[key] = _dark_prefix(reader, weak, confirmed, later, evidence[key])
+            continue
         require(type(amounts[key]) is int and amounts[key] >= 0
                 and amounts[key] == confirmed.observations["resources"][key])
         old = info["resource_evidence"][key]
@@ -456,7 +518,12 @@ def _sequence(root, run, metrics, views, controls, *, opening):
         prefix = _amount_prefix(audit)
         first, scout = [audit.scout(n) for n in names[:2]]
         for weak, after in zip(prefix, prefix[1:]+[first]):
-            _check_amount(weak, first)
+            dark = weak.observations.get("resource_evidence", {}).get("dark_elixir", {})
+            if (len(prefix) == 1 and not opening and metrics["deployment_error"] == NO_LINE
+                    and dark.get("source") == "unverified_scout_amount"):
+                _check_amount(weak, first, later=scout)
+            else:
+                _check_amount(weak, first)
             require(_remaining_seconds(weak) > _remaining_seconds(after) and battle._motion(weak, after))
         battle._same_opponent(scout, first)
         require(_remaining_seconds(first) > _remaining_seconds(scout) and battle._motion(first, scout, zoom=True))

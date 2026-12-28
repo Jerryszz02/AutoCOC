@@ -6,6 +6,67 @@ import pytest
 from autococ import scout_review as s
 
 
+@pytest.mark.parametrize("fault", ["", "comma", "changed_digit", "missing", "suffix", "embedded", "colour",
+                                   "low", "unverified", "unclear", "new_amount", "icon", "position", "timer",
+                                   "duplicate", "mask", "wrong_first", "wrong_last", "inset", "second_inset"])
+def test_dark_reread_only_corroborates_the_unused_prefix(monkeypatch, fault):
+    from copy import deepcopy
+    import numpy as np
+
+    digits, box = "4321", [63, 170, 134, 198]
+    icon = dict(bbox_at_1280x720=[35, 170, 58, 195], confidence=.93)
+    original = dict(source="adjacent_row", text=digits, bbox=box, confidence=.999)
+    sample = dict(digits=digits, confidence=.999)
+    raw = dict(source="unverified_scout_amount", original=original, resource_icon=icon)
+    valid = dict(raw, source="native_scout_amount", native_reads=[sample, sample], text=digits)
+    def frame(i, evidence, value):
+        return SimpleNamespace(screenshot_path=Path(f"{i}.png"), seconds=30-3*i, observations=dict(
+            resource_source="enemy_available", resources=dict(dark_elixir=value),
+            resource_evidence=dict(dark_elixir=deepcopy(evidence))))
+    weak = frame(1, raw, None)
+    first, last = frame(2, valid, 4321), frame(3, valid, 4321)
+    images = {f.screenshot_path: np.zeros((1440, 2560, 3), np.uint8) for f in (weak, first, last)}
+    monkeypatch.setattr(s, "read_frame", images.get)
+    monkeypatch.setattr(s, "_remaining_seconds", lambda f: f.seconds)
+    binary = dict(comma="4321,", changed_digit="4322.", missing="432.", suffix="4321x",
+                  embedded="43.21").get(fault, "4321.")
+    def read(patch):
+        text = binary if patch.ndim == 2 else ("3321" if fault == "colour" else digits)
+        return [SimpleNamespace(text=text, confidence=.97 if fault == "low" else .999)]
+    calls = []
+    def confirm(image, crop, item):
+        calls.append(crop)
+        if len(calls) == dict(inset=1, second_inset=2, wrong_first=3, wrong_last=4).get(fault):
+            return item, [sample, dict(sample, digits="4322")]
+        return item, [sample, sample]
+    reader = SimpleNamespace(provider=SimpleNamespace(recognize_line_image=read), _confirm_scout_amount=confirm)
+    if fault == "unverified":
+        last.observations["resource_evidence"]["dark_elixir"] = raw
+    if fault == "unclear":
+        first.observations["resource_evidence"]["dark_elixir"]["native_reads"] = [sample]
+    if fault == "new_amount":
+        last.observations["resources"]["dark_elixir"] = 4331
+    if fault == "icon":
+        raw["resource_icon"]["confidence"] = .8
+    if fault == "position":
+        first.observations["resource_evidence"]["dark_elixir"]["original"]["bbox"][0] += 4
+    if fault == "timer":
+        last.seconds = first.seconds
+    if fault == "duplicate":
+        last.screenshot_path = first.screenshot_path
+    if fault == "mask":
+        images[first.screenshot_path][350:360, 150:160] = 255
+    saved = deepcopy(weak.observations)
+    if fault in ("", "comma"):
+        amount, proof = s._dark_prefix(reader, weak, first, last, raw)
+        assert amount == 4321 and len(proof["native_reads"]) == 4
+        assert calls == [(64, 171, 133, 197), (65, 172, 132, 196), tuple(box), tuple(box)]
+    else:
+        with pytest.raises(s.Refused):
+            s._dark_prefix(reader, weak, first, last, raw)
+    assert weak.observations == saved
+
+
 def filtered_pair(tmp_path, monkeypatch, reason):
     """One local rejection, followed by one eligible candidate with the only model call."""
     metrics, views, controls = two_searches(
