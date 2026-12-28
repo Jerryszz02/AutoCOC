@@ -19,6 +19,8 @@ STAGES = tuple(f"chest-{n}" for n in range(4, 0, -1))
 RELOAD = "Reload verified idle interruption over settlement"
 STRIKE = "Strike verified free battle chest"
 CONTINUE = "Continue verified free ore result"
+POTION = "research_potion"
+CONTINUE_POTION = "Continue verified free research potion result"
 RESULT = "chest-continue"
 MAX_VIEWS = 8
 
@@ -192,8 +194,9 @@ def verify_input(folder, stage, evidence):
             _need(proof["remaining"] == int(stage[-1]) and proof["rarity"] == item["rarity"]
                   and proof["sha256"] == item["sha256"] and proof["button"] == obs["buttons"][0]
                   and proof["button"]["name"] == "strike_battle_chest" and point == [640, 390])
+    reason = CONTINUE_POTION if evidence.get("prize", {}).get("item") == POTION else CONTINUE
     _need(tap["frame"] == second["frame"] and tap["scene"] == scene and tap["point"] == point
-          and tap["reason"] == (RELOAD if reload else CONTINUE if stage == RESULT else STRIKE)
+          and tap["reason"] == (RELOAD if reload else reason if stage == RESULT else STRIKE)
           and returned["simulated"] is False
           and all((e["input_id"], e["operation"], e["display"], e["point"]) ==
                   (1, "tap", evidence["display"][0], [v*2 for v in point]) for e in (prepared, returned)))
@@ -318,11 +321,11 @@ def completed_result(folder, evidence, reference):
     return events[-1]["time"]
 
 
-def _ore_result(frame, reference=None):
-    """Classify the observed ore result only. The item is separate from battle loot."""
+def _result_surface(frame):
     obs = frame.observations
     rows = obs["ocr"]
     _need(frame.scene == "unknown" and not obs["buttons"] and len(rows) in (3, 4)
+          and not obs.get("repeated_pixels") and not (obs.get("cloud_cover") or {}).get("obscured")
           and tuple(obs["source_resolution"]) == (2560, 1440)
           and not any(obs.get(k) is not None for k in ("account_in_use", "event_panel", "event_reward_track",
                                                       "battle_reward", "battle_reward_claim", "surrender_dialog",
@@ -331,11 +334,8 @@ def _ore_result(frame, reference=None):
         # The same delayed chest footer can appear after the item reveal.
         # Its position and label are checked but it is never an input target.
         recovery._one(rows, "跳过", (1150, 620, 1230, 685))
-    title = recovery._one(rows, "璀璨矿石", (580, 180, 715, 250))
-    amount = recovery._one(rows, "[1-9][0-9]?", (600, 450, 700, 530))
     label = recovery._one(rows, "继续", (610, 610, 690, 655))
-    quantity = int("".join(amount["text"].split()))
-    _need(all(r["confidence"] >= .99 for r in (title, amount, label)))
+    _need(label["confidence"] >= .99)
     image = image_at(frame.screenshot_path)
     mask = cv2.inRange(cv2.cvtColor(image, cv2.COLOR_BGR2HSV), (30, 100, 100), (78, 255, 255))
     areas = [row for row in cv2.connectedComponentsWithStats(mask)[2][1:] if row[4] > 3500]
@@ -345,6 +345,17 @@ def _ore_result(frame, reference=None):
     shape = max(rewards._score(image, "battle_chest_continue", (555, top, 745, top+65))
                 for top in range(600, 605))
     _need(shape >= .90)
+    return image, rewards._button("continue_battle_reward", "继续", (610, 612, 690, 656), label["confidence"])
+
+
+def _ore_result(frame, reference=None):
+    """Classify the observed ore result only. The item is separate from battle loot."""
+    image, button = _result_surface(frame)
+    rows = frame.observations["ocr"]
+    title = recovery._one(rows, "璀璨矿石", (580, 180, 715, 250))
+    amount = recovery._one(rows, "[1-9][0-9]?", (600, 450, 700, 530))
+    quantity = int("".join(amount["text"].split()))
+    _need(all(r["confidence"] >= .99 for r in (title, amount)))
     if reference is not None:
         original, expected = reference
         _need(quantity == expected)
@@ -354,7 +365,38 @@ def _ore_result(frame, reference=None):
                                        cv2.TM_CCOEFF_NORMED)
             _need(cv2.minMaxLoc(scores)[1] >= threshold)
     return dict(item="glowy", amount=quantity, inventory_verified=False, sha256=campaign.digest(frame.screenshot_path),
-                button=rewards._button("continue_battle_reward", "继续", (610, 612, 690, 656), label["confidence"]))
+                button=button)
+
+
+def _potion_result(frame, reference=None):
+    """The blue information icon can read as a digit. It is never a quantity or a target."""
+    image, button = _result_surface(frame)
+    rows = frame.observations["ocr"]
+    title = recovery._one(rows, "研究药水", (580, 180, 715, 250))
+    info = [r for r in rows if rewards._box_in(r["bbox"], (703, 282, 740, 330))]
+    _need(.99 <= title["confidence"] <= 1 and len(info) == 1
+          and re.fullmatch("[1iI!l丨！]", info[0]["text"].strip()) and .8 <= info[0]["confidence"] <= 1)
+    icon = image[292:317, 710:735]
+    blue = cv2.inRange(cv2.cvtColor(icon, cv2.COLOR_BGR2HSV), (91, 110, 120), (128, 255, 255))
+    components = [tuple(row) for row in cv2.connectedComponentsWithStats(blue)[2][1:] if row[4] > 10]
+    strokes = sorted(tuple(row) for row in cv2.connectedComponentsWithStats(
+        (icon.min(axis=2) > 200).astype("uint8"))[2][1:] if row[4] >= 4)
+    _need(len(components) == 1 and components[0][:4] == (0, 0, 25, 25) and 455 <= components[0][4] <= 480
+          and len(strokes) == 2 and strokes[0][:4] == (10, 4, 5, 5) and strokes[1][:4] == (10, 11, 5, 9)
+          and 18 <= strokes[0][4] <= 24 and 38 <= strokes[1][4] <= 45)
+    bottle = cv2.cvtColor(image[282:438, 568:734], cv2.COLOR_BGR2HSV)
+    _need(3600 <= cv2.countNonZero(cv2.inRange(bottle, (15, 111, 111), (29, 255, 255))) <= 4500
+          and 3050 <= cv2.countNonZero(cv2.inRange(bottle, (150, 111, 111), (164, 255, 255))) <= 3700)
+    if reference is not None:
+        original, expected = reference
+        _need(expected == POTION)
+        for x, y, right, bottom, threshold in ((555, 603, 745, 668, .99), (560, 275, 709, 460, .95),
+                                              (700, 280, 743, 329, .97), (475, 170, 810, 255, .95)):
+            scores = cv2.matchTemplate(image[y-3:bottom+3, x-3:right+3], original[y:bottom, x:right],
+                                       cv2.TM_CCOEFF_NORMED)
+            _need(cv2.minMaxLoc(scores)[1] >= threshold)
+    return dict(item=POTION, amount=None, inventory_verified=False, sha256=campaign.digest(frame.screenshot_path),
+                button=button)
 
 
 def result_reference(folder, evidence):
@@ -363,16 +405,21 @@ def result_reference(folder, evidence):
     _need(path.resolve() == path and path.is_file() and intent["evidence"]["run"] == evidence["run"])
     reader = ScreenshotRecognizer(recovery.OCRConfig(max_side_len=1280))
     reader.client_version = "19.32.21"
-    item = _ore_result(reader.recognize(path))
+    frame = reader.recognize(path)
+    if (evidence.get("deployments") == 17 and any(r["text"].strip() == "研究药水" for r in frame.observations["ocr"])):
+        item = _potion_result(frame)
+    else:
+        item = _ore_result(frame)
     evidence["prize"] = item
-    return image_at(path), item["amount"]
+    return image_at(path), POTION if item["item"] == POTION else item["amount"]
 
 
 class ResultRecognizer(ScreenshotRecognizer):
     def recognize(self, path, **options):
         _need(self.client_version == "19.32.21")
         frame = super().recognize(path, **options)
-        proof = _ore_result(frame, self.reference)
+        check = _potion_result if self.reference[1] == POTION else _ore_result
+        proof = check(frame, self.reference)
         return SceneSnapshot("battle_reward", proof["button"]["confidence"], frame.screenshot_path,
                              dict(frame.observations, buttons=[proof["button"]], battle_reward=proof))
 
@@ -380,10 +427,14 @@ class ResultRecognizer(ScreenshotRecognizer):
 class ResultSession(recovery.ReconnectSession):
     def tap(self, snapshot, point, *, reason):
         proof = snapshot.observations["battle_reward"]
-        _need(snapshot is self.last_snapshot and snapshot.scene == "battle_reward" and reason == CONTINUE
+        expected = self.recognizer.reference[1]
+        _need(snapshot is self.last_snapshot and snapshot.scene == "battle_reward"
               and proof["sha256"] == campaign.digest(snapshot.screenshot_path)
-              and point == proof["button"]["point"] == [650, 634] and proof["item"] == "glowy"
-              and proof["amount"] == self.recognizer.reference[1])
+              and point == proof["button"]["point"] == [650, 634]
+              and ((expected == POTION and proof["item"] == POTION and proof["amount"] is None
+                    and reason == CONTINUE_POTION)
+                   or (type(expected) is int and proof["item"] == "glowy" and proof["amount"] == expected
+                       and reason == CONTINUE)))
         recovery.GameSession.tap(self, snapshot, point, reason=reason)
 
 
@@ -405,7 +456,7 @@ def continue_result(session, root, evidence, reference):
           and recovery.pending(root, run) == evidence["pending"])
     path = folder/f"{RESULT}-intent.json"
     _save(path, dict(evidence=evidence, session=session.directory.name, frames=frames))
-    session.tap(frame, frames[1]["point"], reason=CONTINUE)
+    session.tap(frame, frames[1]["point"], reason=CONTINUE_POTION if reference[1] == POTION else CONTINUE)
     _need(session.action_count == 1 and not session._uncertain_input and recovery.pending(root, run) == evidence["pending"])
     _save(folder/f"{RESULT}-returned.json", dict(intent=campaign.digest(path), events=campaign.digest(session.events_path)))
     for i in range(2):

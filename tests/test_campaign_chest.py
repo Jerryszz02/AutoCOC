@@ -312,3 +312,82 @@ def test_only_same_ore_result_can_continue(frame, monkeypatch, issue):
         frame.observations["account_in_use"] = {}
     with pytest.raises(FlowError):
         b._ore_result(frame, (original, 30))
+
+
+@pytest.mark.parametrize("fault", ["", "symbol", "number", "fee", "use", "choice", "wrong", "title", "weak",
+                                   "hint", "shape", "badge", "icon", "colour", "moved", "changed", "reference",
+                                   "repeat", "covered", "dialog", "extra", "template", "duplicate", "missing"])
+def test_potion_continuation_only_accepts_the_same_bottle_and_information_icon(frame, monkeypatch, fault):
+    import cv2
+    import numpy as np
+
+    image = np.random.default_rng(23).integers(20, 90, (720, 1280, 3), dtype=np.uint8)
+    image[605:663, 559:741] = [10, 240, 50]
+    image[620:645, 636:665] = 235
+    colour = lambda h: cv2.cvtColor(np.array([[[h, 200, 220]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    image[313:393, 590:640] = colour(22)
+    image[320:388, 651:701] = colour(156)
+    badge = image[292:317, 710:735]
+    badge[:] = colour(102)
+    for y in (0, 20):
+        for x in (0, 20):
+            badge[y:y+5, x:x+5] = 0
+    badge[4:9, 10:15] = 255
+    badge[4, 10:14] = 0
+    badge[11:20, 10:15] = 255
+    original = image.copy()
+    monkeypatch.setattr(b, "image_at", lambda path: image)
+    rows = [dict(text="研究药水", confidence=.999, bbox=[604, 198, 695, 232]),
+            dict(text="i", confidence=.99, bbox=[712, 292, 732, 318]),
+            dict(text="继续", confidence=1., bbox=[627, 620, 672, 650])]
+    frame.observations["ocr"] = rows
+    reference = (original, b.POTION)
+    if fault == "symbol":
+        rows[1]["text"] = "!"
+    if fault == "number":
+        rows[1].update(text="1", confidence=.81)
+    if fault in ("", "symbol", "number"):
+        result = b._potion_result(frame, reference)
+        assert result["button"]["point"] == [650, 634] and result["item"] == b.POTION
+        assert result["amount"] is None and result["inventory_verified"] is False
+        return
+    if fault in ("fee", "use", "choice"):
+        rows[2]["text"] = {"fee": "购买", "use": "使用", "choice": "选择奖励"}[fault]
+    if fault == "wrong":
+        rows[0]["text"] = "训练药水"
+    if fault == "title":
+        rows[0]["confidence"] = .98
+    if fault == "weak":
+        rows[2]["confidence"] = .9
+    if fault == "hint":
+        rows[1]["text"] = "5"
+    if fault == "shape":
+        badge[4:9] = 0
+    if fault == "badge":
+        badge[:] = 0
+    if fault == "icon":
+        rows[1]["bbox"] = [609, 482, 627, 495]
+    if fault == "colour":
+        image[320:388, 651:701] = 0
+    if fault == "moved":
+        rows[2]["bbox"] = [700, 610, 750, 640]
+    if fault == "changed":
+        original[290:438, 560:709] = np.flipud(image[290:438, 560:709])
+    if fault == "reference":
+        reference = (original, 50)
+    if fault == "repeat":
+        frame.observations["repeated_pixels"] = True
+    if fault == "covered":
+        frame.observations["cloud_cover"] = dict(obscured=True)
+    if fault == "dialog":
+        frame.observations["account_in_use"] = {}
+    if fault == "extra":
+        rows.append(dict(rows[2], text="宝石"))
+    if fault == "template":
+        monkeypatch.setattr(b.rewards, "_score", lambda *a: .6)
+    if fault == "duplicate":
+        image[300:358, 220:402] = [10, 240, 50]
+    if fault == "missing":
+        image[600:670] = 0
+    with pytest.raises(FlowError):
+        b._potion_result(frame, reference)
