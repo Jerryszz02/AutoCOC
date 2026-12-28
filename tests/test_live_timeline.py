@@ -347,3 +347,23 @@ def test_skip_confirmation_needs_exact_no_loss_prompt(monkeypatch, tmp_path):
     assert match(rows[1:]) is None
     monkeypatch.setattr(rewards, "_score", lambda *args: .98)
     assert match(rows) is None
+
+
+def test_first_star_button_still_needs_both_exact_same_session_anchors():
+    import numpy as np
+    from autococ.battle_vision import BattleObserver
+    from unittest.mock import Mock
+    observer = BattleObserver(Mock())
+    rng = np.random.default_rng(44)
+    image = rng.integers(0, 256, size=(720, 1280, 3), dtype=np.uint8)
+    timer = ((553, 9, 697, 41), image[9:41, 553:697].copy())
+    original = ((74, 528, 110, 552), image[528:552, 74:110].copy())
+    observer.anchors["battle"] = [timer, original]
+    image[528:552, 59:125] = rng.integers(0, 256, size=(24, 66, 3), dtype=np.uint8)
+    assert observer.guard(image, timer_text=True) is None
+    observer.anchors["enemy_village"] = [
+        (timer[0], 255 - timer[1]), ((59, 528, 125, 552), image[528:552, 59:125].copy())]
+    assert observer.guard(image) is None
+    assert observer.guard(image, timer_text=True)[0] == "battle"
+    image[528:552, 59:125] //= 2
+    assert observer.guard(image, timer_text=True) is None
