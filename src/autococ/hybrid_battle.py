@@ -170,6 +170,39 @@ def _preview(frame):
     return _capture(frame), seconds
 
 
+def _spaced_name(strips, boxes, scores, letters):
+    """Check all strokes of a spaced scout heading, including both small marks."""
+    import cv2
+    import numpy as np
+
+    if min(scores) < .90 or max(scores) < .97:
+        return False
+    a, b = strips
+    ink = a.min(axis=2) >= 230
+    if not np.array_equal(ink, b.min(axis=2) >= 230) or np.count_nonzero(ink) < 1000:
+        return False
+    y, x = np.where(ink)
+    columns = np.flatnonzero(ink.any(axis=0))
+    groups = np.split(columns, np.flatnonzero(np.diff(columns) > 1)+1)
+    if (len(groups) != letters+2 or x.min() < 4 or x.max()+4 >= a.shape[1]
+            or y.min() < 4 or y.max()+4 >= a.shape[0]):
+        return False
+    heights = [int(np.ptp(np.where(ink[:, group])[0]))+1 for group in groups]
+    if (sum(24 <= h <= 38 for h in heights) != letters or sum(10 <= h <= 18 for h in heights) != 2
+            or not 10 <= heights[-1] <= 18 or any(not 8 <= len(g) <= 44 for g in groups)
+            or any(not 10 <= right[0]-left[-1]-1 <= 26 for left, right in zip(groups, groups[1:]))):
+        return False
+    for l, t, r, bottom in boxes:
+        if (not 58 <= l <= 65 or x.min()+116 < 2*l or y.min()+12 < 2*t or y.max()+12 >= 2*bottom
+                or not groups[-2][-1]+116 < 2*r <= groups[-1][0]+116 or x.max()+116-2*r > 24):
+            return False
+    # Verify the full colored row, including the spaces, and a four-pixel
+    # outline around every glyph. The OCR box itself misses the final mark.
+    outline = cv2.dilate(ink.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    outline[y.min():y.max()+1, x.min():x.max()+1] = True
+    return np.array_equal(a[outline], b[outline])
+
+
 def _same_name_pixels(scout, frame, first, second):
     """Corroborate a single scout OCR discrepancy against the complete name strip."""
     import cv2
@@ -192,8 +225,13 @@ def _same_name_pixels(scout, frame, first, second):
             or not any("a" <= char <= "z" and long[:i]+long[i+1:] == short
                        for i, char in enumerate(long))):
         return False
+    spaced = (scout.scene == frame.scene == "enemy_village" and long.isascii() and long.isalpha()
+              and long[1:] == short and 4 <= len(short) <= 11
+              and all((v.observations.get("battle") or {}).get("phase") == "scout" for v in (scout, frame))
+              and any(row.get("bbox") and 58 <= row["bbox"][0] < 70 and 0 <= sum(row["bbox"][1::2]) <= 80
+                      for row in scout.observations.get("ocr", [])))
     masks, boxes, scores = [], [], []
-    start = 116 if substitute or punctuation else 140
+    start = 116 if substitute or punctuation or spaced else 140
     threshold = 248 if substitute else 255
     for view in (scout, frame):
         info = view.observations
@@ -217,6 +255,9 @@ def _same_name_pixels(scout, frame, first, second):
         image = read_frame(view.screenshot_path)
         if image is None or image.shape != (1440, 2560, 3):
             return False
+        if spaced:
+            masks.append(image[12:96, start:720].copy())
+            continue
         # Compare a fixed strip including the ends outside both OCR boxes.
         # A changed bright stroke, cropped row or blank strip is a hard veto.
         brightness = image[12:96, start:720].min(axis=2)
@@ -241,6 +282,8 @@ def _same_name_pixels(scout, frame, first, second):
                         or np.any(brightness[:, right+3:] >= 230)):
                     return False
         masks.append(brightness)
+    if spaced:
+        return _spaced_name(masks, boxes, scores, len(long))
     a, b = masks
     if punctuation:
         return (max(scores) >= .90 and np.array_equal(a == 255, b == 255)
