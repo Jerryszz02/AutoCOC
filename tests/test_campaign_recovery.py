@@ -14,6 +14,98 @@ BALANCES = dict(gold=12000, elixir=450, dark_elixir=30)
 RESULT = dict(percentage=21, balances=BALANCES)
 
 
+@pytest.mark.parametrize("issue", ["", "shaded", "weak", "bad_text", "height", "position", "missing",
+                                    "contrast", "overlap", "one_read", "different", "extra", "uncertain"])
+def test_weak_settlement_gold_requires_the_native_digits_in_both_views(tmp_path, monkeypatch, issue):
+    from autococ import hybrid_samples_capture as samples
+    from autococ.ocr import OCRText
+    path = tmp_path/"hud.png"
+    path.write_bytes(b"test")
+    frame = SceneSnapshot("disconnected" if issue == "shaded" else "unknown", 0, path, {})
+    row = dict(text="1 234 567", confidence=.93, bbox=[1100, 24, 1222, 54])
+    if issue == "weak":
+        row["confidence"] = .89
+    if issue == "bad_text":
+        row["text"] = "1 234-567"
+    if issue == "position":
+        row["bbox"][0] = 1050
+    image = np.zeros((120, 2500, 3), dtype="uint8")
+    for i, x in enumerate((12, 54, 80, 106, 148, 174, 200)):
+        if i == 1 and issue == "missing":
+            continue
+        if i == 4 and issue == "overlap":
+            x -= 17
+        top = 70 if issue == "height" and i == 2 else 60
+        image[top:top+30, 2200+x:2223+x] = {"shaded": 51, "contrast": 225}.get(issue, 128)
+    monkeypatch.setattr(samples, "_decode", lambda data: image)
+    reader = Mock()
+    second = [OCRText("1234568" if issue == "different" else "1234567", .97 if issue == "uncertain" else .999)]
+    reader.provider.recognize_line_image.side_effect = [
+        [OCRText("1 234 567", .999)], second*{"one_read": 0, "extra": 2}.get(issue, 1)]
+    if not issue:
+        assert cr._gold_row(frame, row, reader) == 1234567
+        assert [args[0][0].ndim for args in reader.provider.recognize_line_image.call_args_list] == [3, 2]
+    else:
+        with pytest.raises(FlowError):
+            cr._gold_row(frame, row, reader)
+
+
+@pytest.mark.parametrize("issue", ["", "attempt", "late", "rejected", "not_ready", "different", "amount", "target",
+                                    "wrong", "selection", "unpriced", "second", "mismatch", "other", "low", "opponent"])
+def test_completed_attack_requires_one_consistent_and_timely_scout(issue):
+    from autococ.deepseek_protocol import RULE_VERSION
+    target = dict(gold=200000, elixir=100000, dark_elixir=9)
+    decision = dict(target=target, gold_elixir_total=300000, should_attack=True, can_search_next=False,
+                    reasons=["all resource floors met"])
+    search = dict(frame="scout.png", candidate=1, search_cost_gold=1800, decision=decision)
+    deploy = dict(verified=True, completed=True, evidence=["first.png", "scout.png"], request_sec=.3,
+                  decision_sec=4., decision_window_sec=12.)
+    metrics = dict(searches=[search], deployment=deploy, preflight_rejections=[], selected_target=target,
+                   battle_id="battle")
+    call = dict(rules=RULE_VERSION, prepared_ms=1000, first_body_ms=1500, elapsed_ms=2000, window_ms=10000,
+                sequence=1, opponent=1, prompt_tokens=600, completion_tokens=25, estimated_cny=.0014)
+    view = dict(frame="scout.png", frame_number=4, kind="observation", scene="enemy_village", confidence=.9,
+                observations=dict(resource_source="enemy_available", resources=target.copy()))
+    ready = dict(kind="scout_camera_readiness", ready=True, frame="scout.png", frame_number=4, battle_id="battle")
+    candidate = dict(kind="battle_candidate", battle_id="battle", frame_number=4, **search)
+    events = [view, ready, candidate]
+    if issue == "attempt":
+        deploy["verified"] = False
+    if issue == "late":
+        deploy["decision_sec"] = 2.2
+    if issue == "rejected":
+        call["rejected_part"] = "schema"
+    if issue == "not_ready":
+        ready["ready"] = False
+    if issue == "different":
+        ready["frame_number"] += 1
+    if issue == "amount":
+        view["observations"]["resources"]["gold"] -= 1
+    if issue == "target":
+        metrics["selected_target"] = {}
+    if issue == "wrong":
+        candidate["battle_id"] = "wrong"
+    if issue == "selection":
+        decision["should_attack"] = False
+    if issue == "unpriced":
+        call["estimated_cny"] = 0
+    if issue == "second":
+        events.extend(events)
+    if issue == "mismatch":
+        candidate["search_cost_gold"] += 1
+    if issue == "other":
+        deploy["evidence"][1] = "second.png"
+    if issue == "low":
+        call["window_ms"] = 1000
+    if issue == "opponent":
+        call["opponent"] = 0
+    if issue:
+        with pytest.raises(FlowError):
+            cr._full_scout(metrics, call, events)
+    else:
+        cr._full_scout(metrics, call, events)
+
+
 def idle(path):
     def text(label, box):
         return dict(text=label, confidence=.998, bbox=box)
