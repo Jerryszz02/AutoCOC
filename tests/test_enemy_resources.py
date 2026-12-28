@@ -218,6 +218,33 @@ class EnemyResourceTests(unittest.TestCase):
                 else:
                     self.assertIsNone(result)
 
+    def test_missing_gold_space_needs_two_complete_rows_and_six_group_reads(self):
+        box = (0, 0, 115, 30)
+        for fault in ("", "other", "version", "dash", "missing", "extra", "shift", "misaligned", "original",
+                      "wide", "weak", "mono", "both", "triplet", "exception", "tight", "last", "nan", "extra_read"):
+            with self.subTest(fault=fault):
+                self.recognizer.client_version = "18.647.2" if fault == "version" else "19.32.21"
+                original = OCRText("1234 569" if fault == "original" else "1234 567", .942, box)
+                rows = [[OCRText("1234 567", .939)], [OCRText("1 234 567", .971)]]
+                rows += [[OCRText(s, .999)] for s in ("1", "1", "234", "234", "567", "567", "1234567", "1 234 567")]
+                changes = {"wide": (0, [OCRText("1234 568", .94)]), "weak": (0, [OCRText("1234 567", .89)]),
+                           "mono": (1, [OCRText("1 234 567", .94)]), "both": (1, [OCRText("1234 567", .99)]),
+                           "triplet": (4, [OCRText("214", .99)]), "exception": (5, OSError()),
+                           "tight": (8, [OCRText("1234567", .97)]), "last": (9, [OCRText("1234568", .999)]),
+                           "nan": (6, [OCRText("567", float("nan"))]), "extra_read": (7, rows[7]*2)}
+                if fault in changes:
+                    i, value = changes[fault]
+                    rows[i] = value
+                self.provider.recognize_line_image.side_effect = rows
+                result = self.recognizer._confirm_scout_amount(self.grouped_image(fault=fault), box, original,
+                                                               grouped_gold=fault != "other")
+                if fault:
+                    self.assertIsNone(result)
+                else:
+                    self.assertEqual(result[0].text, "1234567")
+                    self.assertEqual(result[0].confidence, .999)
+                    self.assertEqual([v.get("crop") for v in result[1]], [None]*2+["group"]*6+["glyphs"]*2)
+
     def test_split_gold_outer_fragments_never_supply_the_missing_middle_digits(self):
         self.write_hud(resolution=(2560, 1440))
         self.recognizer.client_version = "19.32.21"

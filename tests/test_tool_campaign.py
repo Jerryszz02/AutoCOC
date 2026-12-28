@@ -53,6 +53,36 @@ def test_unusable_reply_requires_a_fully_accounted_unused_ticket(key, bad):
         c._unused_amount_response(call, deploy, metrics)
 
 
+@pytest.mark.parametrize("key,bad", [
+    ("", None), ("outcome", "invalid response"), ("rejected_part", "schema"), ("schema_rejection", "entry_unknown"),
+    ("phase", "parse"), ("opponent", 0), ("sequence", 2), ("battle_id", "other"), ("estimated_cny", .003),
+    ("verified", True), ("advice", {}), ("decision_sec", 2), ("minimum_zoom", {}), ("zoom_probes", []),
+    ("evidence", ["one", "two"]), ("search_count", 2), ("deployment_error", "other"), ("request_sec", 3.1),
+    ("actions", [{}]), ("issued_placements", 1), ("offensive_actions", 1), ("completion_tokens", 0),
+])
+def test_valid_ticket_stopped_during_first_zoom_cannot_supply_advice(key, bad):
+    from autococ.deepseek_protocol import RULE_VERSION
+    metrics = dict(battle_id="test", deployment_error=c.AMOUNT_DISPUTE, search_count=1)
+    call = dict(battle_id="test", kind="battle", sequence=1, opponent=1, rules=RULE_VERSION,
+                outcome="ok", phase="validated", http_status=200, transport_started=True,
+                prompt_tokens=600, completion_tokens=25, estimated_cny=.0014, reserved_cny=.05,
+                prepared_ms=2000, first_body_ms=3800, elapsed_ms=4000, window_ms=7200)
+    deploy = dict(strategy="edrag_hybrid", request_sec=.2, decision_window_sec=7., actions=[],
+                  evidence=["first", "ready", "zoom"], completed=False, verified=False, offensive_actions=0,
+                  attempted_placements=0, issued_placements=0, deployed_units=0, spells_used=0,
+                  hero_abilities=0, siege_deployed=0)
+    if not key:
+        c._unconsumed_reply(call, deploy, metrics, validated=True)
+        with pytest.raises(c.REFUSED):
+            c._discarded_reply(call, deploy, metrics)
+        return
+    target = metrics if key in ("search_count", "deployment_error") else (
+        call if key in call or key in ("schema_rejection", "rejected_part") else deploy)
+    target[key] = bad
+    with pytest.raises(c.REFUSED):
+        c._unconsumed_reply(call, deploy, metrics, validated=True)
+
+
 @pytest.mark.parametrize("count", [1, 2])
 @pytest.mark.parametrize("fault", ["", "old", "message", "missing", "wrong_part", "wrong_code", "response",
                                    "filtered", "wrong_request", "wrong_opponent",
