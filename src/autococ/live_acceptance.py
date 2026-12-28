@@ -1,0 +1,211 @@
+"""Opt-in live acceptance for the pinned MuMu client. No launch or account changes."""
+from dataclasses import replace
+import json
+import time
+from uuid import uuid4
+
+from .battle_timeline import require
+from .config import load_config
+from .clan_games_navigation import Navigator
+from .hybrid_samples_capture import _Reader
+from .local_navigation import Layout, Navigation, recognize
+from .queue_lock import live_guard
+from .single_round import RoundSession, preset, inventory, verify_army
+from .tool_campaign import TrialSession, account, reference_home
+
+
+class LiveSession(RoundSession):
+    check_device = TrialSession.check_device
+
+    def check_deadline(self):
+        super().check_deadline()
+        require(not (self.config.runtime.report_dir/"STOP").exists(), "Manual stop")
+
+    def _deny(self, reason):
+        require(False, reason)
+
+    def observe(self, *args, **kwargs):
+        frame = super().observe(*args, **kwargs)
+        if frame.scene == "village":
+            account(frame, self.reference)
+        return frame
+
+
+def connect(config, adb, serial, directory, **options):
+    reader = _Reader(config)
+    options["launch"] = False
+    session = LiveSession.connect(config, reader.adb, reader.serial, directory, **options)
+    try:
+        session.live_timeline = config.hybrid_ai.battle_enabled
+        session.reader = reader
+        session.reference = reference_home()
+        session.check_device()
+        return session
+    except BaseException:
+        session.close()
+        raise
+
+
+def walk(session, route, *, continuation=None):
+    nav = Navigation(route)
+    initial = continuation
+    calendar = Navigator(session, None, [])
+    if continuation:
+        require(route == "games", "Only read-only calendar continuation supported")
+        nav.phase = "events"
+    while nav.phase != "done":
+        frame = (calendar.observe(nav.phase) if route == "games" else session.observe(route+"-"+nav.phase))
+        page = recognize(frame, Layout(session.client_version, session.client_version_code), route)
+        session.event("navigation", page=page.name, phase=nav.phase)
+        if initial is None:
+            require(page.name == "home", "Walk requires confirmed Home")
+            initial = inventory(frame)
+        if (route == "games" and nav.phase == "events" and page.name == "list"
+                and page == nav.previous and nav.repeats >= 2):
+            session.event("games_not_found", distinct_screens=len(nav.rows))
+            session.back(calendar.anchored(frame), reason="Leave stable end of event list")
+            frame = session.wait_for({"village"}, timeout_sec=25, label="calendar-return")
+            break
+        intent = nav.step(page, frame.observations["observed_at_monotonic"])
+        if intent and route == "games" and page.name != "home":
+            frame = calendar.anchored(frame)
+        if intent:
+            if intent.operation == "tap":
+                session.tap(frame, intent.point, reason="Local "+route+" "+page.name)
+            elif intent.operation == "back":
+                session.back(frame, reason="Close "+page.name)
+            else:
+                require(route == "games" and intent.operation == "swipe", "Unexpected gesture")
+                session.swipe_event_list(frame)
+        time.sleep(1.2 if intent and intent.operation == 'swipe' else .35)
+    if page.name == "army":
+        frame, army = verify_army(session, frame, [])
+        session.event("army_confirmed", capacity=army["recipe"]["troops"]["capacity"])
+        session.back(frame, reason="Exit unpaid army confirmation")
+        frame = session.wait_for({"search", "village"}, timeout_sec=25, label="free-exit")
+        if frame.scene == "search":
+            session.back(frame, reason="Exit regular menu")
+            frame = session.wait_for({"village"}, timeout_sec=25, label="free-home")
+    require(frame.scene == "village" and inventory(frame) == initial, "Unverified return")
+    session.pending.check()
+    session.event("walk_complete", balances=initial)
+    return dict(route=route, inputs=session.action_count, inventory=initial, last_page=page.name)
+
+
+def free(path, output, route):
+    base = preset(load_config(path))
+    config = replace(base, runtime=replace(base.runtime, report_dir=output))
+    require(not config.runtime.dry_run and route in ("games", "menu"), "Invalid free walk")
+    with live_guard(config):
+        session = connect(config, None, None, output/("free-"+uuid4().hex))
+        try:
+            return walk(session, route)
+        finally:
+            session.close()
+
+
+def build_config(path, output, stage):
+    from .routine_config import TaskSpec, GoalConfig, RoutineConfig
+    from .single_round import prepare_queue, ROOT
+    from .deepseek_client import RESERVE_CNY
+    from .tool_campaign import STEPS
+    require(stage in STEPS, "Unknown stage")
+    base = load_config(path)
+    hybrid = not stage.startswith("old-")
+    task = TaskSpec("trial", "resources", strategy="edrag_hybrid" if hybrid else "two_edge",
+                    strategy_file="" if hybrid else str(ROOT/"strategies/single_edge.toml"),
+                    goal=GoalConfig(battles=1), max_duration_sec=800,max_searches=2,max_battles=1)
+    routine = RoutineConfig((task,),max_searches=2,max_gold=3600,max_duration_sec=900)
+    return prepare_queue(replace(base,routine=routine,
+        stop=replace(base.stop,max_runs=1),runtime=replace(base.runtime,report_dir=output,
+            screenshot_dir=output/"frames",png_compression_level=0),
+        hybrid_ai=replace(base.hybrid_ai,battle_enabled=hybrid,activity_enabled=False,
+                          strict_scout_names=True,max_requests=2,max_cost_cny=float(2*RESERVE_CNY))))
+
+
+def run(path, output, stage, *, live=False):
+    from threading import Event
+    from decimal import Decimal
+    from .daily import run_routine, validate_routine_files
+    from .tool_campaign import directory, historical, prior, STEPS, read
+    from .single_round import SingleRunner
+    from .preflight import offline
+    from .deepseek_client import RESERVE_CNY
+
+    config = build_config(path, output, stage)
+    validate_routine_files(config, config.routine)
+    checks = offline(config)
+    require(not checks["blockers"] and checks["fingerprint"], "Preflight failed")
+    if not live:
+        return dict(stage=stage,source=checks["fingerprint"],live=False)
+    require(not config.runtime.dry_run and output.is_absolute() and output.resolve()==output, "Invalid live path")
+    if config.hybrid_ai.battle_enabled:
+        prior._key(config.hybrid_ai)
+    stop = Event()
+    runner = SingleRunner(config,None,config.adb.manual_serial,stop_event=stop)
+    runner.session_factory = connect
+    with live_guard(config):
+        root = directory()
+        cost = historical(prior._campaign_directory())
+        marks = list(root.glob("*.reserved.json"))
+        replacements = list(root.glob("replacement-*.json"))
+        require(len(marks)==3 and len(replacements)==39
+                and all((root/p.name.replace("replacement-","retested-")).is_file() for p in replacements),
+                "Prior campaign changed")
+        cost += sum(Decimal(read(p)["cny"]) for p in marks)
+        cost += Decimal(read(root/"short-1.continuation.json")["retained_cny"])+2*RESERVE_CNY*len(replacements)
+        require(cost==Decimal("5.10") and not (root/"active.lock").exists(), "Legacy ledger changed")
+        journal = root.parent/"timeline-1"
+        journal.mkdir(exist_ok=True)
+        require(journal.resolve()==journal and not (output/"STOP").exists(),"Acceptance stopped")
+        completed = []
+        reservations = sorted(journal.glob("*.reserved.json"))
+        for mark in reservations:
+            entry = read(mark)
+            cost += Decimal(entry["reserved"])
+            result = read(mark.with_name(mark.name.replace("reserved","result")))
+            require(result["stage"]==entry["stage"], "Stage mismatch")
+            if not result["settled"]:
+                from .tool_campaign import digest
+                proof = read(mark.with_name(mark.name.replace("reserved","reconciled")))
+                require(not result["passed"] and proof["run"]==result["run"]
+                        and proof["events"]==digest(output/proof["run"]/"events.jsonl")
+                        and proof==read(output/proof["run"]/"reconciled.json")
+                        and len(set(proof["home"]))==2
+                        and proof["initial"]["gems"]==proof["final"]["gems"]
+                        and proof["fee"]==1800*proof["searches"], "Unreconciled history")
+            if result["passed"]:
+                completed.append(entry["stage"])
+        require(len(reservations)<60 and completed==list(STEPS[:STEPS.index(stage)]),"Unexpected stage or attempt limit")
+        mark = f"{len(reservations)+1:03}"
+        reserve = 2*RESERVE_CNY if config.hybrid_ai.battle_enabled else Decimal("0")
+        prior._save(journal/f"{mark}.reserved.json",dict(stage=stage,source=checks["fingerprint"],
+                    reserved=str(reserve),total=str(cost+reserve),search_limit=2))
+        stats = run_routine(runner,config.routine)
+        metrics = next((r.metrics for r in stats.task_results if r.metrics.get("receipt_kind")=="battle"),{})
+        calls = stats.provenance.get("hybrid_ai",{}).get("records",[])
+        passed = bool(stats.battles_completed==1 and not stats.failures and runner.summary["core_complete"])
+        events_path = output / stats.run_id / "events.jsonl"
+        confirmed = None
+        reservations = []
+        if events_path.is_file():
+            rows = list(map(json.loads, events_path.read_bytes().splitlines()))
+            reservations = [r["cost"] for r in rows if r["kind"] == "search_reserved"]
+            if reservations and not any(r["kind"] == "input_unknown" for r in rows):
+                from .timeline_ledger import inputs
+                from .errors import FlowError
+                try:
+                    _, confirmed = inputs(rows)
+                except FlowError:
+                    passed = False
+        passed = bool(passed and confirmed == metrics.get("search_count") and confirmed
+                      and not (root.parent / "single-pending.json").exists())
+        result = dict(stage=stage,run=stats.run_id,passed=passed,settled=not (root.parent/"single-pending.json").exists(),
+                      elapsed=round(time.monotonic()-stats.started_monotonic,2),reserved=str(reserve),
+                      total_reserved=str(cost+reserve),calls=calls,searches=metrics.get("search_count"),
+                      paid_inputs=confirmed,searches_reserved=len(reservations),gold_reserved=sum(reservations),
+                      net=runner.summary.get("net"),stars=metrics.get("stars"),damage=metrics.get("percentage"),
+                      tasks=[(r.task,r.status,r.reason) for r in stats.task_results])
+        prior._save(journal/f"{mark}.result.json",result)
+        prior._save(output/f"{mark}-summary.json",result)
+        return result

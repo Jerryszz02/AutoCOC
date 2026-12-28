@@ -192,6 +192,15 @@ class DeepSeekClient:
                      deadline: float) -> BattleTicket:
         return self._start("battle", image_path, request_id, deadline, (directions, zones))
 
+    def start_timeline(self, scout, frame):
+        from .timeline_protocol import amounts
+        if (self._session is None or self._session.last_snapshot is not frame
+                or not self.config.strict_scout_names or scout.view != frame.observations.get("scout_sha256")):
+            raise FlowError("Timeline requires a current private scout")
+        rows = [(row["bbox"], "".join(row["text"].split())) for row in frame.observations["ocr"]]
+        return self._start("battle", frame.screenshot_path, scout.opponent, scout.deadline,
+                           (scout, rows, amounts(frame.observations)))
+
     def choose_activity(self, *, image_path: Path, roi: tuple[float, float, float, float],
                         candidates: dict[str, dict], context: dict, request_id: str,
                         deadline: float) -> dict:
@@ -288,7 +297,11 @@ class DeepSeekClient:
                 raise FlowError(outcome)
             from .deepseek_images import ScoutRedactionError
             try:
-                payload, validate = prepare(ticket.kind, path, *args, **ticket.privacy)
+                if ticket.kind == "battle" and len(args) == 3:
+                    from .timeline_protocol import prepare as timeline_payload
+                    payload, validate = timeline_payload(path, *args, **ticket.privacy)
+                else:
+                    payload, validate = prepare(ticket.kind, path, *args, **ticket.privacy)
                 record.update(phase="prepared", prepared_ms=round((time.monotonic()-ticket.started)*1000))
             except ScoutRedactionError:
                 outcome = "local redaction refused"

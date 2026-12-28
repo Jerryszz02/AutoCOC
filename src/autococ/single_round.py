@@ -358,6 +358,8 @@ class SingleRunner(FlowRunner):
                     if session.config.battle.strategy == "edrag_hybrid":
                         from .hybrid_battle import verified_hybrid_battle
                         verifier = verified_hybrid_battle
+                        if getattr(session, "live_timeline", False) is True:
+                            from .live_battle import verified as verifier
                 result = handler(session)
                 if task == "donate":
                     self.summary["donation"] = result.reason
@@ -368,6 +370,11 @@ class SingleRunner(FlowRunner):
                     if task == "battle" and result.metrics.get("returned_home") is True:
                         try:
                             current = read_inventory(session, session.last_snapshot, result.evidence)
+                            if getattr(session, "live_timeline", False) is True:
+                                fresh = session.observe("failed-return-check")
+                                if (fresh.scene != "village" or fresh.observations.get("repeated_pixels")
+                                        or read_inventory(session, fresh, result.evidence) != current):
+                                    raise FlowError("Failed battle return not stable")
                         except FlowError as exc:
                             return replace(result, reason=f"{result.reason} / {exc}")
                         self.summary.update(final=current, net={k: v - self.initial[k] for k, v in current.items()})

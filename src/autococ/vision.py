@@ -1473,6 +1473,15 @@ class ScreenshotRecognizer:
             icon = {"bbox_at_1280x720": (left, top, left + template.shape[1], top + template.shape[0]),
                     "confidence": float(score), "template": str(template_path)}
             roi = (left + offsets[0], top + offsets[1], left + offsets[2], top + offsets[3])
+            if (verify_native and any(r.bbox and 45 <= r.bbox[0] <= 80 and 55 <= r.bbox[1] <= 75
+                                      and r.text.replace(" ", "") == "可获得2倍战利品"
+                                      and r.confidence >= .95 for r in texts)):
+                bonus = self._double_loot(native, name, top)
+                if bonus:
+                    values[name] = int(bonus["text"])
+                    evidence[name] = dict(bonus, resource_icon=icon, source="native_scout_amount",
+                                          line_roi_at_1280x720=roi)
+                    continue
             candidates = []
             adjacent = []
             row_items = []
@@ -1566,6 +1575,18 @@ class ScreenshotRecognizer:
                             and (confirmed[0].confidence < .98
                                  or confirmed[0].text != re.sub(r"\D", "", item.text))):
                         confirmed = None
+                    if confirmed is None and source in ("full_ocr", "adjacent_row"):
+                        # Do not outvote a conflicting high-confidence row. When OCR
+                        # merged the icon into the box require an exact digit match.
+                        run = self._icon_run(native, name, top, double=False)
+                        original = re.sub(r"\D", "", item.text)
+                        if run and (run["text"] == original or
+                                    source == "full_ocr" and item.confidence < .9 and score >= .94
+                                    and len(run["text"]) > len(original)):
+                            values[name] = int(run["text"])
+                            evidence[name] = dict(run, **detail, resource_icon=icon, source="native_scout_amount",
+                                                  line_roi_at_1280x720=roi)
+                            continue
                     if confirmed is None:
                         # A disputed dark-elixir value must not become a
                         # missing optional amount and bypass opponent checks.
@@ -1688,6 +1709,49 @@ class ScreenshotRecognizer:
                 return None
             reads.append(dict(digits=digits, confidence=rows[0].confidence))
         return digits, groups, reads
+
+    def _double_loot(self, native, name, icon_top):
+        return self._icon_run(native, name, icon_top, double=True)
+
+    def _icon_run(self, native, name, icon_top, *, double):
+        """Check the number of isolated glyphs against two independent line reads."""
+        import cv2
+        read = getattr(self.provider, "recognize_line_image", None)
+        top = {"gold": 181, "elixir": 264, "dark_elixir": 342}[name]
+        if not callable(read) or abs(icon_top*2-top)>10:
+            return None
+        patch = native[top:top+48, 121:395]
+        if double:
+            mask = cv2.inRange(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV), (19, 60, 190), (34, 255, 255))
+        else:
+            mask = cv2.inRange(patch, (191, 191, 191), (255, 255, 255))
+        strokes = []
+        for x, y, w, h, area in sorted(map(tuple, cv2.connectedComponentsWithStats(mask)[2][1:])):
+            if h < 20 or area < 90:
+                continue
+            if strokes and x-sum(strokes[-1])>26:
+                if not double:
+                    return None
+                break
+            if not (0 < x and x+w < 255 and (5 if double else 2) <= y <= 14 and 7 <= w <= 34 and 24 <= h <= 36):
+                return None
+            strokes.append((int(x), int(w)))
+        if not 1 <= len(strokes) <= 7 or strokes[0][0]>20:
+            return None
+        right = sum(strokes[-1])+7
+        reads = []
+        for view in (patch, mask):
+            rows = read(view[:, :right])
+            if len(rows) != 1 or not max(.9, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1:
+                return None
+            digits = rows[0].text.replace(" ", "")
+            if (not re.fullmatch("0|[1-9][0-9]*", digits) or len(digits)!=len(strokes)
+                    or reads and reads[0]["digits"]!=digits):
+                return None
+            reads.append(dict(digits=digits, confidence=rows[0].confidence))
+        return dict(text=digits, confidence=min(r["confidence"] for r in reads),
+                    bbox=[61, top//2, (121+right)//2, top//2+24], native_reads=reads,
+                    layout="double_loot_yellow" if double else "regular_loot")
 
     def _confirm_scout_amount(self, image, box, original, *, trim=False, grouped_gold=False):
         """Resolve a weak, icon-anchored scout amount before filtering or comparing targets."""
@@ -1824,7 +1888,7 @@ class ScreenshotRecognizer:
             return None
         return OCRText(digits, confidence, original.bbox), reads
 
-    def _native_amount(self, path, center, right, *, hud=False):
+    def _native_amount(self, path, center, right, *, hud=False, double=False):
         """Count bright glyphs next to a verified HUD/loot icon before line OCR."""
         import cv2
         import numpy as np
@@ -1837,7 +1901,10 @@ class ScreenshotRecognizer:
         height = 24 if hud else 32
         left = right - (440 if hud else 375)
         crop = image[center-height:center+height, left:right]
-        mask = (crop.min(axis=2) > 215).astype(np.uint8)
+        if double and not hud:
+            mask = cv2.inRange(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), (19, 60, 190), (34, 255, 255))
+        else:
+            mask = (crop.min(axis=2) > 215).astype(np.uint8)
         boxes = sorted((int(x), int(w)) for x, _, w, h, area in cv2.connectedComponentsWithStats(mask)[2][1:]
                        if height < h < height * 2 and 7 <= w <= height * 1.5 and area > 160)
         if not 1 <= len(boxes) <= 9:
@@ -1936,7 +2003,10 @@ class ScreenshotRecognizer:
                 return parse_resource_number(item.text)
 
             if self.client_version == "19.32.21" and resolution == (2560, 1440):
-                native = self._native_amount(path, top + bottom, 2 * left - 8)
+                double = any(row.bbox and row.text.strip()=="2倍" and row.confidence>=.9
+                             and 750<=row.bbox[0]<row.bbox[2]<=840
+                             and abs(sum(row.bbox[1::2])-top-bottom)<=20 for row in texts)
+                native = self._native_amount(path, top + bottom, 2 * left - 8, double=double)
                 if native and amount(native[0]) is not None:
                     item, proof = native
                     loot[name] = amount(item)

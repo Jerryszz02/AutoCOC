@@ -1,0 +1,229 @@
+from dataclasses import replace
+
+import pytest
+
+from autococ.battle_timeline import Scout, Card
+from autococ.errors import FlowError
+from autococ.timeline_protocol import LiveGrid, expand, amounts
+from autococ.live_battle import verified
+
+
+def demo():
+    scout=Scout("local","view",(Card("electro_dragon","troop",3,(60,653)),
+          Card("grand_warden","hero",1,(662,653),skill=True),
+          Card("totem_spell","spell",2,(964,653))),0,30,900,1,grid=LiveGrid())
+    return scout,dict(d="attack",r=[400000,200000,1000],a=[
+        [1,0,"A1"],[1,6,"B2 C4"],[6,12,"D4"],[9,16,"G32 G33"],[16,22,""]])
+
+
+def test_expansion_and_fixed_boundaries():
+    scout,data=demo()
+    plan=expand(scout,data)
+    assert [a.at_ms for a in plan.actions]==[0,6000,7300,12000,16000,17300,22000]
+    assert plan.actions[-1].command.point==(662,653)
+    assert len(set(scout.grid.points()[0].values()))==36
+    assert expand(scout,dict(d="skip",r=data["r"],a=[])).kind=="skip"
+    assert not verified(dict(deployment={"completed":True}),2)
+
+
+@pytest.mark.parametrize("change",[[1,3,"B2 B3"],[1,7,"A5"],[1,7,"G13 A2"],
+                                 [1,7,"A5 B2 C4"],[5,6,"D2"],[1,6,"D0 D1"],[True,6,"C1 C2"]])
+def test_bad_timeline_stops_before_input(change):
+    scout,data=demo()
+    data["a"][1]=change
+    with pytest.raises(FlowError):
+        expand(scout,data)
+
+
+def test_only_redrawn_numbers():
+    names=("gold","elixir","dark_elixir")
+    obs={"resources":dict.fromkeys(names,12345),"resource_evidence":{
+        key:dict(text="12 345",bbox=[61,t,151,t+28],confidence=.98,
+            resource_icon=dict(confidence=.95,bbox_at_1280x720=[32,t,58,t+28]))
+        for key,t in zip(names,(88,128,168))}}
+    assert amounts(obs)==[12345]*3
+    obs["resource_evidence"]["gold"]["text"]="12345 abc"
+    with pytest.raises(FlowError):
+        amounts(obs)
+    obs["resource_evidence"]["gold"].update(text="12345",bbox=[10,8,180,37])
+    with pytest.raises(FlowError):
+        amounts(obs)
+
+
+def test_live_options_are_fully_timed():
+    from autococ.timeline_protocol import decode_choices, UNITS
+    cards=tuple(Card(name,kind,n,(100+i*100,653),skill=kind=="hero")
+                for i,(name,kind,n) in enumerate(zip(UNITS,["troop"]*4+["hero"]*4+["spell"],
+                                                      [10,3,2,2,1,1,1,1,9])) if name!="barbarian_king")
+    scout=replace(demo()[0],cards=cards)
+    data=dict(d="attack",r=[800000,900000,2300],flanks="AD",support="D4",heroes="A5",
+              spells=["G32","G33","G23"],timing=1)
+    for timing in (1,2):
+        plan=decode_choices(scout,dict(data,timing=timing))
+        assert len(plan.actions)==32
+        assert len({e.at_ms for e in plan.actions})==32
+    for bad in (dict(timing=True),dict(flanks="X"),dict(heroes="Z7"),dict(spells=["G66"]*3)):
+        with pytest.raises(FlowError):
+            decode_choices(scout,{**data,**bad})
+
+
+def test_payment_inputs_need_one_matched_acknowledgment():
+    from autococ.timeline_ledger import inputs
+    event=dict(operation="tap",input_id=1,point=[2296,1286],display=2,frame_number=12,battle_id="one")
+    rows=[dict(kind="search_reserved",cost=1800,total=1800,frame_number=12,battle_id="one",monotonic=1),
+          dict(event,kind="input_prepared",monotonic=2),
+          dict(event,kind="input_returned",monotonic=3,simulated=False)]
+    assert inputs(rows)[1]==1
+    for bad in (rows[:2], rows+[rows[-1]], rows[:2]+[dict(rows[-1],display=5)],
+                rows[:2]+[dict(rows[-1],simulated=True)]):
+        with pytest.raises(FlowError):
+            inputs(bad)
+
+
+def test_display_monitor_keeps_checking_between_commands():
+    from autococ.live_battle import Battle
+    from unittest.mock import Mock
+    session=Mock()
+    done=Mock()
+    done.is_set.side_effect=[False,False,False,True]
+    battle=Battle(session,None,{},0)
+    battle.verify_display(done)
+    assert session.check_device.call_count==3
+    assert done.wait.call_count==3
+    battle.watch=Mock()
+    battle.watch.done.return_value=False
+    battle.guard()
+    battle.bound_at-=5
+    with pytest.raises(FlowError):
+        battle.guard()
+
+
+def test_double_loot_reads_must_agree():
+    import numpy as np
+    from unittest.mock import Mock
+    from autococ.vision import ScreenshotRecognizer
+    from autococ.ocr import OCRText
+    image=np.zeros((1440,2560,3),np.uint8)
+    for x in (132,150,168):
+        image[352:382,x:x+14]=[32,240,244]
+    reader=Mock()
+    recognizer=ScreenshotRecognizer(provider=reader)
+    reader.recognize_line_image.return_value=[OCRText("112",.99,None)]
+    assert recognizer._double_loot(image,"dark_elixir",170)["text"]=="112"
+    reader.recognize_line_image.side_effect=[[OCRText("112",.99,None)],[OCRText("111",.99,None)]]
+    assert recognizer._double_loot(image,"dark_elixir",170) is None
+    assert recognizer._double_loot(image,"dark_elixir",128) is None
+
+
+def test_opening_can_read_one_transition_without_repeating_input(monkeypatch):
+    from unittest.mock import Mock
+    from types import SimpleNamespace
+    from autococ import live_battle as mod
+    import time
+    session = Mock()
+    before = SimpleNamespace(scene="enemy_village", confidence=.98, screenshot_path="a",
+                             observations={"recognition_scope": "battle_hud"})
+    after = SimpleNamespace(scene="battle", confidence=.99, screenshot_path="b", observations={})
+    session.observe.side_effect = [before, after, before, before, before]
+    battle = mod.Battle(session, None, {"evidence": []}, 0)
+    battle.base = before
+    battle.zero = time.monotonic()
+    monkeypatch.setattr(mod, "_clear_view", lambda f: None)
+    monkeypatch.setattr(mod, "_motion", lambda a,b: True)
+    assert battle.observe(True, opening=True) is after
+    with pytest.raises(FlowError):
+        battle.observe(True)
+    with pytest.raises(FlowError):
+        battle.observe(True, opening=True)
+    session.frozen_battle_tap.assert_not_called()
+
+
+def test_ordinary_loot_requires_matched_populated_glyphs():
+    import numpy as np
+    from unittest.mock import Mock
+    from autococ.vision import ScreenshotRecognizer
+    from autococ.ocr import OCRText
+    image = np.zeros((1440, 2560, 3), np.uint8)
+    for x in (132, 150, 168):
+        image[187:217, x:x+14] = [204, 251, 255]
+    reader = Mock()
+    recognizer = ScreenshotRecognizer(provider=reader)
+    reader.recognize_line_image.return_value = [OCRText("332", .99, None)]
+    assert recognizer._icon_run(image, "gold", 90, double=False)["text"] == "332"
+    reader.recognize_line_image.return_value = [OCRText("32", .99, None)]
+    assert recognizer._icon_run(image, "gold", 90, double=False) is None
+    assert recognizer._icon_run(image, "gold", 128, double=False) is None
+
+
+def test_daily_resume_only_advances_after_bound_receipt(tmp_path):
+    import json
+    from autococ.live_daily import GOAL, next_step
+    from autococ.tool_campaign import digest
+    assert next_step(tmp_path) == (0, "collect")
+    (tmp_path / "0.started.json").write_text(json.dumps(dict(step="collect", goal=GOAL)))
+    with pytest.raises(FlowError):
+        next_step(tmp_path)
+    run = "local"
+    (tmp_path / run).mkdir()
+    events = tmp_path / run / "events.jsonl"
+    events.write_text("test")
+    report = tmp_path / "run-local.json"
+    report.write_text(json.dumps(dict(
+        mode="live", run_id=run, failures=0, battles_completed=0,
+        provenance=dict(single_round=dict(net=dict(gems=0))),
+        task_results=[dict(task=k, status="succeeded") for k in ("launch", "collect")],
+    )))
+    (tmp_path / "0.done.json").write_text(json.dumps(dict(
+        run=run, report=digest(report), events=digest(events))))
+    assert next_step(tmp_path) == (1, "goal")
+    events.write_text("changed")
+    with pytest.raises(FlowError):
+        next_step(tmp_path)
+
+
+def test_goal_requires_early_stop_and_no_post_goal_action():
+    from autococ.live_daily import GOAL, verify_result
+    report = dict(mode="live", run_id="a", failures=0, battles_completed=0,
+                  stop_reason="goal_reached", provenance=dict(
+                      single_round=dict(net=dict(gems=0), final=dict(gold=GOAL))),
+                  task_results=[dict(task="launch", status="succeeded"),
+                                dict(task="goal", status="succeeded", reason="goal_reached")])
+    assert verify_result(report, "a", "goal") == {"gems": 0}
+    for override in (dict(battles_completed=1), dict(mode="simulated"), dict(stop_reason="timeout"),
+                     dict(task_results=report["task_results"] + [dict(task="train")])):
+        with pytest.raises(FlowError):
+            verify_result({**report, **override}, "a", "goal")
+
+
+def test_abandoned_preview_needs_exact_home_price_and_no_frozen_input():
+    from autococ.timeline_ledger import _balances
+    initial = dict(gold=90000, elixir=30000, dark_elixir=200, gems=11)
+    final = dict(initial, gold=88200)
+    m = dict(search_cost_gold=1800, search_count=1, resources_before=initial, returned_home=True)
+    report = dict(task_results=[dict(metrics=dict(m, receipt_kind="battle"))],
+                  provenance=dict(single_round=dict(final=final)))
+    rows = [dict(kind="single_checkpoint", task="launch", state="confirmed", balances=initial),
+            dict(kind="observation", scene="enemy_village"),
+            dict(kind="input_returned", operation="tap")]
+    assert _balances(rows, report, 1) == (initial, final, 2)
+    with pytest.raises(FlowError):
+        _balances(rows + [dict(kind="input_returned", operation="frozen_tap")], report, 1)
+    with pytest.raises(FlowError):
+        _balances(rows + [dict(kind="observation", scene="battle")], report, 1)
+    final["gems"] -= 1
+    with pytest.raises(FlowError):
+        _balances(rows, report, 1)
+
+
+def test_hero_state_needs_enclosed_health_bar_and_portrait():
+    import numpy as np
+    from autococ.live_battle import hero_status
+    im = np.zeros((720, 1280, 3), dtype=np.uint8)
+    im[625:690, 510:570] = [105, 20, 230]
+    assert hero_status(im, 540) == "unknown"
+    im[576:584, 505:575] = [20, 245, 95]
+    assert hero_status(im, 540) == "ready"
+    im[625:690, 510:570] = [150, 150, 150]
+    assert hero_status(im, 540) == "used"
+    im[574:585, 505:575] = 255
+    assert hero_status(im, 540) == "unknown"

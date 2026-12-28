@@ -96,6 +96,24 @@ def fuse_toolbar(image, texts, slots, version, *, line_reader=None, threshold=.9
             or len(troops) == 4 and all(s["unit_id"] and s["count"] is not None for s in troops)):
         return slots
     observed = headers = _headers(texts, threshold)
+    # Some event armies have a non-blue bonus card to the left of the
+    # regular four. Preserve it, but do not count its header as troop #1.
+    if len(headers) >= 5 and slots and troops:
+        first = slots[0]
+        left, top, right, bottom = first["bbox"]
+        pitch = _pitch(headers[1:])
+        if (first["kind"] == "siege" and first.get("unit_id") is None
+                and first.get("source") == "army" and first.get("count") == _quantity(headers[0]) == 30
+                and 5 <= left <= 22 and 95 <= right <= 110 and 590 <= top <= 600 and 705 <= bottom <= 715
+                and left <= headers[0].bbox[0] < headers[0].bbox[2] <= right + 3
+                and first["evidence"].get("header_hue") == 90 and pitch is not None
+                and all(s["bbox"][0] >= right for s in slots[1:])):
+            aligned = list(_aligned_slots(image, slots[1:], headers[1:]))
+            if sum(s["kind"] == "troop" for s in aligned) <= 4:
+                restored = _recover(image, headers[1:], aligned, version, pitch)
+                if restored and restored[0]["bbox"][0] >= right:
+                    return [dict(s, index=i) for i, s in enumerate([first] + restored)]
+            return slots
     pitch = _pitch(headers)
     if pitch is None and len(observed) >= 2 and callable(line_reader):
         try:
