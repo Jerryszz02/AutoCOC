@@ -483,8 +483,13 @@ class BattleObserver:
                     if scores:
                         if not self._earned_star_button(image, (x0, y0, x1, y1)):
                             break
-                    elif not (0 <= y0 <= 18 and 535 <= x0 <= 570 and self._timer_text(patch, current)):
-                        break
+                    else:
+                        # Only the static line is an anchor. The next line's
+                        # changing seconds can enter a tall OCR box at y=37.
+                        rows = 36 - y0
+                        if not (0 <= y0 <= 18 and 535 <= x0 <= 570 and
+                                self._timer_text(patch[:rows], current[:rows])):
+                            break
                     score = .95
                 scores.append(score)
             if len(scores) == 2:
