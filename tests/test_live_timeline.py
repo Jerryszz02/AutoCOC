@@ -456,3 +456,17 @@ def test_notice_only_uses_catalog_icon_after_verified_home(tmp_path, monkeypatch
         policy.advise.assert_called_once_with(session, "offline", CLOSE.read_bytes(), "home")
     else:
         policy.advise.assert_not_called()
+
+
+def test_only_unchanged_numeric_glyphs_allow_zoom_reread():
+    import numpy as np
+    from autococ.live_battle import same_loot_glyphs
+    im = np.zeros((720, 1280, 3), np.uint8)
+    before, after = [170581, 111373, 1627], [170581, 11373, 1627]
+    assert not same_loot_glyphs(im, im, before, after)
+    im[130:150, 62:138:3] = 255
+    assert same_loot_glyphs(im, im, before, after)
+    assert not same_loot_glyphs(im, im, before, [170581, 111372, 1627])
+    diff = im.copy()
+    diff[130:150, 62:80] = 0
+    assert not same_loot_glyphs(im, diff, before, after)

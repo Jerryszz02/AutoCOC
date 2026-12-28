@@ -120,6 +120,21 @@ def same_card(left, right):
             and abs(left.point[0]-right.point[0]) <= 5 and abs(left.point[1]-right.point[1]) <= 3)
 
 
+def same_loot_glyphs(first, second, expected, actual):
+    """Allow one fresh read of unchanged white digits after an OCR deletion."""
+    changed = [i for i, pair in enumerate(zip(expected, actual)) if pair[0] != pair[1]]
+    if len(changed) != 1:
+        return False
+    i, = changed
+    a, b = sorted([str(expected[i]), str(actual[i])], key=len)
+    if not any(a == b[:j] + b[j+1:] for j in range(len(b))):
+        return False
+    y = (88, 128, 168)[i]
+    masks = [cv2.inRange(im[y:y+26, 58:200], (200,)*3, (255,)*3) for im in (first, second)]
+    return (min(map(cv2.countNonZero, masks)) >= 120 and
+            cv2.matchTemplate(*masks, cv2.TM_CCOEFF_NORMED)[0, 0] >= .985)
+
+
 class Battle:
     def __init__(self, session, scout, receipt, start):
         self.s = session
@@ -157,8 +172,17 @@ class Battle:
             a.observe("zoom")
             _verify_scout_clock(s,a.frame,window)
             window.tighten(a.frame)
-            require(amounts(self.scout.observations)==amounts(a.frame.observations),
-                    "Opponent changed during zoom")
+            expected, actual = amounts(self.scout.observations), amounts(a.frame.observations)
+            if expected != actual:
+                suspect = a.frame
+                require(same_loot_glyphs(image_at(self.scout.screenshot_path),
+                                         image_at(suspect.screenshot_path), expected, actual),
+                        "Opponent changed during zoom")
+                a.observe("loot-reread")
+                _verify_scout_clock(s, a.frame, window)
+                window.tighten(a.frame)
+                _motion(suspect, a.frame)
+                require(amounts(a.frame.observations) == expected, "Unstable zoom loot")
             if _motion(before,a.frame,zoom=True):
                 break
         else:
