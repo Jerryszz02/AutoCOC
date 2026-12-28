@@ -440,7 +440,36 @@ class BattleObserver:
             if patch.size:
                 self.cards[round(slot["point"][0])] = (box, cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).copy())
 
-    def guard(self, image):
+    @staticmethod
+    def _timer_text(patch, current):
+        """Check pink glyph cores and adjacent dark outlines, ignoring moving terrain."""
+        if patch.shape != current.shape or not 120 <= patch.shape[1] <= 180:
+            return False
+        ink = ((patch.min(axis=2) > 150) & (patch[:, :, 2] > 210)
+               & (patch[:, :, 0] < 230))
+        near = cv2.dilate(ink.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        rim = (patch.max(axis=2) < 35) & near
+        if ink.sum() < 250 or rim.sum() < 400:
+            return False
+        diff = cv2.absdiff(patch, current).max(axis=2)
+        return all((diff[mask] < 20).mean() >= .95 and diff[mask].mean() < 6 for mask in (ink, rim))
+
+    def _earned_star_button(self, image, box):
+        # After the first star, 放弃 changes into the same wider 结束战斗
+        # control already observed in this scout. Only the battle timer
+        # authorizes this substitution. This button is never an input here.
+        scout = self.anchors.get("enemy_village")
+        if not scout or len(scout) != 2:
+            return False
+        (left, top, right, bottom), end = scout[1]
+        x, y, r, b = box
+        if not (52 <= left <= 66 and 119 <= right <= 132 and 524 <= top <= 532
+                and 548 <= bottom <= 557 and left < x < r < right
+                and abs(y-top) <= 4 and abs(b-bottom) <= 4):
+            return False
+        return cv2.absdiff(image[top:bottom, left:right], end).max() <= 4
+
+    def guard(self, image, *, timer_text=False):
         for scene, anchors in self.anchors.items():
             scores = []
             for (x0, y0, x1, y1), patch in anchors:
@@ -449,7 +478,19 @@ class BattleObserver:
                 difference = float(np.abs(current.astype(np.int16) - patch).mean())
                 # NCC alone tolerates a dimmed modal backdrop; absolute brightness does not.
                 if not math.isfinite(score) or score < .94 or difference > 15:
-                    break
+                    if not timer_text or scene != "battle":
+                        break
+                    if scores:
+                        if not self._earned_star_button(image, (x0, y0, x1, y1)):
+                            break
+                    else:
+                        # Only the static line is an anchor. The next line's
+                        # changing seconds can enter a tall OCR box at y=37.
+                        rows = 36 - y0
+                        if not (0 <= y0 <= 18 and 535 <= x0 <= 570 and
+                                self._timer_text(patch[:rows], current[:rows])):
+                            break
+                    score = .95
                 scores.append(score)
             if len(scores) == 2:
                 return scene, min(scores)
@@ -631,7 +672,8 @@ class BattleObserver:
         modal = self.modal_visible(image)
         guarded = (None if cloud["obscured"] or modal or
                    purpose == "line_boundary_wait" and self.recognizer.client_version != "18.647.2"
-                   else self.guard(image))
+                   else self.guard(image, timer_text=True) if purpose == "battle_hud" and
+                   getattr(self.recognizer, "live_timeline", False) is True else self.guard(image))
         guarded_at = time.monotonic()
         reading = None
         self.last_count_diagnostic = None

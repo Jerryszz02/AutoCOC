@@ -25,7 +25,7 @@ RESULT = "chest-continue"
 MAX_VIEWS = 8
 
 
-def chest(frame):
+def chest(frame, *, allow_fade=False):
     """Reject all offers, transitions, extra controls and uncalibrated rarities."""
     obs = frame.observations
     rows = obs["ocr"]
@@ -34,26 +34,44 @@ def chest(frame):
           and not any(obs.get(k) is not None for k in ("account_in_use", "event_panel", "event_reward_track",
                                                       "battle_reward", "battle_reward_claim", "surrender_dialog",
                                                       "star_bonus", "settlement")))
-    return closed_proof(frame.screenshot_path, rows)
+    return closed_proof(frame.screenshot_path, rows, allow_fade=allow_fade)
 
 
-def closed_proof(path, rows):
-    _need(len(rows) in (2, 3))
-    if len(rows) == 3:
+def closed_proof(path, rows, *, allow_fade=False):
+    # The "tap" animation disappears periodically. Only a paired live
+    # observation with both strong template matches may use the faded phase.
+    queue_size = None
+    if allow_fade:
+        badges = [r for r in rows if rewards._box_in(r.get("bbox"), (21, 639, 51, 677))]
+        if badges:
+            _need(len(badges) == 1 and badges[0]["text"] in ("1", "2", "3")
+                  and badges[0]["confidence"] >= .98)
+            badge = image_at(path)[614:647, 19:53]
+            _need(420 <= (badge.min(axis=2) > 100).sum() <= 540
+                  and 100 <= (badge.min(axis=2) > 140).sum() <= 190)
+            queue_size = int(badges[0]["text"])
+            rows = [r for r in rows if r not in badges]
+    faded = allow_fade and not any("点击" in row["text"] for row in rows)
+    _need(len(rows) in ((1, 2) if faded else (2, 3)))
+    if len(rows) == (2 if faded else 3):
         # This passive label appears after a delay. It never supplies the input point.
         recovery._one(rows, "跳过", (1150, 620, 1230, 685))
-    recovery._one(rows, "点击！", (550, 120, 750, 240))
+    if not faded:
+        recovery._one(rows, "点击！", (550, 120, 750, 240))
     label = recovery._one(rows, "普通|稀有", (575, 490, 690, 565))
     rarity = "ordinary" if "".join(label["text"].split()) == "普通" else "rare"
     image = image_at(path)
     backdrop = rewards._score(image, "battle_chest_background", rewards._BACKGROUND_ROI)
     score = rewards._score(image, "battle_chest_"+rarity, rewards._CHEST_ROI)
     hammers = rewards._hammers(image)
-    _need(backdrop >= .99 and score >= .98 and hammers and 1 <= hammers[0] <= 4
+    _need(backdrop >= .99 and score >= (.99 if faded else .98) and hammers and 1 <= hammers[0] <= 4
           and (rarity == "ordinary" or hammers[0] < 4))
     button = rewards._button("strike_battle_chest", "已验证免费宝箱", (600, 345, 680, 435), min(score, backdrop))
-    return dict(button=button, rarity=rarity, remaining=hammers[0], fractions=hammers[1],
-                background=backdrop, score=score, sha256=campaign.digest(path))
+    result = dict(button=button, rarity=rarity, remaining=hammers[0], fractions=hammers[1],
+                  background=backdrop, score=score, sha256=campaign.digest(path))
+    if queue_size is not None:
+        result["queue_size"] = queue_size
+    return result
 
 
 def _rising(image, rarity):

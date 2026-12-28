@@ -372,14 +372,14 @@ class _TransientShift(FlowError):
     """A small, well-correlated displacement. Never sufficient to issue input."""
 
 
-def _motion(before, after, *, zoom=False):
+def _motion(before, after, *, zoom=False, timeline=False):
     motion = measure_camera_motion(before.screenshot_path, after.screenshot_path, verify_landmarks=True)
     if _minimum_zoom_motion(motion):
         return True
     if (not zoom and after.scene == "battle" and motion["stationary"] is True
             and motion["inliers"] >= max(40, .9 * motion["matched_points"])):
         (a, b, x), (c, d, y) = motion["affine"]
-        if (max(abs(a-1), abs(d-1), abs(b), abs(c)) <= .002 and 3 <= math.hypot(x, y) < 4):
+        if (max(abs(a-1), abs(d-1), abs(b), abs(c)) <= .002 and 3 <= math.hypot(x, y) < (8 if timeline else 4)):
             raise _TransientShift("Hybrid view temporarily displaced")
     # A centered pinch may reduce scale. Reject rotation, translation, a loose
     # fit or a new layout even if the opponent text and loot happen to match.

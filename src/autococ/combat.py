@@ -67,6 +67,7 @@ def run_battle(session: GameSession) -> TaskResult:
     settlement_error: str | None = None
     vision_mode = bool(getattr(session.config, "vision_agent", None) and session.config.vision_agent.enabled)
     hybrid = session.config.battle.strategy == "edrag_hybrid"
+    timeline = hybrid and getattr(session, "live_timeline", False) is True
     custom_mode = bool(session.config.battle.strategy_file)
     natural_end = getattr(session, "allow_scout_exit", True) is False
     line_mode = hybrid or vision_mode or custom_mode or is_line_strategy(session.config.battle.strategy)
@@ -112,6 +113,8 @@ def run_battle(session: GameSession) -> TaskResult:
     try:
         if hybrid:
             from .hybrid_battle import deploy_hybrid, preview_input, retry_preview
+            if timeline:
+                from .live_battle import deploy as deploy_hybrid
             if (getattr(session, "single_round", False) is not True or not custom_mode or vision_mode
                     or required_buildings or getattr(getattr(session.config, "hybrid_ai", None),
                                                      "battle_enabled", False) is not True
@@ -345,7 +348,7 @@ def run_battle(session: GameSession) -> TaskResult:
             metrics["search_count"] = len(searches)
             screened_at = time.monotonic()
             session.event("battle_candidate", **search)
-            if decision.should_attack:
+            if timeline or decision.should_attack:
                 metrics["selected_target"] = asdict(target)
                 if hybrid or probed_rescout:
                     # The paid search loop owns the bounded next-target action.
@@ -786,6 +789,8 @@ def run_battle(session: GameSession) -> TaskResult:
             if settlement_error is not None or settlement is None or line_mode and not stable_line_result:
                 raise FlowError(settlement_error or "Battle chest settlement was not stable")
             from .battle_rewards import finish_claimed_battle_reward
+            if getattr(session, "live_timeline", False) is True and session.client_version == "19.32.21":
+                from .timeline_rewards import finish as finish_claimed_battle_reward
             home_after, metrics["battle_reward"] = finish_claimed_battle_reward(
                 session, settlement_frame, evidence)
         else:
@@ -1261,7 +1266,10 @@ def _candidate_changed(previous: SceneSnapshot, current: SceneSnapshot) -> bool:
 def _next_candidate(session: GameSession, previous: SceneSnapshot | None = None) -> SceneSnapshot:
     # Observed cloud transitions plus capture/OCR can take over 35 seconds.
     # wait_for still enforces the shorter session/task deadline.
-    deadline = time.monotonic() + 60
+    # Night matchmaking can exceed a minute. This extends only the passive
+    # search observation, never the scout timer or the overall task deadline.
+    wait = 150 if getattr(session, "live_timeline", False) is True else 60
+    deadline = time.monotonic() + wait
     independent_filter = (session.config.battle.resource_filter is not None
                           or bool(session.config.battle.strategy_file)
                           or is_line_strategy(session.config.battle.strategy))
@@ -1360,6 +1368,16 @@ def _settlement(snapshot: SceneSnapshot) -> dict:
         raise FlowError("Settlement stars have no independent recognition evidence")
     if result["evidence"].get("layout") == "defeat_with_claim_three_rows_v1":
         event = result.get("event_reward")
+        claim = snapshot.observations.get("battle_reward_claim") or {}
+        if event is None and claim.get("client_version") == "19.32.21":
+            from .timeline_rewards import claim as verify_claim
+            verify_claim(snapshot)
+            proof = result["evidence"]["loot"]
+            if (result["stars"] != 0 or result["percentage"] >= 50 or any(result["bonus"].values())
+                    or any(proof[k].get("source") != "native_digits"
+                           or proof[k].get("confidence", 0) < .98 for k in RESOURCES)):
+                raise FlowError("Chest claim without verified native loot")
+            return result
         if (not isinstance(event, dict) or event.get("kind") != "acid_elixir" or
                 type(event.get("amount")) is not int or event["amount"] <= 0 or
                 event.get("frame") != str(snapshot.screenshot_path) or

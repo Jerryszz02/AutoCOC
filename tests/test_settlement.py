@@ -585,6 +585,19 @@ class BrightStarTests(unittest.TestCase):
         self.assertEqual(result["evidence"]["brightness_checks"], [175, 195])
         self.assertEqual(recognize_earned_stars(image, client_version="19.32.21", percentage=60)["count"], 1)
 
+    def test_top_edge_noise_needs_dark_unused_stars_and_one_consistent_shape(self):
+        image = self.image()
+        image[20:42, 651:750] = 152
+        def count():
+            return recognize_earned_stars(image, client_version="19.32.21", percentage=50)["count"]
+        self.assertEqual(count(), 1)
+        for y, x in ((56, 613), (130, 739)):
+            image[y:y+20, x:x+30] = 158
+            self.assertIsNone(count())
+            image[y:y+20, x:x+30] = 0
+        image[image == 238] = 212
+        self.assertIsNone(count())
+
     def test_second_star_must_survive_both_brightness_checks(self):
         for value, expected in ((240, 2), (185, None), (152, None)):
             with self.subTest(value=value):

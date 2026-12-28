@@ -88,6 +88,39 @@ def _aligned_slots(image, slots, headers):
         yield s
 
 
+def missing_stack(native, slot, texts, line_reader, threshold):
+    """Double-read an empty header on an independently recognized idle troop."""
+    proof = slot["evidence"]
+    if (slot["kind"] != "troop" or slot["source"] != "army" or not slot["unit_id"]
+            or slot["count"] is not None or proof.get("count") or proof.get("header_conflict")
+            or proof.get("selection_outline") is not False or not .97 <= (slot["confidence"] or 0) <= 1
+            or not proof["identity"].get("version_verified") or native.shape != (1440, 2560, 3)
+            or not callable(line_reader)):
+        return None
+    x, _ = slot["point"]
+    l, t, r, b = slot["bbox"]
+    if (not (110 <= x <= 500 and 593 <= t <= 597 and 708 <= b <= 714 and 86 <= r-l <= 92)
+            or any(row.bbox and row.bbox[0] < r and row.bbox[2] > l
+                   and row.bbox[1] < 622 and row.bbox[3] > 595 for row in texts)):
+        return None
+    reads = []
+    for top, bottom, left in ((593, 620, -5), (591, 624, -14), (593, 621, -1)):
+        try:
+            lines = line_reader(native[2*top:2*bottom, 2*(x+left):2*(x+48)])
+        except OCRError:
+            return None
+        if len(lines) != 1 or not threshold <= lines[0].confidence <= 1:
+            continue
+        match = re.fullmatch(r"[xX×]([1-9][0-9]?)", lines[0].text)
+        if not match:
+            return None
+        reads.append((int(match[1]), lines[0].confidence))
+    if len(reads) < 2 or len({n for n, _ in reads}) != 1:
+        return None
+    return dict(text="x" + str(reads[0][0]), count=reads[0][0], confidence=min(c for _, c in reads),
+                bbox=(x-14, 591, x+48, 624), method="native_header", reads=reads)
+
+
 def fuse_toolbar(image, texts, slots, version, *, line_reader=None, threshold=.9):
     """No expected units/counts as input. Return original observations on ambiguity."""
     troops = [s for s in slots if s["kind"] == "troop"]
@@ -96,6 +129,24 @@ def fuse_toolbar(image, texts, slots, version, *, line_reader=None, threshold=.9
             or len(troops) == 4 and all(s["unit_id"] and s["count"] is not None for s in troops)):
         return slots
     observed = headers = _headers(texts, threshold)
+    # Some event armies have a non-blue bonus card to the left of the
+    # regular four. Preserve it, but do not count its header as troop #1.
+    if len(headers) >= 5 and slots and troops:
+        first = slots[0]
+        left, top, right, bottom = first["bbox"]
+        pitch = _pitch(headers[1:])
+        if (first["kind"] == "siege" and first.get("unit_id") is None
+                and first.get("source") == "army" and first.get("count") == _quantity(headers[0]) == 30
+                and 5 <= left <= 22 and 95 <= right <= 110 and 590 <= top <= 600 and 705 <= bottom <= 715
+                and left <= headers[0].bbox[0] < headers[0].bbox[2] <= right + 3
+                and first["evidence"].get("header_hue") == 90 and pitch is not None
+                and all(s["bbox"][0] >= right for s in slots[1:])):
+            aligned = list(_aligned_slots(image, slots[1:], headers[1:]))
+            if sum(s["kind"] == "troop" for s in aligned) <= 4:
+                restored = _recover(image, headers[1:], aligned, version, pitch)
+                if restored and restored[0]["bbox"][0] >= right:
+                    return [dict(s, index=i) for i, s in enumerate([first] + restored)]
+            return slots
     pitch = _pitch(headers)
     if pitch is None and len(observed) >= 2 and callable(line_reader):
         try:

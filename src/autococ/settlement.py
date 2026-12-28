@@ -121,23 +121,48 @@ def recognize_earned_stars(image, *, client_version=None, percentage=None) -> di
     """Count complete bright five-point silhouettes at the 1280x720 baseline."""
     result = _count_silhouettes(image, 140)
     if (result["count"] is not None or client_version != "19.32.21"
-            or type(percentage) is not int or not 0 < percentage < 100):
+            or type(percentage) is not int or not 0 < percentage <= 100):
         return result
     # The shaded village behind a victory can touch the white outline
     # or leave small grey fragments. Never discard a second star-sized object.
     shapes = result["evidence"]["shapes"]
     large = [shape for shape in shapes if shape["area"] >= 4000]
-    if not 1 <= len(large) <= (2 if percentage >= 50 else 1):
+    if percentage == 100:
+        if len(large) != 3 or len(shapes) != 3:
+            return result
+    elif not 1 <= len(large) <= (2 if percentage >= 50 else 1):
         return result
+    edge_noise = False
     for shape in shapes:
         left, top, right, bottom = shape["bbox_at_1280x720"]
         if shape["area"] < 4000 and (shape["verified"] or max(right - left, bottom - top) >= 80):
-            return result
-    foreground = _count_silhouettes(image, 175)
-    bright = _count_silhouettes(image, 195)
+            # A shaded background can touch the top of the star ROI.
+            # Never strip an interior fragment or infer a star from damage.
+            if (percentage >= 100 or len(large) != 1 or not large[0]["verified"]
+                    or shape["verified"] or top != 20 or shape["area"] >= 2600
+                    or left < 540 or right > 830 or bottom > 140):
+                return result
+            edge_noise = True
+    if edge_noise:
+        for patch in (image[56:78, 613:666], image[130:165, 739:784]):
+            if (patch.max(axis=2) < 150).mean() < .95:
+                return result
+        for level in (205, 220):
+            check = _count_silhouettes(image, level)
+            if check["count"] != 1 or len(check["evidence"]["shapes"]) != 1:
+                return result
+            box = check["evidence"]["shapes"][0]["bbox_at_1280x720"]
+            if any(abs(a-b) > 5 for a, b in zip(box, (458, 88, 583, 203))):
+                return result
+    low, high = (195, 210) if percentage == 100 else (175, 195)
+    foreground = _count_silhouettes(image, low)
+    bright = _count_silhouettes(image, high)
     if foreground["count"] != len(large) or bright["count"] != len(large):
         return result
     expected = [(458, 88, 583, 203), (558, 27, 724, 180)]
+    if percentage == 100:
+        expected.append((699, 89, 824, 204))
+
     def ordered(reading):
         return sorted(reading["evidence"]["shapes"], key=lambda s: s["bbox_at_1280x720"][0])
 
@@ -147,7 +172,8 @@ def recognize_earned_stars(image, *, client_version=None, percentage=None) -> di
                 or any(abs(a - b) > 3 for a, b in zip(bounds, second["bbox_at_1280x720"]))
                 or abs(first["area"] - second["area"]) > .05 * first["area"]):
             return result
-    foreground["evidence"].update(brightness_checks=[175, 195], bright_shapes=ordered(bright),
+    foreground["evidence"].update(brightness_checks=[low, high] + ([205, 220] if edge_noise else []),
+                                  bright_shapes=ordered(bright),
                                   initial_shapes=shapes)
     return foreground
 
