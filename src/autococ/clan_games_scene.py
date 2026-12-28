@@ -265,8 +265,19 @@ def _observed(frame, *, detail=False):
                 return None
 
         gold = cv2.inRange(hsv, (19, 85, 195), (30, 255, 255))
-        coverage = [float(np.mean(gold[t:b, l:r] > 0)) for l, t, r, b in (
-            (482, 156, 489, 250), (602, 156, 609, 250), (500, 257, 591, 266))]
+        edges = ((482, 156, 489, 250), (602, 156, 609, 250), (500, 257, 591, 266))
+        coverage = [float(np.mean(gold[t:b, l:r] > 0)) for l, t, r, b in edges]
+        # The expired first slot keeps its ratio on a red card. No actionable
+        # challenge or active progress may be inferred from that counter.
+        red = cv2.inRange(hsv, (0, 110, 145), (8, 255, 255)) | cv2.inRange(hsv, (172, 110, 145), (179, 255, 255))
+        border = [float(np.mean(red[t:b, l:r] > 0)) for l, t, r, b in edges]
+        if min(border) >= .60 and border[2] >= .85:
+            if detail or max(coverage) >= .10:
+                return None
+            current, target = ratio(slots[0], "")
+            if current >= target:
+                return None
+            return Reading("red_card", score, cap, remaining), (current, target)
         if not detail and max(coverage) < .20 and re.fullmatch(r"[1-9]\d{0,4}", slots[0]):
             return Reading("board", score, cap, remaining), None
         if min(coverage) < .60 or coverage[2] < .85:
@@ -312,7 +323,13 @@ def observed_board(frame) -> Reading | None:
 def observed_progress(frame) -> tuple[int, int] | None:
     """Return only the ratio on the gold first card of a verified Challenge tab."""
     result = _observed(frame)
-    return result[1] if result else None
+    return result[1] if result and result[0].page == "active" else None
+
+
+def red_counter(frame):
+    """A red card supports passive comparison and Back only."""
+    result = _observed(frame)
+    return result[1] if result and result[0].page == "red_card" else None
 
 
 def observed_detail(frame) -> dict | None:

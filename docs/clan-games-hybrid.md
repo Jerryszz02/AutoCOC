@@ -14,6 +14,8 @@
 4. 未配置本地动作校准时，已验证的图标板可以返回 `board_read` 和 `read_scope=observed_counters`。`personal_score/personal_cap` 是个人分，`progress/progress_target` 是已接进度。`remaining_sec` 是竞赛剩余时间，`challenge_remaining_sec` 是挑战剩余时间。`observed_task` 只记录本机识别结果，连胜类标记 `requires_win_streak`，不会产生可执行卡片。不会自动把观察结果改写成校准文件。缺少足够证据的页面会跳过或停止，不猜测按钮。
 5. 可从本地 observation 构造 `SceneSnapshot(scene, confidence, path, observations)`，离线调用 `clan_games_navigation.open_control(frame)`、`clan_games_scene.read_panel(frame, None)` 或 `clan_games_scene.observed_detail(frame)`。原图、身份、摘要、OCR 和运行报告均只留本机。
 
+19.32.21 的首格在挑战到期后可能保留红框和原进度。核对页签、倒计时、个人积分、七个普通分值及红框三边后，`red_card` 仅记录 `inactive_counter`。该读数不生成进行中的任务，也不允许打开、续时或接取。若旧版只读在进入该面板时中断，可用 `board --close-panel <失败读板编号> --config <原配置> --check-ledger` 复核最新一次读板操作和三张面板原图。改为 `--live` 后，另取两帧核对同一红框、积分和倒计时，确认后仅用系统返回退出面板和活动列表，再核对主村与库存。原失败保留。
+
 ## 接取与战斗的本机校准
 
 以下自动操作按带有完整任务正文的布局开发并用合成数据验证。当前图标板缺乏这类证据，不能直接套用。未取得目标卡片详情及可验证的安全接取样本前，保持只读。
