@@ -863,6 +863,9 @@ def _failed_scout(root, step, run):
     if report["task_results"][-1]["reason"] == "游戏进程或前台显示绑定变化":
         return _home_only(root, step, run, report)
     if report["task_results"][-1]["reason"] == "奖励、弹窗或异常画面，停止验收":
+        from .returned_ground import CHEST_KIND, archived
+        if receipt.exists() and read(receipt).get("kind") == CHEST_KIND:
+            return archived(root, step, run)
         return _menu_only(root, step, run)
     review = read(receipt)
     if review.get("kind") == "interrupted_defense":
@@ -1436,7 +1439,7 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
         if games or allow_scout or allow_games:
             raise REFUSED("侦察中断回村不可附带其他操作")
         return scout_return.run(path, reviewed, live=live, check_ledger=check_ledger)
-    if stage in ("ground-reconcile", "scout-reconcile"):
+    if stage in ("ground-reconcile", "scout-reconcile", "chest-reconcile"):
         from . import returned_ground
         if games or allow_scout or allow_games:
             raise REFUSED("中断复核不可附带其他操作")
@@ -1576,7 +1579,7 @@ def main(argv=None):
     from .defense_review import ARCHIVE
     parser = argparse.ArgumentParser(description="工具验收，每次最多一场，默认离线", allow_abbrev=False)
     parser.add_argument("stage", choices=("readonly", "board", "home-idle", "list-idle", "ground-reconcile", "scout-return",
-                                          "scout-reconcile", "recover-idle", "chest-idle",
+                                          "scout-reconcile", "chest-reconcile", "recover-idle", "chest-idle",
                                           "chest-continue", *chest_stages, *defense_stages, ARCHIVE, *STEPS))
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--live", action="store_true")
