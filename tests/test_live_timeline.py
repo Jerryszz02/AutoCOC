@@ -42,6 +42,15 @@ def test_only_redrawn_numbers():
             resource_icon=dict(confidence=.95,bbox_at_1280x720=[32,t,58,t+28]))
         for key,t in zip(names,(88,128,168))}}
     assert amounts(obs)==[12345]*3
+    obs["resources"]["gold"] = 1590096
+    for text in ("1 590 096", "1590 096", "1 590096", "1590096"):
+        obs["resource_evidence"]["gold"]["text"] = text
+        assert amounts(obs)[0] == 1590096
+    for text in ("15 90096", "15900 96", "1 590 097"):
+        obs["resource_evidence"]["gold"]["text"] = text
+        with pytest.raises(FlowError):
+            amounts(obs)
+    obs["resources"]["gold"] = 12345
     obs["resource_evidence"]["gold"]["text"]="12345 abc"
     with pytest.raises(FlowError):
         amounts(obs)
