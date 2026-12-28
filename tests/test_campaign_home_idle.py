@@ -108,7 +108,145 @@ def test_no_second_attempt_after_any_intent(tmp_path, monkeypatch, case):
 
 
 @pytest.mark.parametrize("option", ["allow_games", "games", "allow_scout", "unpaid", "replace_failed", "project_frames"])
-def test_cannot_mix_reconnect_with_other_actions(tmp_path, monkeypatch, option):
+@pytest.mark.parametrize("stage", [h.STAGE, h.LIST])
+def test_cannot_mix_reconnect_with_other_actions(tmp_path, monkeypatch, option, stage):
     monkeypatch.setattr(c, "directory", lambda: tmp_path)
     with pytest.raises(FlowError):
-        c.run(h.STAGE, tmp_path/"unused", reviewed=ID, check_ledger=True, **{option: True})
+        c.run(stage, tmp_path/"unused", reviewed=ID, check_ledger=True, **{option: True})
+
+
+BOARD = "20261225-090000-000000-abcdef01"
+
+
+@pytest.mark.parametrize("fault", ["ok", "missing", "weak", "moved", "changed", "split", "dialog", "repeat",
+                                   "账号", "设备", "登录", "验证", "维护", "支付", "宝石", "购买", "有人",
+                                   "flat", "gem", "name", "list", "copy", "account", "retry", "another"])
+def test_verify_passive_description_before_ignoring_it(tmp_path, monkeypatch, fault):
+    def text(label, box):
+        return dict(text=label, bbox=box, confidence=.999)
+
+    row = text("正在"+"甲"*21, [570, 526, 1032, 554])
+    ref = SceneSnapshot("unknown", 0, tmp_path/"list.png", dict(ocr=[dict(row)]))
+    btn = text("重新载入游戏", [330, 406, 430, 430])
+    rows = [text("提示信息", [330, 292, 416, 324]),
+            text("因为太久没有进行操作，您已断开连接。", [329, 333, 648, 358]), btn, row]
+    obs = dict(ocr=rows, buttons=[dict(btn, point=[380, 418], name="retry")])
+    frame = SceneSnapshot("disconnected", .95, tmp_path/"idle.png", obs)
+    old = np.random.default_rng(9).integers(0, 255, (720, 1280, 3), dtype=np.uint8)
+    now = (old*.4).astype(np.uint8)
+    monkeypatch.setattr(h, "image_at", lambda path: old if path == ref.screenshot_path else now)
+    if fault == "ok":
+        with pytest.raises(FlowError):
+            h.recovery.reload_point(frame)
+        assert h.list_target(frame, ref) == [380, 418]
+        assert len(rows) == 4 and frame.observations["ocr"][-1] is row
+        return
+    if fault == "missing":
+        rows.pop()
+    elif fault == "weak":
+        row["confidence"] = .97
+    elif fault == "moved":
+        row["bbox"] = [570, 342, 1032, 375]
+    elif fault == "changed":
+        row["text"] = row["text"][:-1]+"乙"
+    elif fault == "split":
+        rows.extend([dict(row, text=t) for t in ("支", "付")])
+    elif fault == "dialog":
+        rows[1]["text"] = "您已断开连接。"
+    elif fault == "repeat":
+        obs["repeated_pixels"] = True
+    elif fault == "account":
+        obs["account_in_use"] = {}
+    elif fault == "retry":
+        obs["buttons"] *= 2
+    elif fault == "another":
+        rows.append(dict(btn, text="更多"))
+    elif fault == "flat":
+        now = old
+    elif fault in ("gem", "name", "list", "copy"):
+        x, y = dict(gem=(1100, 165), name=(125, 52), list=(215, 275), copy=(580, 527))[fault]
+        now[y:y+27, x:x+89] = 0
+    else:
+        rows.append(dict(row, text=fault))
+    with pytest.raises(FlowError):
+        h.list_target(frame, ref)
+
+
+def list_evidence(tmp_path):
+    root = tmp_path/"ledger"
+    original = root/BOARD/"events.jsonl"
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b'{"time":2}')
+    report = root/f"run-{BOARD}.json"
+    report.write_bytes(b'{}')
+    os.utime(report, (5100, 5100))
+    exit_log = root/f"exit-{BOARD}/events.jsonl"
+    (exit_log.parent/"frames").mkdir(parents=True)
+    exit_log.touch()
+    images = []
+    for i, label in enumerate(("games-list-resume", "games-list-resume-confirm"), 1):
+        image = exit_log.parent/f"frames/{i:05}-{label}.png"
+        image.write_bytes(bytes([i]))
+        images.append(image)
+    info = dict(reviewed=BOARD, report=c.digest(report), events=c.digest(original),
+                exit_events=c.digest(exit_log), images=list(map(c.digest, images)))
+    return root, info, images
+
+
+@pytest.mark.parametrize("fault", ["ok", "input", "missing", "reuse", "mismatch", "same"])
+def test_list_proof_only_after_zero_input_exit(tmp_path, monkeypatch, fault):
+    root, info, images = list_evidence(tmp_path)
+    conn = dict(logical_display_id=3, physical_display_id="fake")
+    monkeypatch.setattr(c, "_board_detail_proof", lambda *a, **k: ((1, 2), conn, {}))
+    events = [dict(reused_foreground=fault == "reuse"), {}, {}]
+    if fault == "input":
+        events.append(dict(kind="input_prepared"))
+    if fault == "missing":
+        events.pop()
+    if fault == "same":
+        images[1].write_bytes(images[0].read_bytes())
+    monkeypatch.setattr(h.defense, "events_for", lambda *a: events)
+    monkeypatch.setattr(h.recovery, "ScreenshotRecognizer", Mock())
+    monkeypatch.setattr(h.defense, "native", lambda d, e, i, l: SceneSnapshot("unknown", 0, images[i-1], {}))
+    monkeypatch.setattr(c, "_list_exit_target", lambda *a, **k: (1, 3 if fault == "mismatch" else 2))
+    if fault == "ok":
+        proof, frame = h.list_proof(root, BOARD)
+        assert proof == dict(info, display=[3, "fake"], balances={}) and frame.screenshot_path == images[-1]
+    else:
+        with pytest.raises(FlowError):
+            h.list_proof(root, BOARD)
+
+
+@pytest.mark.parametrize("fault", ["ok", "uncertain", "timeout", "active", "pending", "later", "other_exit",
+                                   "intent", "returned", "report", "events", "exit_events", "images", "same"])
+def test_list_reload_never_repeats_or_switches_evidence(tmp_path, monkeypatch, fault):
+    root, info, images = list_evidence(tmp_path)
+    session = Mock(directory=root/"reload", action_count=1, _uncertain_input=fault == "uncertain")
+    session.events_path = root/"events.jsonl"
+    session.events_path.touch()
+    session.observe.side_effect = [SceneSnapshot("disconnected", .95, images[0 if fault == "same" else i],
+                                                dict(observed_at_monotonic=i)) for i in (0, 1)]*2
+    monkeypatch.setattr(h, "list_target", lambda *a: [380, 418])
+    blocker = dict(active=root/"active.lock", pending=tmp_path/"single-pending.json",
+                   later=root/"readonly-new.json", other_exit=root/"exit-other/events.jsonl",
+                   intent=root/f"list-idle-{BOARD}-intent.json", returned=root/f"list-idle-{BOARD}-returned.json")
+    if fault in blocker:
+        blocker[fault].parent.mkdir(exist_ok=True)
+        blocker[fault].touch()
+    if fault in ("report", "events", "exit_events", "images"):
+        info[fault] = "changed"
+    if fault == "timeout":
+        session.tap.side_effect = TimeoutError
+    if fault == "ok":
+        assert h.reload_once(session, root, info, None, stage=h.LIST)["needs_new_readonly"]
+        assert (root/f"list-idle-{BOARD}-returned.json").is_file()
+    else:
+        with pytest.raises(TimeoutError if fault == "timeout" else FlowError):
+            h.reload_once(session, root, info, None, stage=h.LIST)
+    if fault in ("ok", "timeout", "uncertain"):
+        with pytest.raises(FlowError):
+            h.reload_once(session, root, info, None, stage=h.LIST)
+        session.tap.assert_called_once()
+        assert session.tap.call_args.kwargs["reason"] == h.LIST_REASON
+    else:
+        session.tap.assert_not_called()

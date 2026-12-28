@@ -280,6 +280,38 @@ def test_merged_clan_clock_is_only_a_passive_anchor(fault):
             c._list_exit_target(frame, balances)
 
 
+@pytest.mark.parametrize("fault", ["ok", "high", "wrong", "weak", "size", "missing", "multiple",
+                                   "low", "offset", "mismatch", "extra", "prompt", "no_reader", "no_image"])
+def test_dim_event_balance_needs_unambiguous_native_digits(monkeypatch, fault):
+    from autococ import images, tool_campaign as c
+    data = timed_list()
+    data[9]["confidence"] = {"high": .96, "low": .89}.get(fault, .944)
+    if fault == "offset":
+        data[9]["bbox"][0] = 1111
+    if fault == "mismatch":
+        data[9]["text"] = "1-234-568"
+    if fault == "extra":
+        data.append(dict(data[9]))
+    if fault == "prompt":
+        data.append(entry("支付", [750, 420, 850, 450]))
+    frame = SceneSnapshot("unknown", 0, None, dict(ocr=data, event_panel={"events": True}))
+    balances = dict(gold=123456, elixir=1234567, dark_elixir=2345, gems=123)
+    shape = (720, 1280, 3) if fault == "size" else (1440, 2560, 3)
+    monkeypatch.setattr(images, "read_frame", lambda _: None if fault == "no_image" else np.zeros(shape))
+
+    def read(image):
+        assert image.shape == (74, 226, 3)
+        row = NS(text="1234568" if fault == "wrong" else "1234567", confidence=.97 if fault == "weak" else .99)
+        return [row]*{"missing": 0, "multiple": 2}.get(fault, 1)
+
+    provider = None if fault == "no_reader" else NS(recognize_line_image=read)
+    if fault in ("ok", "high"):
+        assert c._list_exit_target(frame, balances, provider=provider) == nav.open_control(frame)
+    else:
+        with pytest.raises(FlowError):
+            c._list_exit_target(frame, balances, provider=provider)
+
+
 def _first_events():
     return listing()[:2] + [
         entry("X", [1031, 32, 1077, 75]),
