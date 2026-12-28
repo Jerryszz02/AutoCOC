@@ -130,7 +130,8 @@ def same_loot_glyphs(first, second, expected, actual):
     if not any(a == b[:j] + b[j+1:] for j in range(len(b))):
         return False
     y = (88, 128, 168)[i]
-    masks = [cv2.inRange(im[y:y+26, 58:200], (200,)*3, (255,)*3) for im in (first, second)]
+    right = 64 + 16*len(b)
+    masks = [cv2.inRange(im[y:y+26, 58:right], (200,)*3, (255,)*3) for im in (first, second)]
     return (min(map(cv2.countNonZero, masks)) >= 120 and
             cv2.matchTemplate(*masks, cv2.TM_CCOEFF_NORMED)[0, 0] >= .985)
 
