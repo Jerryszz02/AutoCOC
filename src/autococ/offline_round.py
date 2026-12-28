@@ -68,6 +68,8 @@ class Journal:
     failed: str | None = None
     routine: object = None
     settled: set = field(default_factory=set)
+    goal_stop: str | None = None
+    goals: dict = field(default_factory=dict)
     lock: Lock = field(default_factory=Lock)
 
     def check(self):
@@ -301,6 +303,34 @@ def _battle(task, routine, journal, report, scenario):
         raise FlowError(journal.failed)
 
 
+def _resources(task, routine, journal, report, scenario):
+    def progress():
+        return resource_progress(_home(journal.balances, Path("simulated-home")), task)
+
+    settled_before = len(journal.settled)
+    before = progress()
+    if before.completed:
+        report["trace"].append("goal_reached")
+        after = before
+    else:
+        require(not journal.settled and task.goal.battles in (None, 1)
+                and task.max_battles == 1, "One-battle demo only")
+        _battle(task, routine, journal, report, scenario)
+        after = progress()
+    if task.goal.battles:
+        count = len(journal.settled) - settled_before
+        goal = dict(current=count, target=task.goal.battles, completed=count >= task.goal.battles)
+    else:
+        goal = dict(current=after.current, target=after.target, completed=after.completed)
+    journal.goals[task.id] = goal
+    if not goal["completed"]:
+        goal["reason"] = "task_limit_reached"
+        if not task.continue_on_limit or journal.searches >= min(routine.max_searches, routine.max_gold // PRICE):
+            journal.failed = goal["reason"]
+            raise FlowError(journal.failed)
+    return goal["completed"]
+
+
 def simulate(routine=None, *, scenario="normal", journal=None):
     routine = routine or default_routine()
     journal = journal or Journal()
@@ -311,7 +341,8 @@ def simulate(routine=None, *, scenario="normal", journal=None):
                   real_requests=0, real_inputs=0, formal_acceptance=False)
     try:
         require(journal.routine is None or journal.routine == routine, "Different queue on resume")
-        require(not journal.failed, "Review the previous incomplete plan")
+        if journal.failed:
+            raise FlowError(journal.failed)
         journal.routine = routine
         tasks = preview(routine)
         report["queue"] = [t.id for t in tasks]
@@ -322,8 +353,11 @@ def simulate(routine=None, *, scenario="normal", journal=None):
             session = _LocalSession(journal, Path(folder), trace, scenario)
             for task in tasks:
                 journal.check()
+                if journal.goal_stop:
+                    break
                 if task.id in journal.completed:
                     continue
+                reached = False
                 trace.append(task.id)
                 if task.kind in ("collect", "request"):
                     handler = collect_resources if task.kind == "collect" else request_reinforcements
@@ -339,26 +373,24 @@ def simulate(routine=None, *, scenario="normal", journal=None):
                     trace.extend([receipt.reason, "home"])
                 elif task.games_mode == "read_only":
                     _navigate("games", trace, journal, scenario)
+                    reached = True
                 elif task.kind == "train":
                     _navigate("menu", trace, journal, scenario)
                     trace.extend(["back", "home"])
                 elif task.kind == "resources":
-                    home = _home(journal.balances, Path("simulated-home"))
-                    if resource_progress(home, task).completed:
-                        trace.append("goal_reached")
-                    else:
-                        require(task.goal.battles in (None, 1) and task.max_battles == 1, "One-battle demo only")
-                        _battle(task, routine, journal, report, scenario)
+                    reached = _resources(task, routine, journal, report, scenario)
                 else:
                     raise FlowError("No simulated fixture for task " + task.kind)
                 journal.completed.add(task.id)
-                if task.stop_on_goal and task.kind in {"resources", "clan_games"}:
+                if task.stop_on_goal and reached:
+                    journal.goal_stop = task.id
                     break
         report["status"] = "complete"
     except FlowError as exc:
         report.update(status="stopped", reason=str(exc))
     finally:
-        report.update(pending=journal.pending, searches=journal.searches, calls=len(journal.attempts),
+        report.update(pending=journal.pending, goals=dict(journal.goals), goal_stop=journal.goal_stop,
+                      searches=journal.searches, calls=len(journal.attempts),
                       panel_calls=len(journal.panels), settled=len(journal.settled), balances=dict(journal.balances),
                       simulated_budget_left=str(journal.remaining_cny))
         journal.lock.release()

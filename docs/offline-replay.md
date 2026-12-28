@@ -14,6 +14,8 @@ python -B scripts/simulate_round.py --scenario unknown_input
 
 第一条演示从[日常示例](examples/hybrid-daily.toml)读取顺序，用原有的 `prepare_queue` 和 `SingleRunner` 预演。然后在模拟环境执行收集、免费求援、竞赛读板、一场资源战、免费宝箱、奖励详情和回村核账。收集和求援使用原任务处理器，页面及余额由本地替身提供。捐兵关闭。可用 `--routine` 指定相同范围的本地 TOML。这里的资源战演示一次只支持一场，不接取挑战。
 
+模拟器在搜敌前和回村后核对库存，`goals` 记录当前值、目标值和达标结果。一场后未达标会报告 `task_limit_reached`。只有显式开启 `continue_on_limit` 且仍有搜敌额度才继续下一项。`stop_on_goal` 生效时，`goal_stop` 记录结束队列的任务，复用同一份模拟记录不会启动后续任务。
+
 第二条展示 `timeline-1` 的请求字段、固定回复和回执。用 `--reply 文件.json` 替换输出中的 `reply` 对象，或用 `--latency-ms 25000` 测超时。四侧 A、B、C、D 各有九个候选点，法术使用内部 G 网格。投影基于示例镜头，落点合法性待实机核实。模型替身按对手限一次，换镜头和坏回复不重发。以首次实际模拟投放为零点，负数表示首张卡在开战前选中。
 
 | 示例计划 | 动作 |

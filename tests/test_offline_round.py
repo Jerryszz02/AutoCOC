@@ -26,6 +26,7 @@ def test_queue_never_opens_device_or_network(monkeypatch):
     assert result["calls"] == result["searches"] == result["settled"] == 1
     assert result["settlement"]["net"]["gold"] == 23000 - PRICE
     assert result["settlement"]["net"]["gems"] == 0
+    assert result["goals"]["farm"] == dict(current=1, target=1, completed=True)
     assert result["execution"]["counts"]["activate_ability"] == 1
     assert result["trace"].count("send") == 1 and result["trace"][-1] == "home"
     again = simulate(routine, journal=journal)
@@ -97,3 +98,40 @@ def test_concurrent_start_and_unrelated_defense():
     report = simulate(scenario="defense", journal=journal)
     assert report["settlement"]["net"]["gold"] == 23000-PRICE
     assert report["later_defense"]["gold"] == -70
+
+
+@pytest.mark.parametrize("task_id,target", [("games", None), ("farm", 100000), ("farm", 110000)])
+def test_goal_stop_survives_resume(task_id, target):
+    routine = default_routine()
+    _, request, games, farm = routine.tasks
+    first = games if task_id == "games" else replace(farm, goal=GoalConfig(resource_targets={"gold": target}))
+    routine = replace(routine, tasks=(replace(first, stop_on_goal=True), request))
+    journal = Journal()
+    for _ in range(2):
+        result = simulate(routine, journal=journal)
+        assert result["status"] == "complete" and result["goal_stop"] == task_id
+        assert result["searches"] == int(target == 110000)
+        assert "request" not in result["trace"]
+        if target:
+            assert result["goals"]["farm"]["completed"]
+
+
+@pytest.mark.parametrize("allow,searches,continues", [(False, 2, False), (True, 1, False), (True, 2, True)])
+def test_unmet_stock_limit_is_distinct_from_goal_and_never_replays(allow, searches, continues):
+    routine = default_routine()
+    _, request, _, farm = routine.tasks
+    task = replace(farm, goal=GoalConfig(resource_targets={"gold": 500000}),
+                   stop_on_goal=True, continue_on_limit=allow)
+    routine = replace(routine, tasks=(task, request), max_searches=searches)
+    journal = Journal()
+    result = simulate(routine, journal=journal)
+    assert result["goals"]["farm"] == dict(current={"gold": 123000 - PRICE}, target={"gold": 500000},
+                                          completed=False, reason="task_limit_reached")
+    assert result["pending"] is None and result["goal_stop"] is None
+    assert ("send" in result["trace"]) == continues
+    if not continues:
+        assert result["reason"] == "task_limit_reached"
+    again = simulate(routine, journal=journal)
+    assert again["status"] == result["status"] == ("complete" if continues else "stopped")
+    assert again.get("reason") == result.get("reason")
+    assert again["searches"] == again["settled"] == 1 and "send" not in again["trace"]
