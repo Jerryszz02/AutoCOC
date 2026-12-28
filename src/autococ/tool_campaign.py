@@ -904,6 +904,9 @@ def _failed_scout(root, step, run):
     folder = root/f"review-{run}"
     receipt, pending = folder/"receipt.json", folder/"single-pending.json"
     report = read(path)
+    from . import league_menu
+    if str(report["task_results"][-1]["reason"]).startswith(league_menu.TIMEOUT):
+        return league_menu.archived(root, step, run)
     if report["task_results"][-1]["reason"] == "游戏进程或前台显示绑定变化":
         return _home_only(root, step, run, report)
     if report["task_results"][-1]["reason"] == "奖励、弹窗或异常画面，停止验收":
@@ -1130,7 +1133,8 @@ def _replacement(root, step, run, reviewed, fingerprint):
     if (not re.fullmatch("[a-f0-9]{64}", fingerprint)
             or (failed["source"] == fingerprint and not (
                 failed.get("no_lines") or failed.get("home_only") or failed.get("skipped")
-                or failed.get("network_only") or failed.get("rejected_reply") or failed.get("launch_stop")))
+                or failed.get("network_only") or failed.get("rejected_reply") or failed.get("launch_stop")
+                or failed.get("league_stop")))
             or [e["kind"] for e in events] != ["session_connected", "observation", "observation"]
             or events[0]["time"] <= failed["ended"] or events[0]["client_version"] != "19.32.21"
             or events[0]["transport"] != "mumu_native" or any(e["run"] != folder.name for e in events)
@@ -1558,6 +1562,11 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
         raise REFUSED("未付费首场继续只用于该阶段的核账或实机")
     if check_ledger and live:
         raise REFUSED("台账预检不可与实机同时使用")
+    if stage == "league-return":
+        from . import league_menu
+        if games or allow_scout or allow_games:
+            raise REFUSED("联赛说明页退出不可附带其他操作")
+        return league_menu.run(path, reviewed, live=live, check_ledger=check_ledger)
     if stage == "scout-return":
         from . import scout_return
         if games or allow_scout or allow_games:
@@ -1708,7 +1717,7 @@ def main(argv=None):
     from .defense_review import ARCHIVE
     parser = argparse.ArgumentParser(description="工具验收，每次最多一场，默认离线", allow_abbrev=False)
     parser.add_argument("stage", choices=("readonly", "board", "home-idle", "home-welcome", "list-idle",
-                                          "ground-reconcile", "scout-return",
+                                          "ground-reconcile", "scout-return", "league-return",
                                           "scout-reconcile", "chest-reconcile", "recover-idle", "chest-idle",
                                           "chest-continue", *chest_stages, *defense_stages, ARCHIVE, *STEPS))
     parser.add_argument("--config", type=Path, required=True)

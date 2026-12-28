@@ -143,9 +143,12 @@ def _origin(root, run, source, *, short_retest=False):
     claim = campaign.read(prior)
     folder = root/f"review-{previous}"
     proof = folder/"receipt.json"
-    if short_retest and claim["prior"].get("launch_stop"):
+    if short_retest and (claim["prior"].get("launch_stop") or claim["prior"].get("league_stop")):
         _need(not proof.exists() and not proof.is_symlink()
               and claim["prior"]["gold"] == claim["prior"]["searches"] == 0)
+        if "league_stop" in claim["prior"]:
+            _need("launch_stop" not in claim["prior"] and claim["prior"]["league_stop"]["returned"]
+                  == campaign.digest(root/f"league-return-{previous}-returned.json"))
         proof = folder/"summary.json"
     _need(claim["prior"]["failed"] == previous and claim["source"] == source
           and claim["plan"] == campaign.slice_for(stage)
