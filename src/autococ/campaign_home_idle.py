@@ -1,4 +1,4 @@
-"""One reviewed home-only idle reload between campaigns, never a paid continuation."""
+"""One reviewed idle reload between campaigns, never a paid continuation."""
 from dataclasses import replace
 import json
 import re
@@ -12,7 +12,46 @@ from .hybrid_samples_capture import _Reader
 from .queue_lock import live_guard, run_lock
 
 STAGE = "home-idle"
+LIST = "list-idle"
 REASON = "Reload idle over reviewed home with no outstanding action"
+LIST_REASON = "Reload idle over reviewed event list after a zero-input exit check"
+
+
+def _list_available(root, reviewed):
+    _need(re.fullmatch(campaign.RUN, reviewed) and not (root/"active.lock").exists()
+          and not (root.parent/"single-pending.json").exists()
+          and not any((root/f"{LIST}-{reviewed}-{suffix}.json").exists() for suffix in ("intent", "returned")))
+    path = root/f"run-{reviewed}.json"
+    _need(path.resolve() == path and path.is_file())
+    cutoff = path.stat().st_mtime_ns
+    _need(all(p == root/f"exit-{reviewed}/events.jsonl" or p.stat().st_mtime_ns < cutoff
+              for p in root.glob("exit-*/events.jsonl")))
+    for pattern in ("readonly-*.json", "run-*.json", "replacement-*.json", "retested-*.json", "*-intent.json"):
+        _need(all(p == path or p.stat().st_mtime_ns < cutoff for p in root.glob(pattern)))
+
+
+def list_proof(root, reviewed):
+    """A rejected exit observation is never permission to repeat an input."""
+    _list_available(root, reviewed)
+    point, conn, initial = campaign._board_detail_proof(root, reviewed, listing=True)
+    report = root/f"run-{reviewed}.json"
+    original = root/reviewed/"events.jsonl"
+    last = json.loads(original.read_bytes().splitlines()[-1])
+    folder = root/f"exit-{reviewed}"
+    display = [conn["logical_display_id"], str(conn["physical_display_id"])]
+    events = defense.events_for(folder, dict(display=display), last["time"])
+    _need(len(events) == 3 and not events[0]["reused_foreground"])
+    rec = recovery.ScreenshotRecognizer(recovery.OCRConfig(max_side_len=1280))
+    rec.client_version = "19.32.21"
+    images = []
+    for i, label in enumerate(("games-list-resume", "games-list-resume-confirm"), 1):
+        frame = defense.native(folder, events[i], i, label)
+        _need(campaign._list_exit_target(frame, initial, provider=rec.provider) == point)
+        images.append(campaign.digest(frame.screenshot_path))
+    _need(images[0] != images[1])
+    return dict(display=display, reviewed=reviewed, balances=initial, report=campaign.digest(report),
+                events=campaign.digest(original), exit_events=campaign.digest(folder/"events.jsonl"),
+                images=images), frame
 
 
 def available(root, reviewed):
@@ -94,35 +133,76 @@ def target(frame, reference):
 
 
 class IdleSession(recovery.ReconnectSession):
+    reason = REASON
+
     def tap(self, snapshot, point, *, reason):
-        _need(reason == REASON and snapshot is self.last_snapshot and snapshot.scene == "disconnected"
+        _need(reason == self.reason and snapshot is self.last_snapshot and snapshot.scene == "disconnected"
               and point == self.authorized_point)
         recovery.GameSession.tap(self, snapshot, point, reason=reason)
 
 
-def reload_once(session, root, info, reference):
+def _list_copy(frame):
+    """Identify a single already-visible noninteractive description below the dialog."""
+    rows = frame.observations["ocr"]
+    hits = [row for row in rows if re.search(recovery.UNSAFE, "".join(row["text"].split()))]
+    _need(len(hits) == 1 and re.findall(recovery.UNSAFE, "".join("".join(row["text"].split())
+                                                               for row in rows)) == ["正在"])
+    row = hits[0]
+    text = "".join(row["text"].split())
+    l, t, r, b = row["bbox"]
+    _need(len(text) == 23 and re.findall(recovery.UNSAFE, text) == ["正在"]
+          and .98 <= row["confidence"] <= 1 and 568 <= l <= 572 and 524 <= t <= 528
+          and 1030 <= r <= 1035 and 552 <= b <= 556)
+    return row
+
+
+def list_target(frame, reference):
+    from .recovery import _require_retry
+    _require_retry(frame)
+    old, background = _list_copy(reference), _list_copy(frame)
+    _need(background["text"] == old["text"])
+    defense.match(image_at(frame.screenshot_path), image_at(reference.screenshot_path),
+                  ((120, 51, 240, 84), (1090, 17, 1225, 154), (1090, 164, 1225, 201),
+                   (590, 25, 683, 80), (205, 270, 300, 310), (570, 526, 1032, 554)), dim=True)
+    # Keep the original frame intact for session validation and input. Only the
+    # verified passive row is outside the dialog's text check.
+    other = [row for row in frame.observations["ocr"] if row is not background]
+    return recovery.reload_point(replace(frame, observations=dict(frame.observations, ocr=other)))
+
+
+def reload_once(session, root, info, reference, *, stage=STAGE):
+    _need(stage in (STAGE, LIST))
+    check = list_target if stage == LIST else target
     reviewed = info["reviewed"]
     items = []
     for _ in range(2):
         session.check_device()
-        frame = session.observe(STAGE)
+        frame = session.observe(stage)
         session._validate_snapshot(frame)
-        items.append(dict(point=target(frame, reference), sha256=campaign.digest(frame.screenshot_path),
+        items.append(dict(point=check(frame, reference), sha256=campaign.digest(frame.screenshot_path),
                           captured=frame.observations["observed_at_monotonic"]))
     point = defense.pair(items)
-    available(root, reviewed)
-    path = root/f"{STAGE}-{reviewed}-intent.json"
+    if stage == LIST:
+        _list_available(root, reviewed)
+        _need(info["report"] == campaign.digest(root/f"run-{reviewed}.json")
+              and info["events"] == campaign.digest(root/reviewed/"events.jsonl")
+              and info["exit_events"] == campaign.digest(root/f"exit-{reviewed}/events.jsonl")
+              and info["images"] == [campaign.digest(root/f"exit-{reviewed}/frames/{i:05}-{label}.png")
+                                     for i, label in enumerate(("games-list-resume", "games-list-resume-confirm"), 1)])
+    else:
+        available(root, reviewed)
+    path = root/f"{stage}-{reviewed}-intent.json"
     _save(path, dict(evidence=info, session=session.directory.name, frames=items))
     session.authorized_point = point.copy()
-    session.tap(frame, point, reason=REASON)
+    session.tap(frame, point, reason=LIST_REASON if stage == LIST else REASON)
     _need(session.action_count == 1 and not session._uncertain_input)
-    _save(root/f"{STAGE}-{reviewed}-returned.json",
+    _save(root/f"{stage}-{reviewed}-returned.json",
           dict(intent=campaign.digest(path), events=campaign.digest(session.events_path)))
-    return dict(stage=STAGE, inputs=1, requests=0, reloaded_once=True, needs_new_readonly=True)
+    return dict(stage=stage, inputs=1, requests=0, reloaded_once=True, needs_new_readonly=True)
 
 
-def run(path, reviewed, *, live, check_ledger):
-    _need(reviewed and live != check_ledger)
+def run(path, reviewed, *, live, check_ledger, stage=STAGE):
+    _need(reviewed and live != check_ledger and stage in (STAGE, LIST))
     root = campaign.directory()
     config, _ = campaign.prior._config(path, "board", live=live, allow_redacted=False)
     config = replace(config, runtime=replace(config.runtime, report_dir=root, screenshot_dir=root/"frames"))
@@ -130,14 +210,15 @@ def run(path, reviewed, *, live, check_ledger):
     _need(not checks["blockers"] and checks["fingerprint"])
     campaign.historical(campaign.prior._campaign_directory())
     with live_guard(config) if live else run_lock():
-        info, reference = proof(root, reviewed)
+        info, reference = list_proof(root, reviewed) if stage == LIST else proof(root, reviewed)
         if not live:
-            return dict(stage=STAGE, device=False, inputs=0, requests=0, checks=dict(blockers=[]))
+            return dict(stage=stage, device=False, inputs=0, requests=0, checks=dict(blockers=[]))
         reader = _Reader(config)
-        session = IdleSession.connect(config, reader.adb, reader.serial, root/f"{STAGE}-{uuid4().hex}", launch=False)
+        session = IdleSession.connect(config, reader.adb, reader.serial, root/f"{stage}-{uuid4().hex}", launch=False)
         try:
             session.reader = reader
             session.expected = info["display"]
-            return reload_once(session, root, info, reference)
+            session.reason = LIST_REASON if stage == LIST else REASON
+            return reload_once(session, root, info, reference, stage=stage)
         finally:
             session.close()

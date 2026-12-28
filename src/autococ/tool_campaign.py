@@ -1164,7 +1164,7 @@ def check_history(root, plan, reviewed, ai, fingerprint, old_cost, unpaid=None, 
     return cost
 
 
-def _list_exit_target(frame, initial):
+def _list_exit_target(frame, initial, *, provider=None):
     """Check the visible games row and all four balances without using the Open button."""
     from .clan_games_navigation import open_control, safe_event_list
     from .clan_games_scene import rows
@@ -1181,6 +1181,27 @@ def _list_exit_target(frame, initial):
         expected = {str(initial[name]), f"{initial[name]:,}"}
         if name == "elixir" and 1_000_000 <= initial[name] < 10_000_000:
             expected.add(f"{initial[name]:,}".replace(",", "-"))
+        if name == "elixir" and provider is not None:
+            # A grouped, dimmed line only nominates a native crop. Require its
+            # independent confirmation on both fresh observations.
+            area = [v for v in obs["ocr"] if v["bbox"][0] >= 1085 and 64 <= v["bbox"][1] < 109]
+            if len(area) != 1:
+                raise REFUSED("活动列表圣水读数不唯一")
+            if "-" in area[0]["text"]:
+                from .images import read_frame
+                if (not 1_000_000 <= initial[name] < 10_000_000
+                        or area[0]["text"] != f"{initial[name]:,}".replace(",", "-")
+                        or not .90 <= area[0]["confidence"] <= 1
+                        or not 1114 <= area[0]["bbox"][0] < area[0]["bbox"][2] <= 1223
+                        or not 67 <= area[0]["bbox"][1] < area[0]["bbox"][3] <= 104):
+                    raise REFUSED("活动列表圣水分组不符")
+                image = read_frame(frame.screenshot_path)
+                if image is None or image.shape != (1440, 2560, 3):
+                    raise REFUSED("活动列表非原始分辨率")
+                crop = provider.recognize_line_image(image[134:208, 2220:2446])
+                if len(crop) != 1 or not .98 <= crop[0].confidence <= 1 or crop[0].text != str(initial[name]):
+                    raise REFUSED("活动列表圣水独立复读不符")
+                continue
         if len(line) != 1 or line[0][0] not in expected:
             raise REFUSED("活动列表库存未通过复核")
     return open_control(frame)
@@ -1283,7 +1304,8 @@ def close_board_detail(config, run, listing=False):
             if listing:
                 first = nav.observe("list-resume")
                 fresh = nav.observe("list-resume-confirm")
-                if (any(_list_exit_target(v, initial) != last for v in (first, fresh))
+                provider = getattr(getattr(session, "recognizer", None), "provider", None)
+                if (any(_list_exit_target(v, initial, provider=provider) != last for v in (first, fresh))
                         or session.action_count or getattr(session, "_uncertain_input", False)):
                     raise REFUSED("当前活动列表与上次不符")
                 session.pending.check()
@@ -1396,11 +1418,11 @@ def run(stage, path, *, live=False, reviewed=None, games="", allow_scout=False, 
         if games or allow_scout or allow_games:
             raise REFUSED("中断复核不可附带其他操作")
         return returned_ground.run(path, reviewed, live=live, check_ledger=check_ledger, stage=stage)
-    if stage == "home-idle":
+    if stage in ("home-idle", "list-idle"):
         from . import campaign_home_idle
         if games or allow_scout or allow_games:
-            raise REFUSED("主村重连不可附带其他操作")
-        return campaign_home_idle.run(path, reviewed, live=live, check_ledger=check_ledger)
+            raise REFUSED("闲置重连不可附带其他操作")
+        return campaign_home_idle.run(path, reviewed, live=live, check_ledger=check_ledger, stage=stage)
     if stage == "recover-idle" or stage.startswith(("chest-", "defense-")):
         from . import campaign_recovery
         if games or allow_scout or allow_games:
@@ -1530,7 +1552,7 @@ def main(argv=None):
     from .campaign_defense import STAGES as defense_stages
     from .defense_review import ARCHIVE
     parser = argparse.ArgumentParser(description="工具验收，每次最多一场，默认离线", allow_abbrev=False)
-    parser.add_argument("stage", choices=("readonly", "board", "home-idle", "ground-reconcile", "scout-return",
+    parser.add_argument("stage", choices=("readonly", "board", "home-idle", "list-idle", "ground-reconcile", "scout-return",
                                           "scout-reconcile", "recover-idle", "chest-idle",
                                           "chest-continue", *chest_stages, *defense_stages, ARCHIVE, *STEPS))
     parser.add_argument("--config", type=Path, required=True)

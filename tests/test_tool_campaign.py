@@ -1081,7 +1081,7 @@ def test_interrupted_list_exit_has_one_back_and_no_taps(config, monkeypatch, fau
     def observe(self, label):
         session.last_snapshot = SceneSnapshot("unknown", 0, Path(label), {})
         return session.last_snapshot
-    def check(value, initial):
+    def check(value, initial, *, provider=None):
         if fault == "old" or fault == "changed" and value.screenshot_path.name.endswith("confirm"):
             return (900, 386)
         return point
