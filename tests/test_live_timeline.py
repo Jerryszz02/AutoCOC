@@ -322,3 +322,28 @@ def test_transient_shift_requires_acknowledged_effect_and_stationary_reread(monk
     with pytest.raises(FlowError):
         battle.observe(True, effect=Mock())
     session.frozen_battle_tap.assert_not_called()
+
+
+def test_skip_confirmation_needs_exact_no_loss_prompt(monkeypatch, tmp_path):
+    from autococ import battle_rewards as rewards
+    def line(text, bbox, confidence=.99):
+        return dict(text=text, bbox=bbox, confidence=confidence)
+    rows = [
+        line("跳过开箱动画", [550, 202, 730, 248]),
+        line("您将获得奖励，但会跳过开箱动画。仍要跳过", [382, 292, 899, 322]),
+        line("吗？", [610, 327, 665, 362], .911),
+        line("否", [482, 448, 514, 484]),
+        line("是", [761, 448, 795, 485]),
+        line("跳过", [1173, 641, 1212, 664]),
+    ]
+    monkeypatch.setattr(rewards, "_score", lambda *args: .9999)
+
+    def match(items):
+        return rewards.free_skip_confirmation(None, items, tmp_path / "local", "hash", "19.32.21")
+
+    assert match(rows)["button"]["point"] == [778, 466]
+    for offer in ("1宝石", "支付", "否", "确定"):
+        assert match(rows + [line(offer, [500, 100, 550, 120])]) is None
+    assert match(rows[1:]) is None
+    monkeypatch.setattr(rewards, "_score", lambda *args: .98)
+    assert match(rows) is None

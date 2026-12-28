@@ -1,7 +1,7 @@
-"""Version-pinned free chest chain. No store, choice, skip dialog or gem action."""
+"""Version-pinned free chest chain. No purchases, spending gems or choosing prizes."""
 from dataclasses import replace
-import time
 import re
+import time
 
 from .battle_timeline import require
 from .battle_rewards import observe_battle_reward_claim, record_chest_home
@@ -27,10 +27,24 @@ def resource_potion(frame):
                 inventory_verified=False, sha256=digest(frame.screenshot_path))
 
 
+def battle_cake(frame):
+    from .campaign_chest import _result_surface
+    from .campaign_recovery import _one, _need
+    image, button = _result_surface(frame)
+    rows = frame.observations["ocr"]
+    title = _one(rows, "2倍战斗糕点", (570, 180, 735, 250))
+    notice = _one(rows, "物品已运送到临时仓库。", (500, 542, 780, 596))
+    _need(title["confidence"] >= .99 and notice["confidence"] >= .99)
+    frosting = image[355:395, 590:675]
+    _need((frosting.min(axis=2) > 185).mean() >= .75)
+    return dict(button=button, item="double_battle_cake", amount=None, temporary_storage=True,
+                inventory_verified=False, sha256=digest(frame.screenshot_path))
+
+
 def identify(frame):
     if frame.scene != "unknown" or frame.observations.get("buttons"):
         return None
-    for inspect in (chest, _ore_result, _potion_result, resource_potion):
+    for inspect in (chest, _ore_result, _potion_result, resource_potion, battle_cake):
         try:
             return inspect(frame, allow_fade=True) if inspect is chest else inspect(frame)
         except (Refused, ValueError):
@@ -101,6 +115,18 @@ def _chain(session, settlement, evidence, *, reserve, remaining_start=4):
             evidence.append(frame.screenshot_path)
             require(time.monotonic() < expiry and not frame.observations.get("account_in_use")
                     and not frame.observations.get("repeated_pixels"), "Unsafe chest continuation")
+            if (remaining == -1 and frame.scene == "battle_reward"
+                    and (frame.observations.get("battle_reward") or {}).get("surface") == "star_bonus"
+                    and (frame.observations.get("battle_reward") or {}).get("stage") == "claim"):
+                from .star_bonus import finish_star_bonus
+                bonus = {}
+                home = finish_star_bonus(session, frame, evidence, bonus)
+                require(bonus.get("returned_home") and not bonus.get("currency_reward_observed"),
+                        "Combined chest currency needs separate reconciliation")
+                receipt.update(star_bonus=bonus, returned_home=True, status=bonus["status"],
+                               home_frame=bonus["home_frame"], home_frame_sha256=bonus["home_frame_sha256"])
+                session._battle_reward_chain_incomplete = False
+                return home, receipt
             if frame.scene not in ("village", "settlement"):
                 text = "".join("".join(r["text"].split()) for r in frame.observations.get("ocr", ()))
                 require(frame.scene == "unknown" and not re.search(UNSAFE, text), "Unrecognized chest overlay")
@@ -113,7 +139,7 @@ def _chain(session, settlement, evidence, *, reserve, remaining_start=4):
                     previous = None
                     continue
                 current = (proof.get("remaining"), proof.get("rarity"), proof.get("item"),
-                           proof.get("amount"), proof["button"]["name"])
+                           proof.get("amount"), proof["button"]["name"], proof.get("queue_size"))
             if previous and previous[0] == current and previous[1].screenshot_path != frame.screenshot_path:
                 break
             previous = current, frame

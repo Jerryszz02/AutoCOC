@@ -163,10 +163,24 @@ def free_skip_confirmation(image, ocr, frame, frame_hash, client_version):
     yes = _exact(ocr, "是", (750, 440, 810, 495))
     if title or message or question or yes:
         expected = {"跳过开箱动画", "您将获得奖励，但会跳过开箱动画。仍要跳过", "吗？", "是", "跳过"}
-        if (not all(len(matches) == 1 for matches in (title, message, question, yes))
-                or _confident_texts(ocr) != expected):
-            return None
         score = _score(image, "battle_chest_skip_confirm", _SKIP_CONFIRM_ROI)
+        if client_version == "19.32.21" and score >= .995 and _exact(ocr, "否", (460, 435, 535, 500)):
+            # Both choice labels are now visible. Require an exact full copy
+            # of the no-loss text; the optional tap hint is outside the dialog.
+            expected.add("否")
+            if _exact(ocr, "点击！", (540, 110, 750, 195)):
+                expected.add("点击！")
+            if not question:
+                question = [r for r in ocr if r.get("text") == "吗？"
+                            and .90 <= r.get("confidence", 0) <= 1
+                            and _box_in(r.get("bbox"), (600, 320, 680, 370))]
+            if (len(ocr) != len(expected) or {r.get("text") for r in ocr} != expected
+                    or not _exact(ocr, "跳过", (1150, 620, 1230, 685))):
+                return None
+        elif _confident_texts(ocr) != expected:
+            return None
+        if not all(len(matches) == 1 for matches in (title, message, question, yes)):
+            return None
         if score < .97:
             return None
         return {"surface": "battle_chest", "stage": "skip_confirmation",

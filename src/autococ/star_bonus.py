@@ -156,6 +156,13 @@ def finish_star_bonus(session, frame, evidence, receipt):
             break
         evidence.append(frame.screenshot_path)
         if frame.scene == "village" and home_navigation_verified(frame):
+            # A transient HOME can precede the star chest. Do not credit it
+            # as a finished return and never reissue the claim.
+            if previous == "claim" and getattr(session, "live_timeline", False) is True:
+                candidate = None
+                time.sleep(.6)
+                frame = session.observe("star-bonus-transition")
+                continue
             if previous not in (1, "continue", "confirm"):
                 raise FlowError("胜利之星开箱过程尚未确认")
             from .single_round import inventory
