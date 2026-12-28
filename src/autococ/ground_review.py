@@ -88,8 +88,7 @@ def ground_sequence(root, run, metrics, views, controls):
     battle._same_opponent(scout, edge)
     require(battle._motion(zoom, edge))
     _through_flanks(audit, deploy, scout, zoom, edge)
-    audit.tap("settlement", "return_home")
-    require(not audit.controls)
+    audit.finish(metrics)
     return audit.hashes
 
 
@@ -158,8 +157,7 @@ def _obscured(image, points):
 def support_sequence(root, run, metrics, views, controls):
     """Prove the spent batches and two vetoes on the next card. Never grant a pass."""
     audit = support_prefix(root, run, metrics, views, controls)
-    audit.tap("settlement", "return_home")
-    require(not audit.controls)
+    audit.finish(metrics)
     return audit.hashes
 
 
