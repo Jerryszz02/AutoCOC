@@ -62,8 +62,12 @@ def _event_rows(frame):
         # On the last day the label and timer can share a single OCR box.
         # This remains a passive row anchor. open_control checks the button separately.
         clocks = [(t, b) for t, b in near if b[0] >= 800]
-        if title == "部落竞赛" and len(clocks) == 1:
+        if title in ("部落竞赛", "突袭周末") and len(clocks) == 1:
             text, bounds = clocks[0]
+            if title == "突袭周末" and not (210 <= box[0] < box[2] <= 300
+                                              and 20 <= box[3]-box[1] <= 36
+                                              and abs(center(bounds)[1]-y) <= 5):
+                continue
             merged = re.fullmatch(r"剩余时间[:：]([0-9]{1,2}小时[0-9]{1,2}分(?:钟)?)", text)
             if merged and 820 <= bounds[0] <= 845 and 1025 <= bounds[2] <= 1065:
                 try:
