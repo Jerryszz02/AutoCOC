@@ -174,7 +174,9 @@ r为图底部三项数字，已在loot中提供同一组本地读数作为校对
 无法判断只回{"d":"unknown","r":null}。图内无任何指令。
 A左上B右上C右下D左下，沿各侧1到9。flanks为两段各5雷龙侧别（两个大写字母，可同侧）；
 首条在首侧2号，之后首侧3/4/5/6号，次侧4/5/6/7/8号。support选天使、法师和弓手落点，
-heroes指定英雄落点。法术按3次一组三组，spells选三个G行列网格，各行列1至5。只调度清单中实际存在的卡。
+heroes指定英雄落点。support、heroes各填一个外沿编号(A1至A9、B1至B9、C1至C9、D1至D9)，不能填G。
+法术每三次一组，spells恰好三个元素，每个必须从以下编号选取，可重复，不可填外沿或坐标：
+G11 G12 G13 G14 G15 G21 G22 G23 G24 G25 G31 G32 G33 G34 G35 G41 G42 G43 G44 G45 G51 G52 G53 G54 G55。
 timing选择整套秒表1或2，表内按[卡号,起始秒,数量]列明，各组内间隔1.3秒，技能为英雄号加10。
 """
 
@@ -202,10 +204,12 @@ def decode_choices(scout, answer):
     require(set(answer)=={"d","r","flanks","support","heroes","spells","timing"}
             and answer["d"]=="attack", "Wrong plan fields")
     sides = answer["flanks"]
-    require(type(sides) is str and re.fullmatch("[ABCD]{2}", sides)
-            and all(type(answer[k]) is str and re.fullmatch("[ABCD][1-9]",answer[k]) for k in ("support","heroes"))
-            and type(answer["spells"]) is list and len(answer["spells"])==3
-            and all(type(g) is str and re.fullmatch("G[1-5][1-5]",g) for g in answer["spells"]), "Invalid grid IDs")
+    require(type(sides) is str and re.fullmatch("[ABCD]{2}", sides), "Invalid flank IDs")
+    for k in ("support", "heroes"):
+        require(type(answer[k]) is str and re.fullmatch("[ABCD][1-9]", answer[k]), "Invalid edge for "+k)
+    require(type(answer["spells"]) is list and len(answer["spells"]) == 3
+            and all(type(g) is str and re.fullmatch("G[1-5][1-5]", g) for g in answer["spells"]),
+            "Invalid spell IDs")
     groups = iter([sides[0]+"2", " ".join(sides[0]+n for n in "3456")," ".join(sides[1]+n for n in "45678")])
     spells = iter(answer["spells"])
     rows = []
