@@ -496,13 +496,24 @@ def _unused_amount_response(call, deploy, metrics):
 
 def _discarded_reply(call, deploy, metrics):
     """Check a fully received but unusable reply. Never interpret it as a skip."""
+    _unconsumed_reply(call, deploy, metrics, validated=False)
+
+
+def _unconsumed_reply(call, deploy, metrics, *, validated):
+    """A local veto during zoom can precede polling an already validated ticket."""
     from .deepseek_protocol import RULE_VERSION, SCOUT_REJECTIONS
 
     count = metrics["search_count"]
     direct = metrics["deployment_error"] == BAD_REPLY
+    if validated:
+        if (metrics["deployment_error"] != AMOUNT_DISPUTE or count != 1
+                or len(deploy["evidence"]) != 3 or "zoom_probes" in deploy
+                or "rejected_part" in call or "schema_rejection" in call):
+            raise REFUSED("首搜缩放时中断的未采纳回包不符")
+        _scout_call([call], deploy, metrics)
     if (type(count) is not int or count not in (1, 2)
             or "searches" in metrics and len(metrics["searches"]) != count
-            or not direct and (metrics["deployment_error"] != AMOUNT_DISPUTE or count != 2)
+            or not direct and not validated and (metrics["deployment_error"] != AMOUNT_DISPUTE or count != 2)
             or direct and call.get("rejected_part") not in ("message", "schema")
             or "schema_rejection" in call and (call.get("rejected_part") != "schema"
                                                or call["schema_rejection"] not in SCOUT_REJECTIONS)
@@ -510,7 +521,7 @@ def _discarded_reply(call, deploy, metrics):
             or call["sequence"] != count-int(filtered_first(metrics))
             or call["opponent"] != 2-count or call["kind"] != "battle"
             or call["battle_id"] != metrics["battle_id"] or call["rules"] != RULE_VERSION
-            or call["outcome"] != "invalid response" or call["phase"] != "parse"
+            or not validated and (call["outcome"] != "invalid response" or call["phase"] != "parse")
             or "rejected_part" in call and call["rejected_part"] not in {"message", "schema"}
             or call["http_status"] != 200 or call["transport_started"] is not True
             or Decimal(str(call["reserved_cny"])) != RESERVE_CNY
@@ -954,15 +965,18 @@ def _failed_scout(root, step, run):
             check_filtered_events(metrics, events)
         invalid = trial["reason"] == BAD_REPLY
         discarded = invalid or zoom_dispute and records[-1]["outcome"] == "invalid response"
+        unused = zoom_dispute and not discarded and "advice" not in deploy
         if discarded:
             _discarded_reply(records[-1], deploy, metrics)
-        for record in records[:-1] if discarded else records:
+        if unused:
+            _unconsumed_reply(records[-1], deploy, metrics, validated=True)
+        for record in records[:-1] if discarded or unused else records:
             _scout_call([record], deploy, metrics)
         if ([r["sequence"] for r in records] != list(range(1, calls+1))
                 # The client records searches_left, including zero on the last scout.
                 or any(type(r["sequence"]) is not int or type(r["opponent"]) is not int or r["opponent"] != 2-i-filtered
                        for i, r in enumerate(records, 1))
-                or trial["reason"] != MODEL_SKIP and not discarded and (
+                or trial["reason"] != MODEL_SKIP and not (discarded or unused) and (
                     not 0 <= deploy["decision_sec"] < deploy["decision_window_sec"]
                     or not deploy["advice"]["entry"] or not set(deploy["advice"]["entry"]) <= {"A", "B"})
                 or review["scout_frames"] != scout_sequence(root, run, metrics, views, controls)):
@@ -973,6 +987,8 @@ def _failed_scout(root, step, run):
             return dict(result, rejected_reply=True)
         if discarded:
             return dict(result, discarded_response=True)
+        if unused:
+            return dict(result, unused_response=True)
         return dict(result, no_lines=trial["reason"] == NO_LINE)
     kinds = ["tap", "input_prepared", "input_returned"]
     expected = kinds*2 + ["search_reserved"] + kinds

@@ -531,7 +531,8 @@ def test_heading_dispute_replays_the_switch_and_selection(tmp_path, monkeypatch,
         assert len(s.scout_sequence(tmp_path, "run", metrics, views, controls)) == 9
 
 
-@pytest.mark.parametrize("fault", ["", "no_match", "late", "order", "stale", "extra_input", "card", "zoom",
+@pytest.mark.parametrize("fault", ["", "weak_pair", "missing_first", "bad_second", "wrong_source",
+                                   "no_match", "late", "order", "stale", "extra_input", "card", "zoom",
                                    "unknown", "extra", "clock"])
 def test_weak_amount_requires_ordered_prefix_and_independent_followup(tmp_path, monkeypatch, fault):
     metrics, views, controls = two_searches(tmp_path, monkeypatch, clock=True)
@@ -548,6 +549,15 @@ def test_weak_amount_requires_ordered_prefix_and_independent_followup(tmp_path, 
         views.append(dict(frame=str(path), time=at, confidence=.99, scene="enemy_village",
                           observations=dict(battle=dict(phase="scout"))))
     marker = dict(kind="scout_amount_reread", frame=str(weak), time=time-.4, attempt=1)
+    if fault in ("weak_pair", "missing_first", "bad_second", "wrong_source"):
+        for view in views:
+            if view["frame"] not in (zoom, str(follow)):
+                continue
+            source = "full_ocr"
+            if fault == "wrong_source" and view["frame"] == str(follow):
+                source = "line_with_suffix"
+            status = "full_ocr" if fault == "missing_first" and view["frame"] == zoom else "unverified_scout_amount"
+            view["observations"]["resource_evidence"] = dict(gold=dict(source=status, original=dict(source=source)))
     controls.insert(-5, marker)
     if fault == "late":
         marker["time"] = time+.1
@@ -567,14 +577,15 @@ def test_weak_amount_requires_ordered_prefix_and_independent_followup(tmp_path, 
     def check_amount(shot, confirmed):
         calls.append((str(shot.screenshot_path), str(confirmed.screenshot_path)))
         s.require(fault != "no_match")
+        s.require(fault != "bad_second" or shot.screenshot_path != follow)
         return shot
     monkeypatch.setattr(s, "_check_amount", check_amount)
     seconds = {str(weak): 96, str(follow): 98 if fault == "clock" else 8}
     monkeypatch.setattr(s, "_remaining_seconds", lambda f: (
         seconds[str(f.screenshot_path)] if str(f.screenshot_path) in seconds else 100-int(f.screenshot_path.stem)))
-    if not fault:
+    if fault in ("", "weak_pair"):
         assert len(s.scout_sequence(tmp_path, "run", metrics, views, controls)) == 10
-        assert calls == [(str(weak), first), (zoom, scout)]
+        assert calls == [(str(weak), first), (zoom, scout)]+([(str(follow), scout)] if fault else [])
     else:
         with pytest.raises(s.Refused):
             s.scout_sequence(tmp_path, "run", metrics, views, controls)

@@ -1538,7 +1538,9 @@ class ScreenshotRecognizer:
                 broken_group = re.fullmatch(r"[1-9][0-9]{3}-[0-9]{3}", item.text.strip())
                 if verify_native and (source != "full_ocr" or item.confidence < .95 or broken_group):
                     detail["original"] = dict(asdict(item), source=source)
-                    confirmed = self._confirm_scout_amount(native, box, item, trim=cropped)
+                    confirmed = self._confirm_scout_amount(
+                        native, box, item, trim=cropped,
+                        grouped_gold=(name == "gold" and source == "full_ocr" and score >= .94 and len(row_items) == 1))
                     if (confirmed is not None and source == "line_with_suffix"
                             and (confirmed[0].confidence < .98
                                  or confirmed[0].text != re.sub(r"\D", "", item.text))):
@@ -1620,12 +1622,24 @@ class ScreenshotRecognizer:
             if (abs(2*(box[0]-left)-group[0][0]) > 14
                     or abs(2*(box[2]-left)-group[-1][0]-group[-1][2]) > 14):
                 return None
+        checked = self._complete_seven_digit_row(patch, white, glyphs)
+        if checked is None:
+            return None
+        digits, groups, reads = checked
+        if digits[0] != head.text or digits[-3:] != tail.text:
+            return None
+        bbox = (head.bbox[0], min(head.bbox[1], tail.bbox[1]), tail.bbox[2], max(head.bbox[3], tail.bbox[3]))
+        return (OCRText(digits, min(item["confidence"] for item in reads+groups), bbox),
+                dict(fragments=[asdict(head), asdict(tail)], native_reads=reads, group_reads=groups))
+
+    def _complete_seven_digit_row(self, patch, white, glyphs):
+        """Read all three groups separately and both tightly cropped full rows."""
+        import cv2
+
         checked = self._seven_digit_groups(patch, white, glyphs)
         if checked is None:
             return None
         digits, groups = checked
-        if digits[0] != head.text or digits[-3:] != tail.text:
-            return None
         x0 = glyphs[0][0]-6
         x1 = glyphs[-1][0]+glyphs[-1][2]+6
         y0 = min(y for _, y, _, _ in glyphs)-6
@@ -1643,11 +1657,9 @@ class ScreenshotRecognizer:
                     or re.sub(r"\D", "", rows[0].text) != digits):
                 return None
             reads.append(dict(digits=digits, confidence=rows[0].confidence))
-        bbox = (head.bbox[0], min(head.bbox[1], tail.bbox[1]), tail.bbox[2], max(head.bbox[3], tail.bbox[3]))
-        return (OCRText(digits, min(item["confidence"] for item in reads+groups), bbox),
-                dict(fragments=[asdict(head), asdict(tail)], native_reads=reads, group_reads=groups))
+        return digits, groups, reads
 
-    def _confirm_scout_amount(self, image, box, original, *, trim=False):
+    def _confirm_scout_amount(self, image, box, original, *, trim=False, grouped_gold=False):
         """Resolve a weak, icon-anchored scout amount before filtering or comparing targets."""
         import cv2
         import numpy as np
@@ -1692,6 +1704,8 @@ class ScreenshotRecognizer:
             if len(rows) != 1 or not max(.90, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1:
                 return None
             raw = rows[0].text.strip()
+            if not reads:
+                first_raw = raw
             if not re.fullmatch(r"(?:0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:[ ,.，][0-9]{3})+)", raw):
                 # A single missing separator in a seven-to-nine digit amount.
                 # Keep only a correctly positioned thousands/millions boundary,
@@ -1760,6 +1774,19 @@ class ScreenshotRecognizer:
             reads.extend(dict(group, crop="triplet" if len(group["digits"]) == 3 else "leading")
                          for group in checked[1])
             confidence = min(row["confidence"] for row in reads[1:])
+        elif (grouped_gold and self.client_version == "19.32.21" and not trim and partial_groups == 1
+              and .90 <= original.confidence < .95 and .90 <= reads[0]["confidence"] < .95
+              and reads[1]["confidence"] >= .95 and first_raw == original.text.strip()
+              and re.fullmatch(r"[1-9][0-9]{3} [0-9]{3}", first_raw)
+              and re.fullmatch(r"[1-9](?: [0-9]{3}){2}", raw)):
+            # Both wide reads agree on all seven digits, but the colour crop
+            # lost a space. Neither weak reading can authorize the amount.
+            checked = self._complete_seven_digit_row(patch, white, glyphs)
+            if checked is None or checked[0] != digits:
+                return None
+            reads.extend(dict(row, crop="group") for row in checked[1])
+            reads.extend(dict(row, crop="glyphs") for row in checked[2])
+            confidence = min(row["confidence"] for row in reads[2:])
         elif partial_groups and (partial_groups != 1 or confidence < .95 or original.confidence < .90
                                  or int(digits) != parse_resource_number(original.text)):
             return None

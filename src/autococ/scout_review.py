@@ -342,9 +342,16 @@ def _check_amount(weak, confirmed, *, later=None):
         if old["source"] == "unverified_scout_amount":
             row = evidence[key]
             require(info["resources"].get(key) is None and row["source"] == "native_scout_amount"
-                    and row["confidence"] >= .98 and old["original"]["source"] == "line_with_suffix"
-                    and row["original"]["text"] == old["original"]["text"]
-                    and len(row["native_reads"]) == 4)
+                    and row["confidence"] >= .98 and row["original"]["text"] == old["original"]["text"])
+            if old["original"]["source"] == "full_ocr":
+                reads = row["native_reads"]
+                require(key == "gold" and row["original"]["source"] == "full_ocr"
+                        and list(row["original"]["bbox"]) == list(old["original"]["bbox"])
+                        and row["original"]["confidence"] == old["original"]["confidence"]
+                        and len(reads) == 10 and all(x["confidence"] >= .98 for x in reads[2:])
+                        and [x["crop"] for x in reads[2:]] == ["group"]*6+["glyphs"]*2)
+            else:
+                require(old["original"]["source"] == "line_with_suffix" and len(row["native_reads"]) == 4)
         else:
             require(info["resources"][key] == amounts[key])
     fresh = SceneSnapshot(weak.scene, weak.confidence, weak.screenshot_path,
@@ -561,6 +568,11 @@ def _sequence(root, run, metrics, views, controls, *, opening):
                 follow = [p for p in audit.views if Path(p).name.endswith("-continuous-line-failure-check.png")]
                 require(len(follow) == 1)
                 later = audit.scout(follow[0])
+                if _unverified_scout_amount(later):
+                    for view in (shot, later):
+                        row = view.observations["resource_evidence"]["gold"]
+                        require(row["source"] == "unverified_scout_amount" and row["original"]["source"] == "full_ocr")
+                    later = _check_amount(later, scout)
                 battle._same_opponent(scout, later)
                 require(battle._motion(shot, later)
                         and _remaining_seconds(before) > _remaining_seconds(shot) > _remaining_seconds(later))
