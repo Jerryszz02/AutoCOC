@@ -382,3 +382,25 @@ def test_ground_is_calibrated_before_locking_the_plan():
         replace(grid, shifts=(99,)*36).points()
     with pytest.raises(FlowError):
         LiveGrid.calibrated(a, b[:600])
+
+
+def test_before_action_rechecks_only_small_transient_shift(monkeypatch):
+    from unittest.mock import Mock
+    from autococ import live_battle as mod
+    session = Mock()
+    battle = mod.Battle(session, None, {"evidence": []}, 0)
+    battle.zero = 123
+    command, stable = Mock(), Mock()
+    shake = mod._TransientShift("shake")
+    battle.observe = Mock(side_effect=[shake, stable, shake, shake, FlowError("moved"), shake])
+    monkeypatch.setattr(mod.time, "sleep", lambda seconds: None)
+    assert battle.before_action(command) is stable
+    with pytest.raises(mod._TransientShift):
+        battle.before_action(command)
+    with pytest.raises(FlowError, match="moved"):
+        battle.before_action(command)
+    battle.zero = None
+    with pytest.raises(mod._TransientShift):
+        battle.before_action(command)
+    assert session.event.call_count == 2
+    session.frozen_battle_tap.assert_not_called()

@@ -264,6 +264,18 @@ class Battle:
             return False
         return True
 
+    def before_action(self, command):
+        try:
+            return self.observe(self.zero is not None)
+        except _TransientShift:
+            if self.zero is None:
+                raise
+            # No input yet. The next frame must pass the original alignment,
+            # card and deadline checks before any action can be issued.
+            self.s.event("timeline_before_reread", action=command.action_id)
+            time.sleep(.12)
+            return self.observe(True)
+
     def action(self, command, at):
         s = self.s
         select = command.kind=="select"
@@ -273,7 +285,7 @@ class Battle:
             time.sleep(max(0,due-time.monotonic()-.8))
         self.guard()
         if time.monotonic()-self.current.observations["observed_at_monotonic"]>1.6 or ability:
-            self.current = self.observe(self.zero is not None)
+            self.current = self.before_action(command)
         if ability and hero_status(image_at(self.current.screenshot_path),command.point[0])=="used":
             self.log["actions"].append(dict(**asdict(command),status="unavailable",planned_ms=at))
             return
