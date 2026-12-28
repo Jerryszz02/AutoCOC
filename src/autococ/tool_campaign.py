@@ -865,7 +865,8 @@ def _failed_scout(root, step, run):
     if report["task_results"][-1]["reason"] == "奖励、弹窗或异常画面，停止验收":
         from .returned_ground import CHEST_KIND, archived
         if receipt.exists() and read(receipt).get("kind") == CHEST_KIND:
-            return archived(root, step, run)
+            from .home_welcome import after_defense
+            return after_defense(root, archived(root, step, run))
         return _menu_only(root, step, run)
     review = read(receipt)
     if review.get("kind") == "interrupted_defense":
@@ -873,8 +874,9 @@ def _failed_scout(root, step, run):
         return archived(root, step, run)
     from .returned_ground import KINDS
     if review.get("kind") in KINDS:
+        from .home_welcome import after_defense
         from .returned_ground import archived
-        return archived(root, step, run)
+        return after_defense(root, archived(root, step, run))
     proof = report["provenance"]
     summary = proof["single_round"]
     launch, trial = report["task_results"]

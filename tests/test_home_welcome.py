@@ -1,3 +1,4 @@
+import os
 from unittest.mock import Mock
 
 import numpy as np
@@ -132,3 +133,86 @@ def test_idle_followup_needs_original_intent_and_ack(tmp_path, receipt):
     if receipt != "neither":
         with pytest.raises(FlowError):
             welcome.idle.available(tmp_path, uid)
+
+
+@pytest.mark.parametrize("fault", ["", "gold", "elixir", "dark_elixir", "gems", "other", "negative",
+                                   "wrong_rate", "unchanged", "boolean", "double", "partial", "fraction"])
+def test_offline_defense_uses_only_exact_inventory_differences(fault):
+    before = dict(gold=4700000, elixir=5600000, dark_elixir=117000, gems=49)
+    debit = welcome.storage_debit(before, 110 if fault == "wrong_rate" else 100)
+    after = {k: n-debit.get(k, 0) for k, n in before.items()}
+    if fault in before:
+        after[fault] -= 1
+    if fault == "other":
+        after["ore"] = 10
+    if fault == "negative":
+        after["gold"] = -1
+    if fault == "unchanged":
+        after = before.copy()
+    if fault == "boolean":
+        after["gems"] = before["gems"] = True
+    if fault == "double":
+        after["gold"] -= debit["gold"]
+    if fault == "partial":
+        del after["elixir"]
+    if fault == "fraction":
+        after["dark_elixir"] = float(after["dark_elixir"])
+    if fault:
+        with pytest.raises(FlowError):
+            welcome.warehouse_loss(before, after)
+    else:
+        assert welcome.warehouse_loss(before, after) == debit
+
+
+@pytest.mark.parametrize("fault", ["", "older", "absent", "same_time", "unrelated", "extra", "reused",
+                                   "duplicate", "time", "late", "bad_uid", "bad_source"])
+def test_earliest_confirmed_sample_after_summary(tmp_path, monkeypatch, fault):
+    uid = "e"*32 if fault != "bad_uid" else "bad"
+    stamp = 10 if fault == "older" else 50
+    def write(name, at):
+        path = tmp_path/name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"test")
+        os.utime(path, (at, at))
+
+    if fault != "absent":
+        write(f"readonly-{uid}.json", stamp)
+    if fault in ("", "same_time"):
+        write("readonly-" + "a"*32+".json", 51 if not fault else stamp)
+    if fault == "unrelated":
+        write("run-extra.json", 37)
+    write(f"readonly-{uid}/events.jsonl", 44)
+    for i in range(2):
+        write(f"readonly-{uid}-{i}.png", 42+i)
+    readings = [dict(at=35, adb="a", native="b"),
+                dict(at=35 if fault == "time" else 38, adb="c", native="b" if fault == "duplicate" else "d")]
+    monkeypatch.setattr(campaign, "read", lambda _: dict(source="a" if fault == "bad_source" else "a"*64,
+                                                        samples=readings))
+    monkeypatch.setattr(campaign, "_check_sample", lambda *args: None)
+    events = [dict(reused_foreground=fault == "reused"), dict(observations=dict(resources={"gems": 99})),
+              dict(time=55 if fault == "late" else 44)]
+    if fault == "extra":
+        events.append(dict(time=45))
+    monkeypatch.setattr(welcome.defense, "events_for", lambda *args: events)
+    monkeypatch.setattr(campaign, "reference_home", lambda: tmp_path/f"readonly-{uid}-0.png")
+    monkeypatch.setattr(welcome.defense, "native", lambda *args: None)
+    native, adb = Mock(), Mock()
+    monkeypatch.setattr(welcome.defense, "home", native)
+    monkeypatch.setattr(welcome.recovery, "_check_home", adb)
+    if fault:
+        with pytest.raises(FlowError):
+            welcome.first_home(tmp_path, {}, 30)
+    else:
+        assert welcome.first_home(tmp_path, {}, 30)["sample"] == uid
+        assert native.call_count == adb.call_count == 2
+
+
+@pytest.mark.parametrize("state", ["absent", "intent", "returned"])
+def test_missing_summary_does_not_create_a_defense(tmp_path, state):
+    failed = dict(failed=RUN)
+    if state == "absent":
+        assert welcome.after_defense(tmp_path, failed) is failed
+    else:
+        (tmp_path/f"home-welcome-{RUN}-{state}.json").touch()
+        with pytest.raises(FlowError):
+            welcome.after_defense(tmp_path, failed)
