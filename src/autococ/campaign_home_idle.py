@@ -127,10 +127,34 @@ def proof(root, reviewed, *, after_reload=False):
     return info, image_at(native.screenshot_path)
 
 
+def _shaded_icon(image, reference):
+    """Verify the fixed rim and the versioned Home icon when its center animates."""
+    import cv2
+    from .home_evidence import CURRENT_ICON_FILES
+    from .images import read_template
+
+    defense.match(image, reference, ((32, 581, 43, 667), (121, 581, 140, 667), (43, 677, 122, 690)), dim=True)
+    name = "village_home_battle_18_647_5.png"
+    _need(name in CURRENT_ICON_FILES["19.32.21"])
+    folder = campaign.ROOT/"assets"/"catalogs"
+    icon = read_template(folder/name)
+    other = read_template(folder/"village_builder_attack.png")
+    _need(icon is not None and icon.shape == (75, 75, 3) and other is not None and other.std() > 8)
+    for view, brightness in ((reference, 1.), (image, .40)):
+        patch = view[570:700, 25:145].astype("float32")/brightness
+        error, _, offset, _ = cv2.minMaxLoc(cv2.matchTemplate(patch, icon.astype("float32"), cv2.TM_SQDIFF_NORMED))
+        competing = cv2.minMaxLoc(cv2.matchTemplate(patch, other.astype("float32"), cv2.TM_CCOEFF_NORMED))[1]
+        _need(offset == (20, 21) and 0 <= error <= .07 and 1-error-competing >= .10)
+
+
 def target(frame, reference):
     point = recovery.reload_point(frame)
-    defense.match(image_at(frame.screenshot_path), reference,
-                  ((120, 51, 240, 84), (1090, 17, 1225, 154), (1090, 164, 1225, 201), (44, 585, 121, 667)), dim=True)
+    image = image_at(frame.screenshot_path)
+    defense.match(image, reference, ((120, 51, 240, 84), (1090, 17, 1225, 154), (1090, 164, 1225, 201)), dim=True)
+    try:
+        defense.match(image, reference, ((44, 585, 121, 667),), dim=True)
+    except recovery.Refused:
+        _shaded_icon(image, reference)
     return point
 
 
