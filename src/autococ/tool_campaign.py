@@ -1114,7 +1114,8 @@ def _failed_scout(root, step, run):
 
 
 def _replacement(root, step, run, reviewed, fingerprint):
-    failed = _failed_scout(root, step, run)
+    from .home_welcome import after_scout_reload
+    failed = after_scout_reload(root, run, _failed_scout(root, step, run))
     _check_sample(root, reviewed, fingerprint)
     folder = root/f"readonly-{reviewed}"
     log = folder/"events.jsonl"
