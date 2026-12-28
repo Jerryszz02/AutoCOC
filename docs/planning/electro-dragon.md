@@ -1,5 +1,7 @@
 # 一套雷龙打法怎么落地
 
+> 2026-12-28 · [新版排期](development-roadmap.md)与[技术设计](technical-design.md)优先。以下为旧版教学改编和历史估算。新版允许从四侧分段选点，不等红线和清边状态。按实际可用清单安排法术、英雄和技能。
+
 2026-12-26 · [工具可靠性实施计划](tool-reliability.md) · [开发分工](development-roadmap.md) · [规划索引](README.md) · [部落竞赛与活动](clan-games.md)
 
 [PR #16](https://github.com/Jerryszz02/AutoCOC/pull/16) 已实现两侧选边和固定六批普通兵执行，真实投兵仍待验证。先固定当前战术，按[工具验收表](tool-validation.md)核对执行。下文教学和工时为首版设计依据，法术和英雄留在后续。
