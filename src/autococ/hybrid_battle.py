@@ -208,7 +208,12 @@ def _intact_letters(strips, boxes, scores, count):
     import cv2
     import numpy as np
 
-    if min(scores) < .97 or max(scores) < .99:
+    if count == 3:
+        # Only the second reading added a leading mark. Its text is not
+        # trusted to identify the opponent, even if it agrees after trimming.
+        if not (scores[0] >= .99 and .85 <= scores[1] < .90):
+            return False
+    elif min(scores) < .97 or max(scores) < .99:
         return False
     a, b = strips
     grey, other = a.min(axis=2), b.min(axis=2)
@@ -220,6 +225,8 @@ def _intact_letters(strips, boxes, scores, count):
         if len(parts) != count or any(not (8 <= w <= 42 and 24 <= h <= 39 and area >= 180)
                                       for _, _, w, h, area in parts):
             return False
+        if count == 3 and (np.count_nonzero(strokes) < 1400 or min(parts[:, 4]) < 220):
+            return False
         y, x = np.where(strokes)
         if (x.min() < 4 or x.max()+4 >= a.shape[1] or y.min() < 4 or y.max()+4 >= a.shape[0]
                 or any(x.min()+116 < 2*l or x.max()+116 >= 2*r or y.min()+12 < 2*t or y.max()+12 >= 2*bottom
@@ -229,6 +236,8 @@ def _intact_letters(strips, boxes, scores, count):
     # matching the recognized strings. Require the actual strokes and edges.
     diff = cv2.absdiff(a, b)
     edge = cv2.dilate(strokes.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    if count == 3:
+        return int(diff[strokes].max()) <= 3 and int(diff[edge].max()) <= 9
     return int(diff[strokes].max()) <= 2 and int(diff[edge].max()) <= 8
 
 
@@ -256,7 +265,11 @@ def _same_name_pixels(scout, frame, first, second):
     letters = (scout.scene == frame.scene == "enemy_village" and 8 <= len(short) <= 16
                and (internal or substitute and first.isalpha() and second.isalpha())
                and all((v.observations.get("battle") or {}).get("phase") == "scout" for v in (scout, frame)))
-    if not (substitute or punctuation or letters) and (len(short) < 4 or len(long) != len(short)+1 or len(long) > 32
+    leading = (scout.scene == frame.scene == "enemy_village" and len(first) == 3 and first.isascii()
+               and first.isalpha() and second.isascii() and second[1:] == first
+               and unicodedata.category(second[0]) == "Po"
+               and all((v.observations.get("battle") or {}).get("phase") == "scout" for v in (scout, frame)))
+    if not (substitute or punctuation or letters or leading) and (len(short) < 4 or len(long) != len(short)+1 or len(long) > 32
             or not any("a" <= char <= "z" and long[:i]+long[i+1:] == short
                        for i, char in enumerate(long))):
         return False
@@ -266,7 +279,7 @@ def _same_name_pixels(scout, frame, first, second):
               and any(row.get("bbox") and 58 <= row["bbox"][0] < 70 and 0 <= sum(row["bbox"][1::2]) <= 80
                       for row in scout.observations.get("ocr", [])))
     masks, boxes, scores = [], [], []
-    start = 116 if substitute or punctuation or spaced or letters else 140
+    start = 116 if substitute or punctuation or spaced or letters or leading else 140
     threshold = 248 if substitute else 255
     colored = []
     for view in (scout, frame):
@@ -279,7 +292,7 @@ def _same_name_pixels(scout, frame, first, second):
         rows = [row for row in info.get("ocr", []) if row.get("bbox")
                 and 40 <= row["bbox"][0] < 360 and 0 <= sum(row["bbox"][1::2]) <= 80
                 and .85 <= row.get("confidence", 0) <= 1]
-        if len(rows) != 1 or not (substitute or punctuation) and rows[0]["confidence"] < .90:
+        if len(rows) != 1 or not (substitute or punctuation or leading) and rows[0]["confidence"] < .90:
             return False
         scores.append(rows[0]["confidence"])
         box = rows[0]["bbox"]
@@ -291,9 +304,9 @@ def _same_name_pixels(scout, frame, first, second):
         image = read_frame(view.screenshot_path)
         if image is None or image.shape != (1440, 2560, 3):
             return False
-        if letters:
+        if letters or leading:
             colored.append(image[12:96, start:720].copy())
-            if internal:
+            if internal or leading:
                 continue
         if spaced:
             masks.append(image[12:96, start:720].copy())
@@ -322,7 +335,7 @@ def _same_name_pixels(scout, frame, first, second):
                         or np.any(brightness[:, right+3:] >= 230)):
                     return False
         masks.append(brightness)
-    if letters and (internal or min(scores) >= .97):
+    if leading or letters and (internal or min(scores) >= .97):
         return _intact_letters(colored, boxes, scores, len(short))
     if spaced:
         return _spaced_name(masks, boxes, scores, len(long))

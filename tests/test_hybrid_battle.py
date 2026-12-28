@@ -290,6 +290,80 @@ def test_spurious_outer_punctuation_needs_a_complete_unchanged_run(monkeypatch, 
 
 
 @pytest.mark.parametrize("fault", [
+    "", "weak", "strong", "moved", "dot", "stroke", "recolor", "edge", "dim", "cost", "map", "battle",
+    "active", "gap", "changed", "extra", "suffix", "two", "non_ascii", "digit", "stale", "small", "fog",
+    "cut", "duplicate", "reverse", "narrow", "size", "missing", "clipped",
+])
+def test_leading_mark_on_short_scout_name_needs_three_intact_glyphs(monkeypatch, fault):
+    from autococ import images
+
+    a, b = frame("scout", 100., 26), frame("zoom", 105., 21, fault == "battle")
+    first = "x2z" if fault == "digit" else "xyz"
+    other = {"changed": "!xya", "suffix": "xyz!", "two": "!!xyz", "non_ascii": "、xyz"}.get(fault, "!"+first)
+    for shot, text, score in ((a, first, .98 if fault == "weak" else .999),
+                              (b, other, .94 if fault == "strong" else .876)):
+        shot.observations.update(source_resolution=[2560, 1440], baseline_resolution=[1280, 720],
+                                 ocr=[dict(text=text, confidence=score, bbox=[62, 12, 130, 42])])
+        shot.observations["resources"]["dark_elixir"] = 1
+    obs = b.observations
+    if fault == "cost":
+        obs["resources"]["gold"] += 1
+    if fault == "missing":
+        del obs["resources"]["dark_elixir"]
+    if fault == "duplicate":
+        obs["ocr"] += obs["ocr"]
+    if fault == "clipped":
+        obs["ocr"][0]["bbox"][0] += 6
+    if fault == "stale":
+        obs["repeated_pixels"] = True
+    if fault == "fog":
+        obs["cloud_cover"] = {"obscured": True}
+    if fault == "active":
+        obs["battle"]["phase"] = "active"
+    base = np.zeros((1440, 2560, 3), np.uint8)
+    for i in range(3):
+        width = 13 if fault == "small" else 22
+        base[39:73, 136+i*40:136+i*40+width] = 255
+    if fault == "dot":
+        base[48:54, 126:130] = 255
+    if fault == "gap":
+        base[50:54, 158:176] = 255
+    if fault == "extra":
+        base[43:72, 270:291] = 230
+    if fault == "cut":
+        base[39:73, 116:136] = 255
+    if fault == "narrow":
+        base[39:73, 142:158] = 0
+    base[38, 137] = 240
+    now = base.copy()
+    if fault == "moved":
+        now = np.roll(now, 1, axis=1)
+    if fault == "stroke":
+        now[48, 147] = 254
+    if fault == "recolor":
+        now[38, 137, 0] += 4
+    if fault == "edge":
+        now[36, 137] = 10
+    if fault == "dim":
+        now[38, 137] = 229
+    if fault == "size":
+        now = now[:720]
+    monkeypatch.setattr(images, "read_frame", lambda p: base if p == a.screenshot_path else now)
+
+    def motion(*args, **kwargs):
+        if fault == "map":
+            raise FlowError("map mismatch")
+        return False
+
+    monkeypatch.setattr(h, "_motion", motion)
+    if fault:
+        with pytest.raises(FlowError):
+            h._same_opponent(*(b, a) if fault == "reverse" else (a, b), active=fault == "battle")
+    else:
+        h._same_opponent(a, b)
+
+
+@pytest.mark.parametrize("fault", [
     "", "reverse", "script", "both_weak", "weak", "real_mark", "tone", "color", "rim", "dot", "lost",
     "extra", "shift", "active", "phase", "loot", "missing", "cloud", "repeat", "moved", "crop", "row",
     "gap", "short", "digit", "outer", "two", "ascii", "replace", "map", "narrow", "cut", "resized",
