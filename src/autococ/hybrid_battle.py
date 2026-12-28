@@ -203,6 +203,35 @@ def _spaced_name(strips, boxes, scores, letters):
     return np.array_equal(a[outline], b[outline])
 
 
+def _intact_letters(strips, boxes, scores, count):
+    """Validate a complete row of separate, full-height letters at two ink thresholds."""
+    import cv2
+    import numpy as np
+
+    if min(scores) < .97 or max(scores) < .99:
+        return False
+    a, b = strips
+    grey, other = a.min(axis=2), b.min(axis=2)
+    for level in (255, 230):
+        strokes = grey >= level
+        if not np.array_equal(strokes, other >= level):
+            return False
+        parts = cv2.connectedComponentsWithStats(strokes.astype(np.uint8))[2][1:]
+        if len(parts) != count or any(not (8 <= w <= 42 and 24 <= h <= 39 and area >= 180)
+                                      for _, _, w, h, area in parts):
+            return False
+        y, x = np.where(strokes)
+        if (x.min() < 4 or x.max()+4 >= a.shape[1] or y.min() < 4 or y.max()+4 >= a.shape[0]
+                or any(x.min()+116 < 2*l or x.max()+116 >= 2*r or y.min()+12 < 2*t or y.max()+12 >= 2*bottom
+                       for l, t, r, bottom in boxes)):
+            return False
+    # A detached mark, clipped glyph or changed color cannot be resolved by
+    # matching the recognized strings. Require the actual strokes and edges.
+    diff = cv2.absdiff(a, b)
+    edge = cv2.dilate(strokes.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    return int(diff[strokes].max()) <= 2 and int(diff[edge].max()) <= 8
+
+
 def _same_name_pixels(scout, frame, first, second):
     """Corroborate a single scout OCR discrepancy against the complete name strip."""
     import cv2
@@ -221,7 +250,13 @@ def _same_name_pixels(scout, frame, first, second):
                    and short.isalnum() and long.isascii()
                    and any(long[:i] + long[i+1:] == short and unicodedata.category(long[i]) == "Po"
                            for i in (0, len(long)-1)))
-    if not (substitute or punctuation) and (len(short) < 4 or len(long) != len(short)+1 or len(long) > 32
+    internal = (short.isascii() and short.isalpha() and len(long) == len(short)+1
+                and any(not long[i].isascii() and unicodedata.category(long[i]) == "Po"
+                        and long[:i]+long[i+1:] == short for i in range(1, len(long)-1)))
+    letters = (scout.scene == frame.scene == "enemy_village" and 8 <= len(short) <= 16
+               and (internal or substitute and first.isalpha() and second.isalpha())
+               and all((v.observations.get("battle") or {}).get("phase") == "scout" for v in (scout, frame)))
+    if not (substitute or punctuation or letters) and (len(short) < 4 or len(long) != len(short)+1 or len(long) > 32
             or not any("a" <= char <= "z" and long[:i]+long[i+1:] == short
                        for i, char in enumerate(long))):
         return False
@@ -231,8 +266,9 @@ def _same_name_pixels(scout, frame, first, second):
               and any(row.get("bbox") and 58 <= row["bbox"][0] < 70 and 0 <= sum(row["bbox"][1::2]) <= 80
                       for row in scout.observations.get("ocr", [])))
     masks, boxes, scores = [], [], []
-    start = 116 if substitute or punctuation or spaced else 140
+    start = 116 if substitute or punctuation or spaced or letters else 140
     threshold = 248 if substitute else 255
+    colored = []
     for view in (scout, frame):
         info = view.observations
         if (view.scene not in {"enemy_village", "battle"} or info.get("repeated_pixels")
@@ -255,6 +291,10 @@ def _same_name_pixels(scout, frame, first, second):
         image = read_frame(view.screenshot_path)
         if image is None or image.shape != (1440, 2560, 3):
             return False
+        if letters:
+            colored.append(image[12:96, start:720].copy())
+            if internal:
+                continue
         if spaced:
             masks.append(image[12:96, start:720].copy())
             continue
@@ -282,6 +322,8 @@ def _same_name_pixels(scout, frame, first, second):
                         or np.any(brightness[:, right+3:] >= 230)):
                     return False
         masks.append(brightness)
+    if letters and (internal or min(scores) >= .97):
+        return _intact_letters(colored, boxes, scores, len(short))
     if spaced:
         return _spaced_name(masks, boxes, scores, len(long))
     a, b = masks
