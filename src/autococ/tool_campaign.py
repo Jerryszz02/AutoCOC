@@ -17,6 +17,7 @@ from .config import load_config
 from .deepseek_client import RESERVE_CNY
 from .ground_review import GROUND_VETO, check_support, ground_sequence, support_sequence
 from .hybrid_battle import verified_hybrid_battle
+from .history_resources import history_resources
 from .hybrid_samples_capture import reuse_home_reference
 from .preflight import offline
 from .queue_lock import live_guard
@@ -1158,6 +1159,7 @@ def _replacement(root, step, run, reviewed, fingerprint):
 
 
 @reuse_home_reference()
+@history_resources()
 def check_history(root, plan, reviewed, ai, fingerprint, old_cost, unpaid=None, replace_failed=None):
     """Replay every previous receipt. No stage may be recreated, skipped or refunded."""
     stage = plan["stage"]

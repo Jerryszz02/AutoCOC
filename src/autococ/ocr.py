@@ -10,6 +10,7 @@ from typing import Protocol
 
 from .config import OCRConfig
 from .images import read_frame
+from .history_resources import current_history
 from .errors import OCRError
 
 inference_threads = ContextVar("ocr_inference_threads", default=4)
@@ -167,6 +168,14 @@ def create_ocr_provider(config: OCRConfig) -> OCRProvider:
     if provider in {"", "none", "disabled"}:
         return NullOCRProvider("OCR disabled by configuration")
     if provider in {"auto", "rapidocr"}:
+        replay = current_history.get()
+        if replay is not None:
+            key = (config, inference_threads.get())
+            if key not in replay.providers:
+                if len(replay.providers) >= 2:
+                    replay.providers.clear()
+                replay.providers[key] = RapidOCRProvider(config)
+            return replay.providers[key]
         return RapidOCRProvider(config)
     raise OCRError(
         f"Unsupported OCR provider {config.provider!r}. "
