@@ -11,6 +11,130 @@ RUN = "20260508-112244-123456-11223344"
 PREVIOUS = "20260507-222122-321123-11223355"
 
 
+@pytest.mark.parametrize("fault", ["", "extra", "absent", "late", "reserve", "cost", "second", "order", "veto",
+                                   "window", "start", "schema", "rules", "status", "ready", "previous", "frame",
+                                   "decision", "battle", "next", "after", "boolean"])
+def test_split_ticket_belongs_to_the_first_opponent_only(fault):
+    from autococ.deepseek_protocol import RULE_VERSION
+    from autococ.scout_review import SEARCH_LIMIT
+
+    call = dict(battle_id="test", kind="battle", sequence=1, opponent=1, rules=RULE_VERSION,
+                outcome="ok", phase="validated", http_status=200, transport_started=True,
+                prompt_tokens=600, completion_tokens=25, estimated_cny=.0014, reserved_cny=.05,
+                prepared_ms=2000, first_body_ms=3800, elapsed_ms=4000, window_ms=7200)
+    m = dict(battle_id="test", deployment_error=SEARCH_LIMIT, search_count=2, searches=[])
+    events = []
+    for i in (1, 2):
+        search = dict(frame=f"{i}.png", candidate=i, decision=dict(should_attack=i == 1), search_cost_gold=1800)
+        m["searches"].append(deepcopy(search))
+        events.extend([dict(kind="observation", frame=f"before{i}.png"),
+                       dict(kind="scout_camera_readiness", ready=False, frame=f"before{i}.png",
+                            previous_frame=None, battle_id="test"),
+                       dict(kind="observation", frame_number=i, frame=search["frame"]),
+                       dict(kind="scout_camera_readiness", ready=True, frame=search["frame"],
+                            previous_frame=f"before{i}.png", battle_id="test", frame_number=i),
+                       dict(kind="battle_candidate", battle_id="test", monotonic=10*i, frame_number=i, **search)])
+        if i == 1:
+            events.extend([dict(kind="input_prepared", operation="zoom_out"),
+                           dict(kind="battle_preflight_rejected", monotonic=16)])
+    events.append(dict(kind="observation", frame="last-continuous-line-failure-check.png"))
+    calls = [call]*({"extra": 2, "absent": 0}.get(fault, 1))
+    changes = dict(late=("elapsed_ms", 7200), reserve=("reserved_cny", 0), cost=("estimated_cny", .001),
+                   second=("opponent", 0), order=("sequence", 2), window=("window_ms", 26000),
+                   start=("first_body_ms", 1500), schema=("schema_rejection", "bad"), rules=("rules", "old"),
+                   status=("http_status", 500), boolean=("opponent", True))
+    if fault in changes:
+        key, value = changes[fault]
+        call[key] = value
+    if fault == "veto":
+        events[6]["monotonic"] = 12
+    if fault == "ready":
+        events[-3]["ready"] = False
+    if fault == "previous":
+        events[-3]["previous_frame"] = "before1.png"
+    if fault == "frame":
+        events[-2]["frame_number"] = 0
+    if fault == "decision":
+        events[-2]["decision"]["should_attack"] = True
+    if fault == "battle":
+        events[-2]["battle_id"] = "stale"
+    if fault == "next":
+        events[5]["operation"] = "tap"
+    if fault == "after":
+        events[-1]["kind"] = "input_prepared"
+    if fault:
+        with pytest.raises(FlowError):
+            review._split_ticket(m, calls, events)
+    else:
+        review._split_ticket(m, calls, events)
+
+
+@pytest.mark.parametrize("fault", ["", "legacy", "different", "old", "other", "claim", "reserved", "stage"])
+def test_split_return_binds_the_real_failed_stage(tmp_path, fault):
+    root, folder, marker, record = prepared(tmp_path)
+    stage = "short-3" if fault != "old" else "old-01"
+    path = root/f"retested-{PREVIOUS}.json"
+    path.write_text('{"run":"'+RUN+'","stage":"'+stage+'","passed":false}')
+    receipt = root/f"review-{PREVIOUS}/receipt.json"
+    receipt.parent.mkdir()
+    receipt.write_bytes(b"receipt")
+    plan = campaign.slice_for(stage)
+    campaign.prior._save(root/f"{stage}.reserved.json", {} if fault == "reserved" else plan)
+    claim = dict(source="version", plan=campaign.slice_for("short-2") if fault == "different" else plan,
+                 prior=dict(failed=PREVIOUS, receipt=campaign.digest(receipt)))
+    previous = root/f"replacement-{PREVIOUS}.json"
+    campaign.prior._save(previous, claim)
+    os.utime(previous, (5, 5))  # The claim necessarily precedes its result.
+    if fault == "claim":
+        receipt.write_bytes(b"changed")
+    if fault in ("legacy", "different", "old", "claim", "reserved"):
+        with pytest.raises(FlowError):
+            review._origin(root, RUN, "version", split=fault != "legacy")
+        return
+    result, origin = review._origin(root, RUN, "version", split=True)
+    assert result == stage and origin["result"] == campaign.digest(path)
+    record.update(stage="short-2" if fault == "stage" else stage,
+                  kind=review.ZOOM_KIND if fault == "other" else review.SPLIT_KIND, origin=origin)
+    review.archive(root, record)
+    if fault:
+        with pytest.raises(FlowError):
+            home.available(root, RUN)
+    else:
+        home.available(root, RUN)
+
+
+@pytest.mark.parametrize("fault", ["", "different", "dark", "blank", "wrong_balance"])
+def test_bright_transition_needs_the_same_strokes_and_all_balances(tmp_path, monkeypatch, fault):
+    import numpy as np
+    from autococ import hybrid_samples_capture as capture
+    from autococ.home_evidence import RESOURCE_ROIS
+    rows = [dict(text=str(i+100), confidence=.96, bbox=roi) for i, roi in enumerate(RESOURCE_ROIS.values())]
+    balances = dict(zip(RESOURCE_ROIS, range(100, 104)))
+    obs = dict(ocr=rows, source_resolution=[2560, 1440], baseline_resolution=[1280, 720], buttons=[])
+    path = tmp_path/"fade.png"
+    path.write_bytes(b"fade")
+    view = dict(frame=str(path), scene="unknown", confidence=0, observations=obs)
+    ref = np.zeros((154, 470, 3), dtype=np.uint8)
+    ref[110:154, 246:300] = 250
+    frame = ref.copy()
+    if fault != "dark":
+        frame[110:154, 300:310] = 210
+    if fault == "different":
+        frame[110:154, 255:280] = 0
+    if fault == "blank":
+        ref[:] = 0
+    if fault == "wrong_balance":
+        balances["gold"] += 1
+    monkeypatch.setattr(capture, "_decode", lambda raw: ref if raw == b"ref" else frame)
+    if fault:
+        with pytest.raises(FlowError):
+            review._transition(view, b"ref", balances, bright=True)
+    else:
+        review._transition(view, b"ref", balances, bright=True)
+        with pytest.raises(FlowError):
+            review._transition(view, b"ref", balances)
+
+
 @pytest.mark.parametrize("fault", ["", "claim", "login", "button", "duplicate", "missing", "cost",
                                    "repeat", "scene", "weak", "display", "account"])
 def test_transition_is_only_a_noninteractive_cross_check(tmp_path, monkeypatch, fault):

@@ -61,13 +61,14 @@ def available(root, reviewed):
           and not any((root/f"{STAGE}-{reviewed}-{suffix}.json").exists() for suffix in ("intent", "returned")))
     path = root/f"readonly-{reviewed}.json"
     if returned:
-        from .returned_ground import KINDS
+        from .returned_ground import KINDS, SPLIT_KIND
         record = campaign.read(root/f"review-{reviewed}/receipt.json")
         _need(record.get("kind") in KINDS and record["run"] == reviewed
               and re.fullmatch(campaign.RUN, record["origin"]["previous"])
               and not (root/f"replacement-{reviewed}.json").exists())
         path = root/f"retested-{record['origin']['previous']}.json"
-        _need(campaign.read(path) == dict(run=reviewed, stage="short-1", passed=False)
+        stage = record["stage"] if record["kind"] == SPLIT_KIND else "short-1"
+        _need(re.fullmatch("short-[1-4]", stage) and campaign.read(path) == dict(run=reviewed, stage=stage, passed=False)
               and campaign.digest(path) == record["origin"]["result"])
     cutoff = path.stat().st_mtime_ns
     for pattern in ("readonly-*.json", "run-*.json", "replacement-*.json", "retested-*.json"):
@@ -88,9 +89,9 @@ def proof(root, reviewed):
     available(root, reviewed)
     if re.fullmatch(campaign.RUN, reviewed):
         from .returned_ground import archived
-        checked = archived(root, campaign.slice_for("short-1"), reviewed)
         folder = root/f"review-{reviewed}"
         record = campaign.read(folder/"receipt.json")
+        checked = archived(root, campaign.slice_for(record["stage"]), reviewed)
         _need(campaign.digest(folder/"receipt.json") == checked["receipt"])
         closing = record["closing"]
         path = folder/closing["session"]/"frames"/"00002-home.png"

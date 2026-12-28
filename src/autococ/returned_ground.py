@@ -1,5 +1,6 @@
 """Reconcile a failed zoom or support deployment after an independently confirmed natural return."""
 from dataclasses import replace
+from decimal import Decimal
 import json
 from pathlib import Path
 import re
@@ -11,7 +12,7 @@ from .ground_review import GROUND_VETO, support_sequence
 from .hybrid_acceptance import _save
 from .queue_lock import run_lock
 from .scene import SceneSnapshot
-from .scout_review import AMOUNT_DISPUTE, ZOOM_DEADLINE, scout_sequence
+from .scout_review import AMOUNT_DISPUTE, SEARCH_LIMIT, ZOOM_DEADLINE, check_filtered_events, scout_sequence
 from .single_round import PRICE
 
 STAGE = "ground-reconcile"
@@ -20,10 +21,11 @@ ZOOM_KIND = "returned_zoom_deadline"
 SUPPORT_KIND = "returned_support_veto"
 SCOUT_STAGE = "scout-reconcile"
 SCOUT_KIND = "returned_unconfirmed_scout"
-KINDS = (KIND, ZOOM_KIND, SUPPORT_KIND, SCOUT_KIND)
+SPLIT_KIND = "returned_split_gold"
+KINDS = (KIND, ZOOM_KIND, SUPPORT_KIND, SCOUT_KIND, SPLIT_KIND)
 
 
-def _transition(view, reference, balances):
+def _transition(view, reference, balances, *, bright=False):
     """Corroborate an unclassified return frame without making it actionable."""
     from .home_evidence import RESOURCE_ROIS
     from .vision import parse_resource_number
@@ -39,7 +41,37 @@ def _transition(view, reference, balances):
         rows = [t for t in data["ocr"] if t.get("bbox") and .9 <= t["confidence"] <= 1
                 and left <= t["bbox"][0] < t["bbox"][2] <= right and top <= t["bbox"][1] < t["bbox"][3] <= bottom]
         _need(len(rows) == 1 and parse_resource_number(rows[0]["text"]) == balances[name])
-    recovery._check_home(reference, Path(view["frame"]).read_bytes())
+    image = Path(view["frame"]).read_bytes()
+    if bright:
+        # A bright return fade lifts the background of the HUD. Check its
+        # high-contrast strokes only here, never on an actionable home frame.
+        from .hybrid_samples_capture import _decode, _home_mask
+        expected = _home_mask(reference)
+        region = _decode(image)[110:154, 246:470].min(axis=-1)
+        actual = region > 225
+        _need(.08 < expected.mean() < .65 and (region > 200).sum() > expected.sum()
+              and 2*(expected & actual).sum() >= .98*(expected.sum()+actual.sum()))
+    else:
+        recovery._check_home(reference, image)
+
+
+def _split_ticket(m, calls, events):
+    """The first opponent alone had a ticket. The second was never sent."""
+    from .deepseek_protocol import RULE_VERSION
+    check_filtered_events(m, events)
+    call = campaign._validated_call(calls, m)
+    first, second = [e for e in events if e["kind"] == "battle_candidate"]
+    veto, = [e for e in events if e["kind"] == "battle_preflight_rejected"]
+    _need(all(type(call[k]) is int for k in ("prompt_tokens", "completion_tokens", "prepared_ms", "first_body_ms",
+                                             "elapsed_ms", "window_ms", "sequence", "opponent"))
+          and call["sequence"] == call["opponent"] == 1 and call["rules"] == RULE_VERSION
+          and 0 < call["prompt_tokens"] <= 16384 and 0 < call["completion_tokens"] <= 160
+          and call["prepared_ms"] <= call["first_body_ms"] <= call["elapsed_ms"] < call["window_ms"] <= 25000
+          and first["monotonic"]+call["elapsed_ms"]/1000 <= veto["monotonic"] < second["monotonic"]
+          and veto["monotonic"]-first["monotonic"] < 25
+          and "rejected_part" not in call and "schema_rejection" not in call)
+    estimate = Decimal(2*call["prompt_tokens"]+8*call["completion_tokens"])/1_000_000
+    _need(0 < estimate == Decimal(str(call["estimated_cny"])) <= campaign.RESERVE_CNY)
 
 
 def _zoom_return(m, initial, final):
@@ -97,17 +129,21 @@ def _closing(folder, display, end, reference, balances, *, recognize):
     return dict(session=directory.name, native=native, home=home, events=campaign.digest(log), ended=events[-1]["time"])
 
 
-def _origin(root, run, source):
+def _origin(root, run, source, *, split=False):
     path, = [p for p in root.glob("retested-*.json") if campaign.read(p).get("run") == run]
     previous = path.stem.removeprefix("retested-")
-    _need(re.fullmatch(RUN, previous) and previous != run
-          and campaign.read(path) == dict(run=run, stage="short-1", passed=False))
+    result = campaign.read(path)
+    stage = result["stage"] if split else "short-1"
+    _need(re.fullmatch(RUN, previous) and previous != run and re.fullmatch("short-[1-4]", stage)
+          and result == dict(run=run, stage=stage, passed=False))
     prior = root/f"replacement-{previous}.json"
     claim = campaign.read(prior)
     _need(claim["prior"]["failed"] == previous and claim["source"] == source
-          and claim["plan"] == campaign.slice_for("short-1")
+          and claim["plan"] == campaign.slice_for(stage)
           and claim["prior"]["receipt"] == campaign.digest(root/f"review-{previous}/receipt.json"))
-    return dict(previous=previous, result=campaign.digest(path), claim=campaign.digest(prior))
+    if split:
+        _need(campaign.read(root/f"{stage}.reserved.json") == claim["plan"])
+    return stage, dict(previous=previous, result=campaign.digest(path), claim=campaign.digest(prior))
 
 
 def replay(root, run, *, pending):
@@ -144,6 +180,7 @@ def replay(root, run, *, pending):
     initial, final = summary["initial"], summary["final"]
     calls = proof["hybrid_ai"]["records"]
     zoom = trial["reason"] == ZOOM_DEADLINE
+    split = trial["reason"] == SEARCH_LIMIT
     support = trial["reason"] == GROUND_VETO and len(deploy["actions"]) == 5
     _need(data["run_id"] == run and data["events_path"] == str(log) and data["mode"] == "live"
           and data["profile"] == "daily" and data["failures"] == 1 and not proof["errors"]
@@ -152,26 +189,35 @@ def replay(root, run, *, pending):
           and (launch["task"], launch["status"]) == ("launch", "succeeded")
           and (trial["task"], trial["status"]) == ("trial", "failed")
           and trial["reason"] == m["deployment_error"]
-          and (zoom or support or trial["reason"] == GROUND_VETO and len(deploy["actions"]) == 4)
+          and (zoom or split or support or trial["reason"] == GROUND_VETO and len(deploy["actions"]) == 4)
           and m["receipt_kind"] == "battle" and m["strategy"] == "edrag_hybrid"
           and m["resources_before"] == initial and m["resources_after"] == final
           and m["returned_home"] is True and m["inventory_reconciled"] is True and m["rounds_completed"] == 1
           and not m.get("battle_reward") and not m.get("star_bonus")
           and m["search_cost_dark_elixir"] == m["search_cost_elixir"] == 0)
-    origin = _origin(root, run, source)
+    stage, origin = _origin(root, run, source, split=split)
     count = m["search_count"]
-    _need(type(count) is int and count in (1, 2) and count == len(calls)
+    _need(type(count) is int and count in (1, 2) and count == len(calls)+int(split)
           and [s["search_cost_gold"] for s in m["searches"]] == [PRICE]*count
           and m["search_cost_gold"] == m["confirmed_search_cost_gold"] == count*PRICE)
     campaign.verify_ledger(m, summary)
     if zoom:
         _zoom_return(m, initial, final)
-    placements = 0 if zoom else 15 if support else 13
+    placements = 0 if zoom or split else 15 if support else 13
     _need(all(deploy[k] == placements for k in ("attempted_placements", "issued_placements", "deployed_units")))
-    for i, call in enumerate(calls, 1):
-        campaign._scout_call([call], deploy, m, offensive_actions=placements)
-        _need(call["sequence"] == i and type(call["opponent"]) is int and call["opponent"] == 2-i)
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
+    if split:
+        stats = campaign.read(folder/"summary.json")
+        _need(count == 2 and m["stars"] == m["percentage"] == 0
+              and final == dict(initial, gold=initial["gold"]-2*PRICE)
+              and stats["run"] == run and stats["report_sha256"] == report_digest
+              and stats["events_sha256"] == events_digest and not stats["unknown_inputs"] and not stats["unpaired"]
+              and stats["returned_inputs"] == list(range(1, 1+sum(e["kind"] == "input_returned" for e in events))))
+        _split_ticket(m, calls, events)
+    else:
+        for i, call in enumerate(calls, 1):
+            campaign._scout_call([call], deploy, m, offensive_actions=placements)
+            _need(call["sequence"] == i and type(call["opponent"]) is int and call["opponent"] == 2-i)
     verify_frames(root/run, events)
     views = [e for e in events if e["kind"] == "observation"]
     controls = [e for e in events if e["kind"] not in {"observation", "session_connected", "single_checkpoint",
@@ -190,30 +236,29 @@ def replay(root, run, *, pending):
     _settled(m, views[-(3+tail):-tail], controls[-3])
     reference = campaign.reference_home().read_bytes()
     homes = views[-tail:]
-    if support and homes[0]["scene"] == "unknown":
-        _transition(homes[0], reference, final)
+    if (support or split) and homes[0]["scene"] == "unknown":
+        _transition(homes[0], reference, final, bright=split)
         homes = homes[1:]
     for v in (views[0], *homes):
         frame = SceneSnapshot(v["scene"], v["confidence"], Path(v["frame"]), v["observations"])
         defense.home(frame, reference, initial if v is views[0] else final)
-    replay_sequence = scout_sequence if zoom else support_sequence
+    replay_sequence = scout_sequence if zoom or split else support_sequence
     hashes = replay_sequence(root, run, m, views, controls)
     closing = _closing(folder, display, events[-1]["time"], reference, final, recognize=pending)
     _need(campaign.digest(report) == report_digest and campaign.digest(log) == events_digest)
-    kind = ZOOM_KIND if zoom else SUPPORT_KIND if support else KIND
-    return dict(kind=kind, run=run, stage="short-1", passed=False, completed=False,
+    kind = SPLIT_KIND if split else ZOOM_KIND if zoom else SUPPORT_KIND if support else KIND
+    return dict(kind=kind, run=run, stage=stage, passed=False, completed=False,
                 source=source, origin=origin, paid_searches=count, game_gold=PRICE*count, deployments=placements,
-                calls=count, gems_spent=0, initial=initial, final=final, display=display, closing=closing,
+                calls=len(calls), gems_spent=0, initial=initial, final=final, display=display, closing=closing,
                 pending_sha256=marker, report_sha256=report_digest, events_sha256=events_digest,
                 return_frames=[campaign.digest(Path(v["frame"])) for v in views[-(3+tail):]],
-                **{"scout_frames" if zoom else "ground_frames": hashes})
+                **{"scout_frames" if zoom or split else "ground_frames": hashes})
 
 
 def archived(root, step, run):
-    _need(step == campaign.slice_for("short-1"))
     path = root/f"review-{run}/receipt.json"
     record = campaign.read(path)
-    _need(record == replay(root, run, pending=False))
+    _need(step == campaign.slice_for(record["stage"]) and record == replay(root, run, pending=False))
     return dict(failed=run, source=record["source"], receipt=campaign.digest(path), ended=record["closing"]["ended"],
                 searches=record["paid_searches"], gold=record["game_gold"], retained_cny=step["cny"],
                 closing_home=record["final"], display=record["display"])
@@ -244,7 +289,7 @@ def run(path, reviewed, *, live, check_ledger, stage=STAGE):
     campaign.historical(campaign.prior._campaign_directory())
     with run_lock():
         record = replay(root, reviewed, pending=True)
-        _need((stage == SCOUT_STAGE) == (record["kind"] == SCOUT_KIND))
+        _need((stage == SCOUT_STAGE) == (record["kind"] in (SCOUT_KIND, SPLIT_KIND)))
         if live:
             archive(root, record)
     return dict(stage=stage, run=reviewed, archived=live, device=False, inputs=0, requests=0, checks=dict(blockers=[]))

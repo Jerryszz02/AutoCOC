@@ -6,6 +6,70 @@ import pytest
 from autococ import scout_review as s
 
 
+@pytest.mark.parametrize("fault", ["", "mixed", "attempt", "actions", "target", "screen", "not_missing", "same",
+                                   "clock", "motion", "changed", "group", "source", "extra", "follow", "weak"])
+def test_last_missing_gold_replays_three_frames_without_rewriting_the_rejection(tmp_path, monkeypatch, fault):
+    from copy import deepcopy
+    target = dict(gold=None, elixir=400000, dark_elixir=30)
+    choice = dict(should_attack=False, can_search_next=False, target=target.copy(), gold_elixir_total=None,
+                  reasons=["gold_elixir unreadable", "search limit reached"])
+    names = ["1-battle-candidate.png", "2-scout-camera-ready.png", "3-continuous-line-failure-check.png"]
+    if fault == "follow":
+        names[-1] = "3-refresh.png"
+    views = []
+    for i, name in enumerate(names):
+        path = tmp_path/name
+        path.write_bytes(name.encode())
+        obs = dict(resources=target.copy(), resource_source="enemy_available", resource_evidence={},
+                   source_resolution=[2560, 1440], baseline_resolution=[1280, 720], battle=dict(phase="scout"),
+                   seconds=28-i, ocr=[])
+        views.append(dict(frame=str(path), time=i+1, scene="enemy_village", confidence=.99, observations=obs))
+    search = dict(frame=views[1]["frame"], decision=choice)
+    deploy = dict(evidence=[search["frame"]], completed=False, verified=False, offensive_actions=0,
+                  attempted_placements=0, issued_placements=0, deployed_units=0)
+    if fault == "mixed":
+        search["preflight_rejection"] = {}
+    if fault == "attempt":
+        deploy["attempted_placements"] = 1
+    if fault == "actions":
+        deploy["actions"] = []
+    if fault == "target":
+        choice["target"]["gold"] = 500000
+    if fault == "screen":
+        choice["should_attack"] = True
+    if fault == "not_missing":
+        obs["resources"]["gold"] = 500000
+    if fault == "weak":
+        obs["resource_evidence"]["elixir"] = dict(source="unverified_scout_amount")
+    if fault == "clock":
+        obs["seconds"] = 27
+    original = deepcopy(views)
+    audit = s.Evidence(tmp_path, views, [])
+    monkeypatch.setattr(s.battle, "_clear_view", lambda frame: None)
+    monkeypatch.setattr(s.battle, "_roster", lambda frame: None)
+    monkeypatch.setattr(s.battle, "_motion", lambda *args: fault != "motion")
+    monkeypatch.setattr(s, "_candidate_changed", lambda *args: fault != "same")
+    monkeypatch.setattr(s, "_remaining_seconds", lambda frame: frame.observations["seconds"])
+
+    def read(path, *args, **kwargs):
+        row = dict(source="full_ocr" if fault == "source" else "native_scout_amount", fragments=[1, 2],
+                   group_reads=[1]*(3 if fault == "group" else 4), native_reads=[1, 2])
+        values = dict(target, gold=500000+int(fault == "changed" and path.name == names[-1]))
+        if fault == "extra":
+            values["dark_elixir"] = 35
+        return values, dict(gold=row)
+
+    monkeypatch.setattr(s, "ScreenshotRecognizer", lambda _: SimpleNamespace(_enemy_resources=read))
+    if fault:
+        from autococ.errors import FlowError
+        with pytest.raises(FlowError):
+            s._split_gold_return(audit, object(), search, deploy)
+    else:
+        s._split_gold_return(audit, object(), search, deploy)
+        assert len(audit.hashes) == 3
+    assert views == original
+
+
 @pytest.mark.parametrize("fault", ["", "comma", "changed_digit", "missing", "suffix", "embedded", "colour",
                                    "low", "unverified", "unclear", "new_amount", "icon", "position", "timer",
                                    "duplicate", "mask", "wrong_first", "wrong_last", "inset", "second_inset"])
