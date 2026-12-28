@@ -246,7 +246,7 @@ class Battle:
                 and not frame.observations.get("account_in_use"), "Battle HUD changed or stale")
         _clear_view(frame)
         try:
-            _motion(self.base, frame)
+            _motion(self.base, frame, timeline=True)
         except _TransientShift:
             # The command is already acknowledged. A new capture can confirm
             # camera recovery, never replace a contradictory slot observation.

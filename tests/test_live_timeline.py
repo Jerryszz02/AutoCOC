@@ -135,7 +135,7 @@ def test_opening_can_read_one_transition_without_repeating_input(monkeypatch):
     battle.base = before
     battle.zero = time.monotonic()
     monkeypatch.setattr(mod, "_clear_view", lambda f: None)
-    monkeypatch.setattr(mod, "_motion", lambda a,b: True)
+    monkeypatch.setattr(mod, "_motion", lambda a,b,**kw: True)
     assert battle.observe(True, opening=True) is after
     with pytest.raises(FlowError):
         battle.observe(True)
@@ -470,3 +470,17 @@ def test_only_unchanged_numeric_glyphs_allow_zoom_reread():
     diff = im.copy()
     diff[130:150, 62:80] = 0
     assert not same_loot_glyphs(im, diff, before, after)
+
+
+@pytest.mark.parametrize("delta,ratio,recheck", [(4.01, 93, True), (7.9, 97, True),
+                                               (8., 97, False), (4.2, 85, False)])
+def test_timeline_shake_cannot_authorize_input(monkeypatch, delta, ratio, recheck):
+    from unittest.mock import Mock
+    from autococ import hybrid_battle as mod
+    fit = dict(matched_points=100, inliers=ratio, stationary=True,
+               affine=[[1., 0., delta], [0., 1., 0.]])
+    monkeypatch.setattr(mod, "measure_camera_motion", Mock(return_value=fit))
+    for active in (True, False):
+        with pytest.raises(FlowError) as caught:
+            mod._motion(Mock(), Mock(scene="battle" if active else "enemy_village"), timeline=True)
+        assert type(caught.value) is (mod._TransientShift if active and recheck else FlowError)
