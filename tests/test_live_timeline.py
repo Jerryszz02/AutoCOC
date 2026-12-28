@@ -493,3 +493,13 @@ def test_timeline_shake_cannot_authorize_input(monkeypatch, delta, ratio, rechec
         with pytest.raises(FlowError) as caught:
             mod._motion(Mock(), Mock(scene="battle" if active else "enemy_village"), timeline=True)
         assert type(caught.value) is (mod._TransientShift if active and recheck else FlowError)
+
+
+def test_one_missing_row_can_be_reread_without_ignoring_a_conflict():
+    from autococ.live_battle import incomplete_loot
+    expected = [853053, 505375, 5994]
+    obs = dict(resources=dict(gold=None, elixir=505375, dark_elixir=5994))
+    assert incomplete_loot(obs, expected)
+    for value in (None, 5995, True):
+        obs["resources"]["dark_elixir"] = value
+        assert not incomplete_loot(obs, expected)

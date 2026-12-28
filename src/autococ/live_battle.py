@@ -120,6 +120,13 @@ def same_card(left, right):
             and abs(left.point[0]-right.point[0]) <= 5 and abs(left.point[1]-right.point[1]) <= 3)
 
 
+def incomplete_loot(obs, expected):
+    """A single absent row can be reread. A conflicting value cannot."""
+    values = [obs["resources"].get(k) for k in ("gold", "elixir", "dark_elixir")]
+    return (values.count(None) == 1 and
+            all(v is None or type(v) is int and v == n for v, n in zip(values, expected)))
+
+
 def same_loot_glyphs(first, second, expected, actual):
     """Allow one fresh read of unchanged white digits after an OCR deletion."""
     changed = [i for i, pair in enumerate(zip(expected, actual)) if pair[0] != pair[1]]
@@ -151,14 +158,22 @@ class Battle:
         first, left = _preview(previous)
         second, right = _preview(self.scout)
         require(first < second <= self.start and left > right and abs(first+left-second-right)<=2
-                and previous.observations["frame_id"]!=self.scout.observations["frame_id"]
-                and amounts(previous.observations)==amounts(self.scout.observations),
-                "Scout timer or amount changed")
+                and previous.observations["frame_id"]!=self.scout.observations["frame_id"],
+                "Scout timer changed")
         _motion(previous,self.scout)
         expires = min(first+left,second+right)
         from .hybrid_battle import decision_deadline
         a.window = window = Window(expires,decision_deadline(first,expires,min(s.task_deadline,s.deadline)),
                                    second,right)
+        expected = amounts(self.scout.observations)
+        if incomplete_loot(previous.observations, expected):
+            a.observe("first-loot-reread")
+            _verify_scout_clock(s, a.frame, window)
+            window.tighten(a.frame)
+            _motion(self.scout, a.frame)
+            require(amounts(a.frame.observations) == expected, "Unverified scout loot")
+        else:
+            require(amounts(previous.observations) == expected, "Scout amount changed")
         self.log["expires"] = window.expires
         a.verify_cards()
         manifest = self.scout.observations.get("expected_army_manifest") or {}
@@ -173,10 +188,11 @@ class Battle:
             a.observe("zoom")
             _verify_scout_clock(s,a.frame,window)
             window.tighten(a.frame)
-            expected, actual = amounts(self.scout.observations), amounts(a.frame.observations)
+            missing = incomplete_loot(a.frame.observations, expected)
+            actual = None if missing else amounts(a.frame.observations)
             if expected != actual:
                 suspect = a.frame
-                require(same_loot_glyphs(image_at(self.scout.screenshot_path),
+                require(missing or same_loot_glyphs(image_at(self.scout.screenshot_path),
                                          image_at(suspect.screenshot_path), expected, actual),
                         "Opponent changed during zoom")
                 a.observe("loot-reread")
