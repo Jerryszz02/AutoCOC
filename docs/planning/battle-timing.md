@@ -1,5 +1,7 @@
 # 雷龙进攻时，哪些决定可以等模型
 
+> 2026-12-28 · [新版排期](development-roadmap.md)与[技术设计](technical-design.md)优先。沿用按对手计时与回村预留。新版用战前相对秒数锁定整场动作，取消清边触发和战中动态决策。下文为旧版时序及实验依据。
+
 2026-12-26 · 时序约束与试验计划 · [工具验收](tool-validation.md) · [开发顺序](development-roadmap.md) · [雷龙打法](electro-dragon.md) · [活动与竞赛](clan-games.md) · [规划索引](README.md)
 
 [PR #16](https://github.com/Jerryszz02/AutoCOC/pull/16) 已实现限时请求与本地并行准备。12 张获准的历史阵图均按时返回有效结构，含图像处理的中位数 1.66 秒，最慢 2.34 秒。两次实机试打都在发图前停止。下文旧流程耗时用于设计预算，战术调整要等新路径的工具验收。

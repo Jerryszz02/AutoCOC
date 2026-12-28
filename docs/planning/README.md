@@ -1,23 +1,23 @@
 # AutoCOC 日常助手规划索引
 
-**[工具可靠性实施计划](tool-reliability.md)** · [逐项验收表](tool-validation.md) · [后续实战安排](development-roadmap.md)
+**[逐日排期](development-roadmap.md)** · [状态机与战斗设计](technical-design.md) · [验收与回退](tool-validation.md)
 
-2026-12-26 · 工具可靠性规划与状态同步 · 项目根目录 `AutoCOC/`。AutoCOC 是 Windows 和 MuMu 上的部落冲突日常助手。本目录保存设计与需求基线。当前实现以目标分支代码及同版[开发指南](../developer-guide.md)为准，运行结果以同版报告、事件、库存和画面为准。
+2026-12-28 · 本地状态机与战前一次规划，方案更新和状态同步 · 项目根目录 `AutoCOC/`。本项目是 Windows 和 MuMu 上的部落冲突日常助手。这里维护需求与计划。已实现行为以同版代码和[开发指南](../developer-guide.md)为准，实机结论以本机对应版本的事件、回执与画面为准。
 
 ## 当前安排
 
-**先把工具跑稳，再优化进攻。** 固定配兵和战术，依次核对环境、采集与输入、视觉融合、模型外发、结算恢复和整轮任务。工具验收关注看对、点对、能停、能核账，战术验收另看胜率和净入库。
+**计划中。** 保留现有日常调度。本地识别已知页面、定点操作并核实结果，稳定的陌生非战斗画面才请求 DeepSeek。战前每位对手最多一次规划，覆盖资源、换人、四侧下兵、法术、英雄与技能。开战后按时间表执行，不依赖红线或动态战术判断。预计从开工起 12 个工作日，另留 3 日处理偏差。活动窗口单列。
 
-| 优先级 | 范围 | 核对结果与下一步 |
-| --- | --- | --- |
-| 先做 | [环境与工具](tool-reliability.md) | 计划中。两项具体故障已有局部修复，尚未系统核对完整操作链。取消公开名称定位失败对战前发图的单独阻断也在计划内 |
-| 其后 | [雷龙打法](electro-dragon.md)和[战斗时序](battle-timing.md) | PR #16 有混合战斗实现，首场与补测均在投兵前停止。先做固定打法执行验证，再做新旧对照 |
-| 分步开放 | [部落竞赛](clan-games.md)和[自定义日常](custom-daily.md) | 实机已验证已接卡只读，接取校准、计分、连续执行和新版组合仍待验证 |
-| 有活动时 | 1.4 代币与特殊兵种 | 优先留存当前页面，普通代币活动随战斗核对。临时兵先看能否和雷龙配合，独立验证兵栏与消耗 |
-| 已有基础 | 1.1–1.3、1.5 和 2 | [PR #14](https://github.com/Jerryszz02/AutoCOC/pull/14) 已合并，自定义队列、库存目标和桌面多方案已接入。12 月 25 日单批 1.5 组合审计通过，包含 3 次免费求援发送 |
-| 后续 | 3 定时与托盘、4 打包 | 沿用原计划。真实捐兵仍暂停 |
+**旧版实机已暂停。** 代码基线 `4de3bdb`。截至 12 月 28 日的旧版短测 2/4，首两场已完成投放和回村核账。竞赛读板有记录，真实接取、计分及连续完成仍待验证。旧场不折算为新版成绩。[现有工具说明](../tool-reliability.md)用于核对旧入口，不用于启动新计划。
 
-## 12 月 26 日核对依据
+## 本轮维护记录
+
+- 核对 `git status --short --branch`、`git worktree list`、远端默认分支、`git diff --name-only 6005dd0..4de3bdb`。复查页面、公告恢复、混合战斗、模型协议、通用策略及验收代码。旧批证据在本机 `reports/tool-acceptance-20261226/验收报告/`，查最后一次归档及对应事件。历史索引见[进度记录](../PROGRESS.md)。
+- 更新本索引、[实施排期](development-roadmap.md)、[技术设计](technical-design.md)、[验收表](tool-validation.md)。在[工具可靠性](tool-reliability.md)、[异常恢复](exception-recovery.md)、[战斗时序](battle-timing.md)、[雷龙打法](electro-dragon.md)、[日常](custom-daily.md)和[竞赛](clan-games.md)标明新旧范围。首版[单轮方案](STAGED_IMPLEMENTATION_PLAN.md)和[早期试点](PILOT_BATCH_0_1.md)仍为历史。无新增或退役文件。
+- 文档检查使用 `python -B <技能目录>/scripts/audit_planning_docs.py --root <项目根目录>` 和 `git diff --check`。本次只写计划，跳过产品代码、配置、根说明、开发指南与发布文档。未恢复实机、外发截图或执行新战术。现有队列、付费保护和账本继续生效。
+- 待确认项目为同版缺图、陌生面板与资源区可发送范围、实际法术和英雄、完整计划耗时、合法落点和可用竞赛窗口。分别在走查、协议校验与实测时更新。
+
+## 2026-12-26 历史核对依据
 
 - 核对 `git worktree list`、`git branch -vv`、两份 PR 和源码。主分支为 `f7f19b0`。[PR #15](https://github.com/Jerryszz02/AutoCOC/pull/15) 维护本规划，[PR #16](https://github.com/Jerryszz02/AutoCOC/pull/16) 的实现为 `19c9bc8`，核对时均未合并。纯规划分支不含混合战斗测试。
 - 对照设备、会话、兵卡、战斗、模型、队列和验收代码，复查本机样本索引、延迟记录、两份失败报告及独立核账凭据。历史 13 场的 39 帧均在，12 张阵图的联网耗时中位数 1.66 秒。参见[实现分支进度](https://github.com/Jerryszz02/AutoCOC/blob/19c9bc85ff8d427af901f80ff8861c8901b84b93/docs/PROGRESS.md)。
@@ -110,4 +110,4 @@
 
 早期优先训练本地战术模型的路线仍暂停。本轮先改进现有的视觉识别和操作可靠性。仍有用的[战术设计](../reference/VISION_AGENT_PLAN.md)、[采集规则](../reference/VISION_DATA_COLLECTION_PLAN.md)与[训练门槛](../reference/VISION_MODEL_TRAINING_PLAN.md)移到研究资料目录，不作为首版依赖。旧项目参考、逐次验收、暂停交接与历史演示移出当前文档，原文统一从[历史索引](../PROGRESS.md#历史记录)访问。
 
-战前图与活动区域的外发范围见[工具可靠性计划](tool-reliability.md)，公告恢复保留独立权限。新计划采用本机调度，未引入数据库或服务端。功能落地时同步索引、进度和相应验收记录。
+战前图、活动与陌生弹窗的可发送范围按用途分开核对，见[新版技术设计](technical-design.md)。保留本机调度，不引入数据库或服务端。实现落地时同步索引、进度和相应验收记录。
