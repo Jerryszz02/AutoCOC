@@ -75,6 +75,46 @@ def test_second_timer_read_needs_confirmation_at_physical_scale(board, text, con
     assert ocr[-1]["confidence"] == .939
 
 
+@pytest.mark.parametrize("fault", ["", "mixed", "partial", "numeric", "complete", "duplicate",
+                                   "dialog", "timer", "overlay", "offer", "score"])
+def test_red_slot_is_passive_and_never_active(board, fault):
+    from autococ.clan_games_scene import red_counter
+    from autococ.clan_games_navigation import Navigator, panel
+    from autococ.errors import FlowError
+
+    frame, ocr, hsv = board
+    hsv[135:300, 481:611] = (3, 191, 218)
+    hsv[148:253, 493:598] = (110, 65, 200)
+    if fault == "mixed":
+        hsv[156:187, 602:609] = (24, 152, 234)
+    if fault == "partial":
+        hsv[156:250, 482:489] = 0
+    if fault == "numeric":
+        ocr[8]["text"] = "200"
+    if fault == "complete":
+        ocr[8]["text"] = "5/5"
+    if fault == "duplicate":
+        ocr.append(ocr[8].copy())
+    if fault == "dialog":
+        ocr.append(row("确认", [515, 410, 595, 436]))
+    if fault == "timer":
+        ocr[5]["text"] = "0分钟"
+    if fault == "overlay":
+        ocr.append(row("放弃", [886, 319, 964, 371]))
+    if fault == "offer":
+        ocr.append(row("宝石续时", [682, 402, 784, 445]))
+    if fault == "score":
+        ocr[7]["confidence"] = .81
+    if not fault:
+        assert panel(frame) and read_panel(frame, None) == Reading("red_card", 1700, 8000, 255600)
+        assert red_counter(frame) == (0, 5)
+    else:
+        assert observed_board(frame) is None and red_counter(frame) is None
+    assert observed_progress(frame) is None and observed_detail(frame) is None
+    with pytest.raises(FlowError):
+        Navigator(SimpleNamespace(last_snapshot=frame), None, []).inspect_current(frame)
+
+
 def test_plain_award_cards_never_supply_progress(board):
     frame, ocr, hsv = board
     ocr[8]["text"] = "200"

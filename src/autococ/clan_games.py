@@ -202,7 +202,7 @@ class _Run:
             # The icon board has an independently verifiable personal score
             # and timer. A successful read grants no challenge permissions.
             if mode == "read_only":
-                from .clan_games_scene import observed_board, observed_progress
+                from .clan_games_scene import observed_board, observed_progress, red_counter
                 observed = observed_board(frame)
                 if (observed is not None and observed == reading and reading.score is not None
                         and reading.cap is not None and reading.remaining and reading.remaining > 0):
@@ -211,9 +211,15 @@ class _Run:
                     if (observed_board(fresh) != checked or observed_progress(fresh) != progress
                             or checked.page == "active" and not progress):
                         raise FlowError("Inconsistent observed games progress")
+                    if checked.page == "red_card":
+                        red = red_counter(fresh)
+                        if not red or red_counter(frame) != red:
+                            raise FlowError("Inconsistent inactive card counter")
                     detail = self.nav.read_current(fresh, checked, progress) if progress else None
                     receipt = self.finish(None if detail else fresh, checked, "succeeded", "board_read")
                     receipt.update(read_scope="observed_counters", progress_target=progress[1] if progress else None)
+                    if checked.page == "red_card":
+                        receipt.update(ineligible_reason="red_card", inactive_counter=list(red))
                     if detail:
                         receipt.update(observed_task=detail, challenge_remaining_sec=detail["countdown"],
                                        ineligible_reason=("requires_win_streak" if detail["objective"] == "win_streak"

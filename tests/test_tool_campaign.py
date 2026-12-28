@@ -1079,6 +1079,62 @@ def test_detail_exit_cannot_be_combined_with_another_stage(config, stage):
         c.run(stage, config, check_ledger=True, close_list=FAILED)
     with pytest.raises(c.REFUSED):
         c.run("board", config, check_ledger=True, close_list=FAILED, close_detail=FAILED)
+    with pytest.raises(c.REFUSED):
+        c.run(stage, config, check_ledger=True, close_panel=FAILED)
+    for other in ("close_detail", "close_list", "allow_scout", "allow_games", "reviewed", "games"):
+        with pytest.raises(c.REFUSED):
+            c.run("board", config, check_ledger=True, close_panel=FAILED, **{other: FAILED})
+
+
+@pytest.mark.parametrize("fault", ["", "old", "changed", "time", "backwards", "display", "pending", "unknown", "balance"])
+def test_red_card_exit_only_closes_the_confirmed_panel(config, monkeypatch, fault):
+    from autococ import clan_games_navigation as nav
+    root = c.directory()
+    root.mkdir(parents=True)
+    connection = dict(logical_display_id=3, physical_display_id="43")
+    def proof(root, run, listing, *, red):
+        assert red and not listing and run == FAILED
+        return (("red_card", 700), (0, 4), 2500), connection, {"gold": 17}
+
+    monkeypatch.setattr(c, "_board_detail_proof", proof)
+    target = SimpleNamespace(logical_id=3, physical_id=44 if fault == "display" else 43)
+    actions = []
+    session = SimpleNamespace(reader=SimpleNamespace(binding=[target]), action_count=0, last_snapshot=None,
+                              pending=PendingAction(root/"pending", FAILED), close=lambda: actions.append("close"),
+                              _uncertain_input=fault == "unknown")
+    monkeypatch.setattr(c.TrialRunner, "_connect", lambda *args: session)
+    if fault == "pending":
+        session.pending.begin("fake")
+    after = object()
+    monkeypatch.setattr(nav, "home", lambda value: value is after)
+    monkeypatch.setattr(c, "inventory", lambda value: {"gold": 18 if fault == "balance" else 17})
+    monkeypatch.setattr(c, "account", lambda frame, ref: actions.append("home"))
+    monkeypatch.setattr(c, "reference_home", lambda: None)
+    monkeypatch.setattr(nav.Navigator, "observe", lambda self, label: label)
+
+    def check(label):
+        confirm = label.endswith("confirm")
+        seconds = (2501 if fault == "backwards" else 1800 if confirm and fault == "time" else 2400)
+        changed = fault == "old" or confirm and fault == "changed"
+        return ("red_card", 700), (int(changed), 4), seconds
+
+    def close(self, frame):
+        assert frame.endswith("confirm")
+        actions.append("back")
+        session.last_snapshot = after
+
+    monkeypatch.setattr(c, "_red_panel", check)
+    monkeypatch.setattr(nav.Navigator, "close", close)
+    cfg, _ = c.prior._config(config, "board", live=True, allow_redacted=False)
+    if not fault:
+        assert c.close_board_detail(cfg, FAILED, red=True)["returned_home"]
+        assert actions == ["back", "home", "close"]
+    else:
+        with pytest.raises(FlowError):
+            c.close_board_detail(cfg, FAILED, red=True)
+        assert actions == (["back", "close"] if fault == "balance" else ["close"])
+    with pytest.raises(FileExistsError):
+        c.close_board_detail(cfg, FAILED, red=True)
 
 
 @pytest.mark.parametrize("fault", ["", "old", "changed", "pending", "display", "balance", "unconfirmed"])
