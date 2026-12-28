@@ -10,7 +10,7 @@ import cv2
 from . import campaign_home_idle as idle, campaign_defense as defense, campaign_recovery as recovery
 from . import tool_campaign as campaign
 from .campaign_recovery import _need
-from .defense_review import storage_debit
+from .defense_review import RATES, storage_debit
 from .hybrid_acceptance import _save
 from .hybrid_battle_map import image_at
 from .hybrid_samples_capture import _Reader
@@ -75,6 +75,74 @@ def verify_action(root, info, reference, start, *, stage=idle.STAGE):
                   == (1, "tap", info["display"][0], [v*2 for v in point]) for e in (prep, result))
           and campaign.read(ack) == dict(intent=campaign.digest(intent), events=campaign.digest(folder/"events.jsonl")))
     return campaign.digest(ack), result["time"]
+
+
+def warehouse_loss(before, after):
+    """Match actual inventory deltas only. Never infer a full raid total from warehouse losses."""
+    keys = set(recovery.HUD)
+    _need(set(before) == set(after) == keys | {"gems"}
+          and all(type(v) is int and v >= 0 for values in (before, after) for v in values.values())
+          and before["gems"] == after["gems"])
+    debit = {k: before[k]-after[k] for k in keys}
+    _need(all(v > 0 for v in debit.values())
+          and [n for n in RATES if storage_debit(before, n) == debit] == [100])
+    return debit
+
+
+def first_home(root, info, ended):
+    """Bind the first successful zero-input village check after closing the summary."""
+    candidates = [p for p in root.glob("readonly-*.json") if p.stat().st_mtime > ended]
+    _need(candidates)
+    path = min(candidates, key=lambda p: p.stat().st_mtime_ns)
+    _need(path.resolve() == path and sum(p.stat().st_mtime_ns == path.stat().st_mtime_ns for p in candidates) == 1)
+    uid = path.stem.removeprefix("readonly-")
+    _need(re.fullmatch("[a-f0-9]{32}", uid))
+    source = campaign.read(path)["source"]
+    _need(re.fullmatch("[a-f0-9]{64}", source))
+    campaign._check_sample(root, uid, source)
+    directory = root/f"readonly-{uid}"
+    events = defense.events_for(directory, info, ended)
+    _need(len(events) == 3 and not events[0]["reused_foreground"] and events[-1]["time"] <= path.stat().st_mtime
+          and not any(ended < p.stat().st_mtime <= path.stat().st_mtime for p in root.glob("run-*.json")))
+    reference = campaign.reference_home().read_bytes()
+    readings = campaign.read(root/f"sample-{uid}.json")["samples"]
+    _need(readings[0]["at"] < readings[1]["at"]
+          and all(readings[0][name] != readings[1][name] for name in ("native", "adb")))
+    balances = events[1]["observations"]["resources"]
+    for i in (1, 2):
+        frame = defense.native(directory, events[i], i, "readonly")
+        defense.home(frame, reference, balances)
+        adb = root/f"readonly-{uid}-{i-1}.png"
+        _need(adb.resolve() == adb)
+        recovery._check_home(reference, adb.read_bytes())
+    return dict(sample=uid, readonly=campaign.digest(path), events=campaign.digest(directory/"events.jsonl"),
+                ended=events[-1]["time"], balances=balances)
+
+
+def after_defense(root, failed):
+    """Extend the replacement evidence without changing the archived battle or refunding a charge."""
+    run = failed["failed"]
+    paths = [root/f"{STAGE}-{run}-{tag}.json" for tag in ("intent", "returned")]
+    if not any(p.exists() or p.is_symlink() for p in paths):
+        return failed
+    _need(all(p.resolve() == p and p.is_file() for p in paths))
+    folder = root/f"review-{run}"
+    record = campaign.read(folder/"receipt.json")
+    closing = record["closing"]
+    _need(failed["receipt"] == campaign.digest(folder/"receipt.json") and record["run"] == run
+          and record["final"] == failed["closing_home"] and record["display"] == failed["display"]
+          and closing["ended"] == failed["ended"] and record["passed"] is False)
+    final = folder/closing["session"]/"frames"/"00002-home.png"
+    _need(final.resolve() == final and campaign.digest(final) == closing["native"][-1])
+    reference = image_at(final)
+    info = dict(display=failed["display"], reviewed=run, receipt=failed["receipt"],
+                balances=failed["closing_home"], events=closing["events"])
+    reload_hash, at = verify_action(root, info, reference, failed["ended"])
+    summary, ended = verify_action(root, dict(info, reload=reload_hash), reference, at, stage=STAGE)
+    home = first_home(root, info, ended)
+    debit = warehouse_loss(info["balances"], home["balances"])
+    loss = dict(reload=reload_hash, summary=summary, home=home, warehouse_debit=debit, gems_spent=0)
+    return dict(failed, defense_home=home["balances"], later_defense=loss, ended=home["ended"])
 
 
 def available(root, reviewed):
