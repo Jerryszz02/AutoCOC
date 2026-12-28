@@ -25,6 +25,7 @@ from .vision import ScreenshotRecognizer
 
 MISSING_CLOCK = "Current preparation countdown is unavailable"
 NO_LINE = "No continuous hybrid sweep on a recommended flank"
+SEARCH_LIMIT = "No eligible target within the search limit"
 MODEL_SKIP = "Hybrid scout skipped by model"
 HEADER_CHANGED = "Opponent changed"
 AMOUNT_DISPUTE = "Unconfirmed scout resource reading"
@@ -422,7 +423,8 @@ def filtered_first(metrics):
 def check_filtered_events(metrics, events):
     """Both decisions must follow the corresponding ready frame, before any more input."""
     positions = [i for i, e in enumerate(events) if e["kind"] == "battle_candidate"]
-    require(filtered_first(metrics) and metrics["search_count"] == 2
+    last = metrics["deployment_error"] == SEARCH_LIMIT
+    require((filtered_first(metrics) or last) and metrics["search_count"] == len(metrics["searches"]) == 2
             and len(positions) == 2 and 2 <= positions[0] < positions[1] < len(events)-1)
     for number, (index, search) in enumerate(zip(positions, metrics["searches"]), 1):
         view, ready, candidate = events[index-2:index+1]
@@ -432,21 +434,72 @@ def check_filtered_events(metrics, events):
                 and view["frame"] == ready["frame"] == candidate["frame"] == search["frame"]
                 and ready["battle_id"] == candidate["battle_id"] == metrics["battle_id"]
                 and all(candidate[k] == search[k] for k in ("candidate", "search_cost_gold", "decision")))
-    require(events[positions[0]+1]["kind"] == "search_reserved")
+        if last:
+            require(index >= 4 and events[index-4]["kind"] == "observation"
+                    and events[index-3]["kind"] == "scout_camera_readiness"
+                    and events[index-3]["ready"] is False and events[index-3]["previous_frame"] is None
+                    and events[index-4]["frame"] == events[index-3]["frame"] == ready["previous_frame"]
+                    and events[index-3]["battle_id"] == metrics["battle_id"])
+    if last:
+        require(events[positions[0]+1]["kind"] == "input_prepared"
+                and events[positions[0]+1]["operation"] == "zoom_out"
+                and events[positions[1]+1]["kind"] == "observation"
+                and Path(events[positions[1]+1]["frame"]).name.endswith("-continuous-line-failure-check.png"))
+    else:
+        require(events[positions[0]+1]["kind"] == "search_reserved")
 
 
-def _screened(search, frame, index):
+def _screened(search, frame, index, *, last=False):
     """Recompute the campaign's fixed screen from this opponent's observed amounts."""
     obs = frame.observations
     require(obs.get("resource_source") == "enemy_available" and not _unverified_scout_amount(frame))
     values = [obs["resources"].get(key) for key in ("gold", "elixir", "dark_elixir")]
-    require(all(type(v) is int and v >= 0 for v in values))
+    missing_gold = last and index == 2
+    require((not missing_gold or values[0] is None)
+            and all(type(v) is int and v >= 0 for v in values[int(missing_gold):]))
     config = BattleConfig(max_searches=2, resource_filter=ResourceFilter(min_total=300000))
     decision = asdict(score_target(BattleTarget(*values), config, searches=index))
     decision["reasons"] = list(decision["reasons"])
-    require(search["decision"] == decision and search["decision"]["should_attack"] is (index == 2)
-            and search["decision"]["can_search_next"] is (index == 1)
+    require(search["decision"] == decision and search["decision"]["should_attack"] is (index == (1 if last else 2))
+            and search["decision"]["can_search_next"] is (index == 1 and not last)
             and search["frame"] == str(frame.screenshot_path))
+
+
+def _split_gold_return(audit, retry, search, deployment):
+    """Reproduce the missing amount before independently corroborating the rejected opponent."""
+    require("preflight_rejection" not in search
+            and deployment == dict(attempted_placements=0, issued_placements=0, deployed_units=0,
+                                   offensive_actions=0, verified=False, completed=False, evidence=[search["frame"]])
+            and deployment["verified"] is deployment["completed"] is False
+            and all(type(deployment[k]) is int for k in ("attempted_placements", "issued_placements",
+                                                         "deployed_units", "offensive_actions")))
+    frames = list(audit.views)
+    index = frames.index(search["frame"])
+    require(0 < index < len(frames)-1 and frames[index-1].endswith("-battle-candidate.png")
+            and frames[index+1].endswith("-continuous-line-failure-check.png"))
+    first, scout, after = [audit.scout(n) for n in frames[index-1:index+2]]
+    _screened(search, scout, 2, last=True)
+    require(30 >= _remaining_seconds(first) > _remaining_seconds(scout) > _remaining_seconds(after) > 0
+            and battle._motion(first, scout) and battle._motion(scout, after))
+    reader = ScreenshotRecognizer(OCRConfig(max_side_len=1280))
+    reader.client_version = "19.32.21"
+    for frame in (first, scout, after):
+        info = frame.observations
+        require(info["resources"]["gold"] is None and "gold" not in info["resource_evidence"]
+                and info["resource_source"] == "enemy_available" and not _unverified_scout_amount(frame)
+                and info["source_resolution"] == [2560, 1440] and info["baseline_resolution"] == [1280, 720]
+                and _candidate_changed(retry, frame))
+        texts = [OCRText(t["text"], t["confidence"], tuple(t["bbox"])) for t in info["ocr"]]
+        values, proof = reader._enemy_resources(frame.screenshot_path, texts, (2560, 1440), scout=True)
+        row = proof.get("gold", {})
+        require(type(values["gold"]) is int and 100000 <= values["gold"] <= 999999
+                and row.get("source") == "native_scout_amount" and len(row["fragments"]) == 2
+                and len(row["group_reads"]) == 4 and len(row["native_reads"]) == 2
+                and values == dict(info["resources"], gold=values["gold"]))
+        # Evidence.snapshot made a copy. Never replace the original decision.
+        info["resources"] = values
+    battle._same_opponent(scout, first)
+    battle._same_opponent(scout, after)
 
 
 def scout_sequence(root, run, metrics, views, controls):
@@ -468,7 +521,11 @@ def _sequence(root, run, metrics, views, controls, *, opening):
     disputed = metrics["deployment_error"] == AMOUNT_DISPUTE
     invalid = metrics["deployment_error"] == BAD_REPLY
     late = metrics["deployment_error"] == ZOOM_DEADLINE
-    terminal = clock or heading or disputed or opening or invalid or late
+    screened_last = metrics["deployment_error"] == SEARCH_LIMIT
+    if screened_last:
+        require(not opening and len(searches) == 2 and "selected_target" not in metrics
+                and metrics["next_search_cost_unconfirmed"] is False)
+    terminal = clock or heading or disputed or opening or invalid or late or screened_last
     expired = not terminal and len(searches) == 1
     require((terminal or metrics["deployment_error"] in {NO_LINE, MODEL_SKIP})
             and len(searches) in (1, 2))
@@ -492,6 +549,9 @@ def _sequence(root, run, metrics, views, controls, *, opening):
         skipped = (rejected or {}).get("reason") == MODEL_SKIP
         require(search["candidate"] == i and search["search_cost_gold"] == PRICE)
         attacking = opening and i == len(searches)
+        if screened_last and i == 2:
+            _split_gold_return(audit, retry, search, deployment)
+            continue
         if filtered and i == 1:
             require("preflight_rejection" not in search)
             retry = audit.scout(search["frame"])
@@ -534,6 +594,10 @@ def _sequence(root, run, metrics, views, controls, *, opening):
             require(_remaining_seconds(weak) > _remaining_seconds(after) and battle._motion(weak, after))
         battle._same_opponent(scout, first)
         require(_remaining_seconds(first) > _remaining_seconds(scout) and battle._motion(first, scout, zoom=True))
+        if screened_last:
+            require(rejected["reason"] == NO_LINE and rejected.get("recommended")
+                    and rejected.get("boundary_scan") == battle.BOUNDARY_SCAN)
+            _screened(search, scout, 1, last=True)
         if retry is not None:
             require(_candidate_changed(retry, scout))
         if filtered:

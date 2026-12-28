@@ -278,6 +278,49 @@ class EnemyResourceTests(unittest.TestCase):
                     self.assertEqual(len(evidence["gold"]["group_reads"]), 6)
                     self.assertEqual(len(evidence["gold"]["native_reads"]), 2)
 
+    def test_two_gold_triplets_require_six_native_reads_and_both_originals(self):
+        self.write_hud(resolution=(2560, 1440))
+        image = cv2.imdecode(np.fromfile(self.path, dtype=np.uint8), cv2.IMREAD_COLOR)
+        for fault in ("", "reversed", "overlap", "low", "wrong", "zero", "clash", "shift", "dash", "extra",
+                      "missing", "off_row", "legacy", "active", "group", "full", "empty", "weak", "io", "nan"):
+            with self.subTest(fault=fault):
+                self.recognizer.client_version = "18.647.2" if fault == "legacy" else "19.32.21"
+                image[188:248, 120:350] = 0
+                for i, x in enumerate((12, 36, 60, 96, 120, 144)):
+                    if fault == "missing" and i == 1:
+                        continue
+                    if fault == "shift" and i == 3:
+                        x -= 7
+                    image[201:231, 120+x:140+x] = 255
+                if fault == "dash":
+                    image[213:216, 203:213] = 255
+                if fault == "extra":
+                    image[201:231, 290:306] = 255
+                cv2.imencode(".png", image)[1].tofile(self.path)
+                head = OCRText("023" if fault == "zero" else "123", .97 if fault == "low" else .999,
+                               (64, 99, 105 if fault == "overlap" else 103, 123))
+                tail = OCRText("457" if fault == "wrong" else "456", .999,
+                               (102 if fault == "overlap" else 104, 98, 146, 141 if fault == "off_row" else 124))
+                texts = [tail, head] if fault == "reversed" else [head, tail]
+                if fault == "clash":
+                    texts.append(OCRText("333", .999, (84, 100, 111, 122)))
+                rows = [[OCRText(s, .999)] for s in ("123", "123", "456", "456", "123456", "123 456")]
+                if fault in ("group", "full", "empty", "weak", "io", "nan"):
+                    i, rows_value = {
+                        "group": (2, [OCRText("457", .999)]), "full": (5, [OCRText("124 456", .999)]),
+                        "empty": (0, []), "weak": (4, [OCRText("123456", .97)]), "io": (3, OSError()),
+                        "nan": (5, [OCRText("123456", float("nan"))])}[fault]
+                    rows[i] = rows_value
+                self.provider.recognize_line_image.side_effect = rows
+                values, evidence = self.recognizer._enemy_resources(self.path, texts, (2560, 1440),
+                                                                   scout=fault != "active")
+                if fault in ("", "reversed", "overlap"):
+                    self.assertEqual(values["gold"], 123456)
+                    self.assertEqual(len(evidence["gold"]["group_reads"]), 4)
+                    self.assertEqual(len(evidence["gold"]["native_reads"]), 2)
+                else:
+                    self.assertIsNone(values["gold"])
+
     def test_clean_native_rows_keep_their_independent_separator_check(self):
         self.recognizer.client_version = "19.32.21"
         box = (0, 0, 115, 30)

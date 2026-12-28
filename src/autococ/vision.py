@@ -1478,7 +1478,9 @@ class ScreenshotRecognizer:
                 box = scale_box(item.bbox, from_resolution=self.baseline_resolution, to_resolution=(1280, 720))
                 l, t, r, b = box
                 if (verify_native and name == "gold" and roi[0]-6 <= l < roi[2]
-                        and abs((t+b)/2 - (top+center_offset)) <= 7):
+                        and (abs((t+b)/2 - (top+center_offset)) <= 7
+                             or 35 <= b-t <= 44 and abs((t+b)/2 - (top+center_offset)) <= 10
+                             and re.fullmatch("[0-9]{3}", item.text))):
                     row_items.append((item, box))
                 if parse_resource_number(item.text) is None:
                     continue
@@ -1514,10 +1516,25 @@ class ScreenshotRecognizer:
                             and re.fullmatch(r"[1-9][0-9]{3,8}[^\W\d_]{1,2}", lines[0].text.strip())):
                         candidates = [self._baseline_result(lines[0], resolution)]
                         source = "line_with_suffix"
-            # Conflicting readings or separated digit fragments remain unknown;
-            # neither magnitude nor OCR confidence determines which is the loot.
+            # Two complete triplets may nominate a gold row. Only independent
+            # native reads of the groups AND the whole row supply the amount.
+            if (verify_native and name == "gold" and score >= .94 and source == "full_ocr"
+                    and len(candidates) == len(row_items) == 2):
+                split = self._split_scout_gold(native, roi, row_items, triplets=True)
+                if split is not None:
+                    amount, proof = split
+                    values[name] = int(amount.text)
+                    evidence[name] = dict(asdict(amount), source="native_scout_amount",
+                                          resource_icon=icon, line_roi_at_1280x720=roi, **proof)
+                continue
             if len(candidates) == 1:
                 item = candidates[0]
+                if (source == "full_ocr" and len(row_items) > 1 and re.fullmatch("[1-9][0-9]{2}", item.text)
+                        and any(other is not item and re.fullmatch("[0-9]{3}", other.text)
+                                for other, _ in row_items)):
+                    # A vertically shifted second triplet must not make the
+                    # leading triplet look like a complete, smaller amount.
+                    continue
                 detail = {}
                 cropped = source in {"line_roi", "line_with_suffix"}
                 if not cropped:
@@ -1558,29 +1575,31 @@ class ScreenshotRecognizer:
                                   "line_roi_at_1280x720": roi}
         return values, evidence
 
-    def _seven_digit_groups(self, patch, white, glyphs):
-        """Require one digit and two triplets, confirmed separately in colour and binary."""
+    def _digit_groups(self, patch, white, glyphs, *, triplets=False):
+        """Verify two triplets, optionally preceded by a single millions digit."""
         import cv2
 
         read = getattr(self.provider, "recognize_line_image", None)
-        if not callable(read) or len(glyphs) != 7:
+        if not callable(read) or len(glyphs) != (6 if triplets else 7):
             return None
         if (not 4 <= glyphs[0][0] <= 24 or max(y for _, y, _, _ in glyphs)-min(y for _, y, _, _ in glyphs) > 4
                 or any(not (4 <= x and x+w+4 <= patch.shape[1] and 4 <= y and y+h+4 <= patch.shape[0]
                             and 7 <= w <= 34 and 24 <= h <= 36) for x, y, w, h in glyphs)):
             return None
+        breaks = (2,) if triplets else (0, 3)
         for i, (first, second) in enumerate(zip(glyphs, glyphs[1:])):
             gap = second[0] - first[0] - first[2]
-            if not (12 <= gap <= 22 if i in (0, 3) else 1 <= gap <= 8):
+            if not (12 <= gap <= 22 if i in breaks else 1 <= gap <= 8):
                 return None
-            if i in (0, 3):
+            if i in breaks:
                 y0 = min(first[1], second[1])
                 y1 = max(first[1]+first[3], second[1]+second[3])
                 space = patch[y0:y1, first[0]+first[2]+1:second[0]-1].min(axis=2)
                 if (space > 195).sum() > 2 or (space > 170).sum(axis=1).max() >= 4:
                     return None
         reads = []
-        for group in (glyphs[:1], glyphs[1:4], glyphs[4:]):
+        groups = (glyphs[:3], glyphs[3:]) if triplets else (glyphs[:1], glyphs[1:4], glyphs[4:])
+        for group in groups:
             left = group[0][0] - 4
             right = group[-1][0]+group[-1][2]+4
             top = min(y for _, y, _, _ in group)-4
@@ -1600,15 +1619,20 @@ class ScreenshotRecognizer:
             reads.extend(pair)
         return "".join(item["digits"] for item in reads[::2]), reads
 
-    def _split_scout_gold(self, image, roi, items):
-        """Corroborate two high-confidence outer fragments with all seven native digits."""
+    def _split_scout_gold(self, image, roi, items, *, triplets=False):
+        """Corroborate two high-confidence fragments against all native digits."""
         import cv2
         import numpy as np
 
         (head, a), (tail, b) = sorted(items, key=lambda item: item[1][0])
         if (not all(max(.98, self.ocr_config.confidence_threshold) <= item.confidence <= 1 for item in (head, tail))
-                or not re.fullmatch("[1-9]", head.text) or not re.fullmatch("[0-9]{3}", tail.text)
-                or not 17 <= a[3]-a[1] < 20 or not 20 <= b[3]-b[1] <= 34 or a[2] >= b[0]):
+                or not re.fullmatch("[0-9]{3}", tail.text) or not 20 <= b[3]-b[1] <= 34):
+            return None
+        if triplets:
+            if (not re.fullmatch("[1-9][0-9]{2}", head.text) or not 20 <= a[3]-a[1] <= 34
+                    or not -3 <= b[0]-a[2] <= 10):
+                return None
+        elif not re.fullmatch("[1-9]", head.text) or not 17 <= a[3]-a[1] < 20 or a[2] >= b[0]:
             return None
         left, top, right, bottom = roi[0], roi[1]-2, roi[2], roi[3]+5
         patch = image[2*top:2*bottom, 2*left:2*right]
@@ -1616,27 +1640,27 @@ class ScreenshotRecognizer:
         glyphs = sorted((int(x), int(y), int(w), int(h))
                         for x, y, w, h, area in cv2.connectedComponentsWithStats(white)[2][1:]
                         if h >= 20 and area >= 100)
-        if len(glyphs) != 7:
+        if len(glyphs) != (6 if triplets else 7):
             return None
-        for box, group in ((a, glyphs[:1]), (b, glyphs[4:])):
+        for box, group in ((a, glyphs[:3] if triplets else glyphs[:1]), (b, glyphs[-3:])):
             if (abs(2*(box[0]-left)-group[0][0]) > 14
                     or abs(2*(box[2]-left)-group[-1][0]-group[-1][2]) > 14):
                 return None
-        checked = self._complete_seven_digit_row(patch, white, glyphs)
+        checked = self._complete_grouped_row(patch, white, glyphs, triplets=triplets)
         if checked is None:
             return None
         digits, groups, reads = checked
-        if digits[0] != head.text or digits[-3:] != tail.text:
+        if not digits.startswith(head.text) or digits[-3:] != tail.text:
             return None
         bbox = (head.bbox[0], min(head.bbox[1], tail.bbox[1]), tail.bbox[2], max(head.bbox[3], tail.bbox[3]))
         return (OCRText(digits, min(item["confidence"] for item in reads+groups), bbox),
                 dict(fragments=[asdict(head), asdict(tail)], native_reads=reads, group_reads=groups))
 
-    def _complete_seven_digit_row(self, patch, white, glyphs):
-        """Read all three groups separately and both tightly cropped full rows."""
+    def _complete_grouped_row(self, patch, white, glyphs, *, triplets=False):
+        """Read every group separately and both tightly cropped full rows."""
         import cv2
 
-        checked = self._seven_digit_groups(patch, white, glyphs)
+        checked = self._digit_groups(patch, white, glyphs, triplets=triplets)
         if checked is None:
             return None
         digits, groups = checked
@@ -1646,6 +1670,8 @@ class ScreenshotRecognizer:
         y1 = max(y+h for _, y, _, h in glyphs)+6
         if x0 < 0 or y0 < 0 or x1 > patch.shape[1] or y1 > patch.shape[0]:
             return None
+        pattern = (r"[1-9][0-9]{2}[ ,.，]?[0-9]{3}" if triplets else
+                   r"(?:[1-9][0-9]{6}|[1-9](?:[ ,.，][0-9]{3}){2})")
         reads = []
         for view in (patch, white):
             try:
@@ -1653,7 +1679,7 @@ class ScreenshotRecognizer:
             except (OCRError, cv2.error, OSError, ValueError):
                 return None
             if (len(rows) != 1 or not max(.98, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1
-                    or not re.fullmatch(r"(?:[1-9][0-9]{6}|[1-9](?:[ ,.，][0-9]{3}){2})", rows[0].text.strip())
+                    or not re.fullmatch(pattern, rows[0].text.strip())
                     or re.sub(r"\D", "", rows[0].text) != digits):
                 return None
             reads.append(dict(digits=digits, confidence=rows[0].confidence))
@@ -1755,7 +1781,7 @@ class ScreenshotRecognizer:
                     or not re.fullmatch(r"[1-9](?: [0-9]{3}){2}", raw)
                     or int(digits) != parse_resource_number(original.text)):
                 return None
-            checked = self._seven_digit_groups(patch, white, glyphs)
+            checked = self._digit_groups(patch, white, glyphs)
             if checked is None or checked[0] != digits:
                 return None
             left, right = glyphs[0][0]-4, glyphs[-1][0]+glyphs[-1][2]+4
@@ -1781,7 +1807,7 @@ class ScreenshotRecognizer:
               and re.fullmatch(r"[1-9](?: [0-9]{3}){2}", raw)):
             # Both wide reads agree on all seven digits, but the colour crop
             # lost a space. Neither weak reading can authorize the amount.
-            checked = self._complete_seven_digit_row(patch, white, glyphs)
+            checked = self._complete_grouped_row(patch, white, glyphs)
             if checked is None or checked[0] != digits:
                 return None
             reads.extend(dict(row, crop="group") for row in checked[1])

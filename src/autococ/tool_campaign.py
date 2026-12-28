@@ -472,16 +472,23 @@ def _unpaid_proof(root, run, reviewed, fingerprint):
                 originals=originals, home=digest(readonly/"events.jsonl"), retained_cny=slice_for("short-1")["cny"])
 
 
-def _scout_call(records, deploy, metrics, *, offensive_actions=0):
-    """Check the response even if a local veto prevented consuming the advice."""
+def _validated_call(records, metrics):
+    """Check the transport ticket independently of the last deployment receipt."""
     if len(records) != 1:
         raise REFUSED("侦察调用次数不符")
     call = records[0]
     if (call["kind"] != "battle" or call["outcome"] != "ok" or call["phase"] != "validated"
             or call["http_status"] != 200 or call["transport_started"] is not True
             or call["battle_id"] != metrics["battle_id"] or Decimal(str(call["reserved_cny"])) != RESERVE_CNY
-            or not 0 <= call["prepared_ms"] <= call["elapsed_ms"] < call["window_ms"]
-            or not 0 < deploy["decision_window_sec"] <= 25
+            or not 0 <= call["prepared_ms"] <= call["elapsed_ms"] < call["window_ms"]):
+        raise REFUSED("选边调用凭据核验失败")
+    return call
+
+
+def _scout_call(records, deploy, metrics, *, offensive_actions=0):
+    """Check the response even if a local veto prevented consuming the advice."""
+    _validated_call(records, metrics)
+    if (not 0 < deploy["decision_window_sec"] <= 25
             or deploy["strategy"] != "edrag_hybrid" or deploy["offensive_actions"] != offensive_actions
             or deploy["spells_used"] or deploy["hero_abilities"] or deploy["siege_deployed"]):
         raise REFUSED("选边调用或投放次数核验失败")

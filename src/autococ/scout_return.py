@@ -47,7 +47,7 @@ def proof(root, run, marker):
           and m["searches"] == [] and m["search_count"] == 0 and m["search_cost_gold"] is None
           and m["confirmed_search_cost_gold"] == m["search_cost_elixir"] == m["search_cost_dark_elixir"] == 0
           and m["settlement_observed"] is None and initial["gold"] >= PRICE)
-    origin = _origin(root, run, source)
+    _, origin = _origin(root, run, source)
     first = json.loads(log.read_bytes().splitlines()[0])
     display = [first["logical_display_id"], str(first["physical_display_id"])]
     events = defense.events_for(root/run, dict(display=display), 0)
