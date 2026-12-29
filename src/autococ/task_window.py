@@ -776,7 +776,7 @@ class TaskWindow(Editor):
         totals = progress_totals(self.previous, data["battles_completed"], data["battles_won"], stars, net)
         self.done, self.won, self.stars, self.net = (totals[k] for k in ("battles", "wins", "stars", "net"))
 
-    def event(self, data):
+    def event(self, data, *, paint=True):
         kind = data["kind"]
         if kind in ("log", "error"):
             self.logs.append(data["text"])
@@ -826,15 +826,20 @@ class TaskWindow(Editor):
             return
         if self.busy and not self.controller.stop_event.is_set():
             self.route.configure(text=self.progress_note)
-        if self.showing_progress:
+        if paint and self.showing_progress:
             self.progress_view()
+        return True
 
     def poll(self):
+        repaint = False
         try:
             for _ in range(100):
-                self.event(self.controller.events.get_nowait())
+                if self.event(self.controller.events.get_nowait(), paint=False):
+                    repaint = True
         except Empty:
             pass
+        if repaint and self.showing_progress:
+            self.progress_view()
         if self.closing and not self.controller.running and not self.tools_running():
             self.root.destroy()
             return

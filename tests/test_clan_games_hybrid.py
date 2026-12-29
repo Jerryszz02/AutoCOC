@@ -882,3 +882,27 @@ def test_comparison_never_uses_a_second_battle_or_an_unrequested_active_card(rep
     result = replay.run(mode, max_battles=1)
     assert replay.fights == expected and result["challenges_completed"] == expected
     assert result["challenges_accepted"] == 0 and len(replay.calls) == expected
+
+
+@pytest.mark.parametrize("fault", ["", "other_panel", "stale", "pending", "changed"])
+def test_exhausted_calendar_only_backs_out_of_stable_safe_list(replay, monkeypatch, fault):
+    def frame(i):
+        lines = _first_events()
+        if fault == "changed" and i == 2:
+            lines = listing()
+        return SceneSnapshot("unknown", .9, f"frame-{i}", dict(ocr=lines, frame_id=str(i),
+                             event_panel=fault != "other_panel", buttons=[], repeated_pixels=fault == "stale"))
+    first, second = frame(1), frame(2)
+    replay.zone = "list"
+    replay.last_snapshot = second
+    if fault == "pending":
+        replay.pending.begin("battle")
+    agent = nav.Navigator(replay, None, [])
+    monkeypatch.setattr(agent, "wait", lambda *a: NS(scene="village"))
+    if fault:
+        with pytest.raises(FlowError):
+            agent.leave_exhausted(first, second)
+        assert not replay.actions
+    else:
+        agent.leave_exhausted(first, second)
+        assert replay.actions == ["Close event list"] and replay.zone == "home"

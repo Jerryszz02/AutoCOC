@@ -303,3 +303,18 @@ def test_limited_gift_report_explains_missing_card_only_before_attempt(change, s
     report = report_text(dict(mode="live", task_results=[task], stop_reason=reason))
     assert ("未确认独立赠兵卡" in report) is shown
     assert ("未找到符合条件的对手" in report) is not shown
+
+
+def test_read_only_calendar_and_single_paint_per_poll(window, monkeypatch):
+    from autococ.task_editor import title
+    assert title(TaskSpec("read", "clan_games", games_mode="read_only")) == "只读部落竞赛"
+    app = window
+    app.job = app.snapshot()
+    app.showing_progress = app.busy = True
+    paint = Mock()
+    monkeypatch.setattr(app, "progress_view", paint)
+    for i in range(10):
+        app.controller.events.put({"kind": "startup", "text": str(i)})
+    app.poll()
+    assert app.progress_note == "9" and app.route["text"] == "9"
+    paint.assert_called_once()

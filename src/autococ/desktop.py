@@ -52,7 +52,8 @@ def display_reason(reason: str) -> str:
     for key, name in (("gold", "金库"), ("elixir", "圣水库"), ("dark_elixir", "黑油库")):
         if reason == f"{key} storage tooltip/Home navigation could not be verified; detail left untouched":
             return f"无法核实{name}容量或主村位置，已保留详情页"
-    return {"no_collectibles": "当前没有可收取的资源",
+    return {"No verified Clan Games section in visible events": "未在活动列表确认部落竞赛入口",
+            "no_collectibles": "当前没有可收取的资源",
             "collected_resources": "已收集资源并核实入库",
             "storage_full": "对应资源仓库已满，未收取",
             "collected_resources_remaining_storage_full": "已核实入库，其余资源仓库已满",

@@ -25,6 +25,8 @@ INFO = {
 
 
 def title(task):
+    if task.kind == "clan_games" and task.games_mode == "read_only":
+        return "只读部落竞赛"
     if task.strategy == "event_line":
         return "活动赠兵一字划"
     if task.kind in BATTLE_KINDS:
