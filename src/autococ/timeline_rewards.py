@@ -125,7 +125,11 @@ def _chain(session, settlement, evidence, *, reserve, remaining_start=4):
         button = proof["button"]
         point = tuple(button["point"])
         if step != "claim":
-            require(identify(frame) == proof and point in ((640, 390), (650, 634)), "Unbound chest input")
+            checked = identify(frame)
+            if step == "0" and proof.get("overflow_warning"):
+                require(getattr(session, "allow_free_overflow", False) is True, "Missing overflow consent")
+                checked = dark_overflow(frame, session.recognizer.provider)
+            require(checked == proof and point in ((640, 390), (650, 634)), "Unbound chest input")
             frame = replace(frame, scene="battle_reward", confidence=button["confidence"],
                             observations=dict(frame.observations, buttons=[button], battle_reward=proof))
             session.last_snapshot = frame
@@ -201,7 +205,13 @@ def _chain(session, settlement, evidence, *, reserve, remaining_start=4):
             if proof.get("overflow_warning"):
                 receipt.update(status="overflow_review", overflow_result=proof,
                                overflow_frames=[str(f.screenshot_path) for f in (previous[1], frame)])
-                require(False, "免费宝箱显示 11,900 黑油可能溢出，未点击继续，请复核")
+                require(getattr(session, "allow_free_overflow", False) is True,
+                        "免费宝箱显示 11,900 黑油可能溢出，未点击继续，请复核")
+                require(digest(previous[1].screenshot_path) != proof["sha256"]
+                        and previous[1].observations["frame_id"] != frame.observations["frame_id"]
+                        and proof["item"] == "dark_elixir" and proof["amount"] == 11900,
+                        "Unverified overflow result")
+                receipt.update(overflow_authorized=True, status="overflow_pending")
             receipt.update(reward_item=proof["item"], item_quantity=proof["amount"],
                            temporary_storage=proof.get("temporary_storage", False))
         send(frame, proof, str(remaining))

@@ -108,7 +108,7 @@ class TaskWindow(Editor):
     def open(self, path):
         self.path = Path(path).resolve()
         self.mode.set("离线预演")
-        self.recovery = False
+        self.recovery = self.free_overflow = False
         try:
             self.library = Library(load_config(self.path))
             self.folder = (self.path.parent / self.library.base.runtime.report_dir).resolve()
@@ -127,7 +127,7 @@ class TaskWindow(Editor):
 
     def select(self, name):
         self.plan, self.pref = self.library.plans[name]
-        self.combo = False
+        self.combo = self.free_overflow = False
         self.drafts = {}
         self.empty_stocks = set()
         self.index = next((i for i, t in enumerate(self.plan.tasks) if t.kind in BATTLE_KINDS), 0)
@@ -410,7 +410,7 @@ class TaskWindow(Editor):
         self.library.check()
         return freeze(self.path, self.library.options, self.plan, self.pref, combo=self.combo, resume=resume,
                       live=self.mode.get() == "实机执行" if live is None else live,
-                      recovery=self.recovery, consent=consent)
+                      recovery=self.recovery, consent=consent, free_overflow=self.free_overflow)
 
     def full_plan(self):
         if not self.library:
@@ -495,7 +495,7 @@ class TaskWindow(Editor):
             self.error(exc)
 
     def tools(self):
-        win = self.dialog("设置与工具", "680x560")
+        win = self.dialog("设置与工具", "680x600")
         panel = tk.Frame(win, bg=PAPER, padx=24, pady=18)
         panel.pack(fill="both", expand=True)
         label(row(panel, pady=6), "设置与工具", bold=True, size=21)
@@ -523,12 +523,17 @@ class TaskWindow(Editor):
         tk.Checkbutton(panel, text="本次允许 DeepSeek 协助恢复已识别公告，可能外发脱敏画面并产生费用",
                        variable=advice, bg=PAPER, font=font(14), anchor="w").pack(fill="x", pady=6)
 
+        overflow = tk.BooleanVar(win, value=self.free_overflow)
+        tk.Checkbutton(panel, text="本轮允许免费战斗宝箱的黑油奖励在满仓时继续，可能溢出",
+                       variable=overflow, bg=PAPER, font=font(14), anchor="w").pack(fill="x", pady=3)
+
         def apply():
             try:
                 opts = replace(self.library.options, serial=serial.get(), max_runs=int(limit.get()))
                 opts.validate()
                 self.library.options = opts
                 self.recovery = advice.get()
+                self.free_overflow = overflow.get()
                 self.summary()
                 win.destroy()
             except ERRORS as exc:
@@ -551,7 +556,7 @@ class TaskWindow(Editor):
         from .combo import combo_plan
         self.plan = combo_plan()
         self.pref = Preferences(False, False)
-        self.combo, self.recovery = True, False
+        self.combo, self.recovery, self.free_overflow = True, False, False
         self.drafts = {}
         self.empty_stocks = set()
         self.index = 2
@@ -714,6 +719,7 @@ class TaskWindow(Editor):
             self.error(exc)
             return
         self.busy = True
+        self.free_overflow = False
         self.job, self.result, self.report = job, None, None
         self.modes.configure(state="disabled")
         self.primary.configure(text="■  停止", bg="#b94236", state="normal")

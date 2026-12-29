@@ -36,6 +36,7 @@ class Job:
     consent: bool = False
     recovery: bool = False
     resume: bool = False
+    free_overflow: bool = False
 
     @property
     def duration(self):
@@ -192,6 +193,7 @@ class DesktopRun:
                             revision=self.check["revision"], source=self.check["fingerprint"],
                             started=time.time(), steps=[], goals=[], combo=self.job.combo,
                             resume=self.job.resume, external=self.job.recovery,
+                            free_overflow=self.job.free_overflow is True,
                             battle_cap=self.job.battle_cap,
                             search_cap=searches(self.job.config.routine, self.pref, self.job.battle_cap))
 
@@ -215,6 +217,7 @@ class DesktopRun:
             finally:
                 session.startup_wait = None
             session.desktop_allowance = self.allowance or OfflineAllowance()
+            session.allow_free_overflow = self.job.free_overflow is True
             if self.pref.free_only:
                 def reject(*args):
                     raise FlowError("仅检查库存，本轮禁止搜敌")

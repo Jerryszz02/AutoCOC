@@ -215,6 +215,14 @@ def verified_unknown_tooltip(snapshot: SceneSnapshot, resource: str, proof: dict
     return read_tooltip_capacity(path, resource, provider, version) == proof
 
 
+def verified_overstock(session, resource, current, capacity):
+    """The reviewed free chest can add up to 11,900 above this village's storage limit."""
+    return (getattr(session, "client_version", None) == "19.32.21"
+            and getattr(session, "client_version_code", None) == 190032022
+            and resource == "dark_elixir" and capacity == 530_000
+            and type(current) is int and capacity < current <= capacity + 11_900)
+
+
 def read_resource_capacity(session, home: SceneSnapshot, resource: str) -> tuple[dict[str, object], SceneSnapshot, list[Path]]:
     """Open one bounded HUD detail, verify it and dismiss at the version-specific point."""
     if getattr(session, "client_version", None) not in {"18.647.2", "19.32.21"} or resource not in _LAYOUT:
@@ -235,7 +243,10 @@ def read_resource_capacity(session, home: SceneSnapshot, resource: str) -> tuple
         detail = session.observe(f"{resource}-storage-detail" if attempt == 0 else f"{resource}-storage-detail-settled")
         paths.append(detail.screenshot_path)
         candidate = read_tooltip_capacity(detail.screenshot_path, resource, provider, session.client_version)
-        if candidate is None or candidate["capacity"] < home.observations["resources"][resource]:
+        current = home.observations["resources"][resource]
+        if candidate is None or (candidate["capacity"] < current and not (
+                candidate.get("source_resolution") == [2560, 1440]
+                and verified_overstock(session, resource, current, candidate["capacity"]))):
             continue
         # Require independent navigation and scene evidence before a second tap.
         home_icon = recognize_village_type(detail.screenshot_path, client_version=session.client_version)

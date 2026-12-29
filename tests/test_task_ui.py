@@ -269,3 +269,20 @@ def test_desktop_explains_observed_game_results(reason, text):
     label = display_reason(reason)
     assert text in label and "daily task failed" not in label
     assert display_reason("unmapped_reason") == "unmapped_reason"
+
+
+def test_chest_permission_is_only_for_this_start(window):
+    def walk(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from walk(child)
+    assert not window.snapshot().free_overflow
+    window.tools()
+    window.root.update()
+    next(w for w in walk(window.root) if isinstance(w, tk.Checkbutton) and "黑油奖励" in w["text"]).invoke()
+    next(w for w in walk(window.root) if isinstance(w, tk.Button) and w["text"] == "应用到草稿").invoke()
+    assert window.snapshot().free_overflow
+    window.controller = Mock(running=False)
+    window.start()
+    assert window.job.free_overflow and not window.snapshot().free_overflow
+    assert "free_overflow" not in window.job.snapshot

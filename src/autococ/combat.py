@@ -1079,6 +1079,26 @@ def _reconcile_return_inventory(
     gross = {name: settlement["loot"][name] + settlement["bonus"][name] for name in RESOURCES}
     base = {name: before[name] - (search_cost if name == "gold" else 0) for name in RESOURCES}
     chest = {name: 0 for name in RESOURCES}
+    overflow = isinstance(chest_reward, dict) and "overflow_result" in chest_reward
+    if overflow:
+        # Bind the result to this session's completed one-shot chain. A warning on
+        # its own proves neither consent nor how much reached the home inventory.
+        receipt = chest_reward
+        prize = receipt.get("overflow_result")
+        actions = receipt.get("input_attempts")
+        if not (getattr(session, "allow_free_overflow", False) is True
+                and receipt is getattr(session, "battle_reward_receipt", None)
+                and receipt.get("overflow_authorized") is True and receipt.get("returned_home") is True
+                and receipt.get("kind") == "battle_chest_ui"
+                and receipt.get("reward_item") == "dark_elixir" and receipt.get("item_quantity") == 11900
+                and isinstance(prize, dict) and prize.get("overflow_warning") is True
+                and prize.get("item") == "dark_elixir" and prize.get("amount") == 11900
+                and isinstance(actions, list) and len(actions) == 6
+                and actions[-1].get("frame_sha256") == prize.get("sha256")
+                and actions[-1].get("point") == [650, 634] and all(a.get("input_returned") is True for a in actions)
+                and (receipt.get("reward_amount") is None or receipt.get("reward_amount") == 11900)):
+            return {"inventory_reconciled": False, "chest_reward_rejected": True}, home
+        chest["dark_elixir"] = 11900
     if (isinstance(chest_reward, dict) and
             type(chest_reward.get("reward_amount")) is int and
             chest_reward.get("currency_reward_observed") is not True):
@@ -1128,7 +1148,7 @@ def _reconcile_return_inventory(
     result: dict[str, object] = {
         "inventory_delta": delta,
         "expected_inventory_delta": {name: expected[name] - before[name] for name in RESOURCES},
-        "expected_chest_reward": chest,
+        "expected_chest_reward": chest.copy(),
         "inventory_reconciled": False,
     }
     if delta["gems"] != 0:
@@ -1137,7 +1157,8 @@ def _reconcile_return_inventory(
     capacities: dict[str, int] = {}
     capacity_proofs: dict[str, object] = {}
     if mismatched and allow_capacity and getattr(session, "client_version", None) in {"18.647.2", "19.32.21"} and all(
-        not chest[name] and gross[name] > 0 and base[name] <= after[name] < expected[name] for name in mismatched
+        (not chest[name] or overflow and name == "dark_elixir") and (gross[name] > 0 or chest[name] > 0)
+        and base[name] <= after[name] < expected[name] for name in mismatched
     ):
         for name in mismatched:
             proof, home, frames = read_resource_capacity(session, home, name)
@@ -1146,14 +1167,33 @@ def _reconcile_return_inventory(
             capacity_proofs[name] = proof
         result["resource_capacity_evidence"] = capacity_proofs
         result["resources_after"] = home.observations.get("resources")
-    if any(after[name] != min(expected[name], capacities.get(name, expected[name])) for name in RESOURCES):
-        return result, home
-    if any(capacities[name] < base[name] or capacities[name] >= expected[name] for name in capacities):
-        return result, home
+    from .resource_capacity import verified_overstock
+    for name in RESOURCES:
+        if name not in capacities:
+            if after[name] != expected[name]:
+                return result, home
+            continue
+        cap = capacities[name]
+        if cap >= expected[name] or (cap < base[name] and not verified_overstock(session, name, base[name], cap)):
+            return result, home
+        # Ordinary battle loot may fill available space, never debit an existing surplus.
+        limit = max(base[name], cap)
+        if overflow and name == "dark_elixir":
+            credit = after[name] - min(base[name] + gross[name], limit)
+            if not (0 <= credit <= chest[name] and (credit == chest[name] or after[name] == limit)):
+                return result, home
+            result["chest_overflow_dark_elixir"] = chest[name] - credit
+            chest[name] = credit
+        elif after[name] != limit:
+            return result, home
     result["inventory_reconciled"] = True
     result["inventory_reconciliation_method"] = "capacity_capped" if capacities else "exact"
-    if any(chest.values()):
+    if any(chest.values()) or overflow:
         chest_reward["reward_inventory_verified"] = True
+    if overflow:
+        result.setdefault("chest_overflow_dark_elixir", 0)
+        chest_reward.update(credited_amount=chest["dark_elixir"],
+                            overflow_amount=result["chest_overflow_dark_elixir"])
     for name in RESOURCES:
         credited = after[name] - base[name] - chest[name]
         result[f"battle_credited_{name}"] = credited
