@@ -23,6 +23,8 @@ EXAMPLE = Path(__file__).parents[1] / "docs/examples/hybrid-daily.toml"
 
 @pytest.fixture
 def config(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
     def forbidden(*args, **kwargs):
         pytest.fail("Unexpected device or network access")
 

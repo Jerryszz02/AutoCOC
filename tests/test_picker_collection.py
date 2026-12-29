@@ -20,6 +20,11 @@ from training.vision.data import DatasetError
 from training.vision.picker_candidates import import_picker_candidates
 
 
+@pytest.fixture(autouse=True)
+def isolated_account(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+
 def _shot(name: str, surface: str, kind: str | None = None):
     frame = Path(name)
     counts = {"heroes": (1, 1), "troops": (2, 10), "spells": (1, 2), "siege": (1, 1)}

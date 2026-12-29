@@ -180,6 +180,9 @@ class DailyRunnerTests(unittest.TestCase):
 
     def setUp(self):
         self.temp=TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        home = patch.object(Path, "home", return_value=Path(self.temp.name))
+        home.start()
+        self.addCleanup(home.stop)
         position_patcher = patch("autococ.event_rewards.locate_reward_track_position",
                                  return_value={"status": "positioned", "frames": []})
         self.position_mock = position_patcher.start()
@@ -207,6 +210,14 @@ class DailyRunnerTests(unittest.TestCase):
     def success(self):
         return TaskResult("battle","succeeded","verified",evidence=[self.frame.screenshot_path],
                           metrics={"returned_home":True,"rounds_completed":1,"victory":False})
+
+    def test_pending_battle_in_isolated_home_blocks_the_queue(self):
+        pending = Path(self.temp.name) / ".autococ" / "single-pending.json"
+        pending.parent.mkdir(exist_ok=True)
+        pending.write_text('{"run":"prior","action":"battle"}', encoding="utf8")
+        with self.assertRaisesRegex(FlowError, "Previous action unconfirmed"):
+            self.runner().run_routine(RoutineConfig((TaskSpec("collect", "collect"),)))
+        self.assertTrue(pending.is_file())
 
     def test_disabled_event_reward_does_not_open_or_claim(self):
         routine = RoutineConfig((TaskSpec("reward", "event_reward", enabled=False),

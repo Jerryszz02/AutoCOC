@@ -201,6 +201,9 @@ class DesktopTests(unittest.TestCase):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        home = patch.object(Path, "home", return_value=self.root)
+        home.start()
+        self.addCleanup(home.stop)
         self.path = self.root / "config.toml"
         self.path.write_text("", encoding="utf-8")
         self.config = load_config(self.path)
