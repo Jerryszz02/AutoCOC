@@ -1,0 +1,992 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>AutoCOC · 日常任务（离线演示）</title>
+<style>
+:root {
+  color-scheme: light;
+  --ink: #182842;
+  --muted: #60718a;
+  --blue: #2467e8;
+  --line: #e2e8f1;
+  --soft: #edf4ff;
+  --paper: #fff;
+  --ground: #f3f6fb;
+  --gap: 20px;
+  --pad: 32px;
+  --radius: 16px;
+  --row: 58px;
+  --bar: 72px;
+  font: 15px/1.55 "Segoe UI Variable Text", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  color: var(--ink);
+  background: var(--ground);
+  font-variant-numeric: tabular-nums;
+}
+* { box-sizing: border-box }
+body, h1, h2, h3, p, ul, ol { margin: 0 }
+button, input, select { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent }
+button, select { cursor: pointer }
+button { padding: 0; background: transparent; border: 0; border-radius: 8px }
+button, select, .task { transition: background-color .14s, border-color .14s, color .14s, box-shadow .14s }
+button:disabled, input:disabled { cursor: default; opacity: .45 }
+:focus-visible { outline: 3px solid #709ffd; outline-offset: 3px }
+button:active:not(:disabled) { transform: translateY(1px) }
+button:enabled:hover { color: var(--blue) }
+svg { flex: none; vertical-align: middle }
+.icon { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+.center, .line, .spread, .action { display: flex; align-items: center; gap: 8px }
+.center, .action { justify-content: center }
+.spread { justify-content: space-between }
+.wrap { width: min(1120px, 92%); margin-inline: auto }
+.topbar { background: var(--paper); border-bottom: 1px solid var(--line) }
+.topbar .wrap { height: var(--bar) }
+.brand { font: 740 25px/1 "Segoe UI Variable Display", "Segoe UI", sans-serif; letter-spacing: -.85px; gap: 10px }
+.brand svg { width: 36px; height: 40px }
+.nav { height: 100%; gap: 30px; margin-left: 48px; margin-right: auto }
+.nav button { position: relative; height: 100%; padding: 0 4px; color: var(--muted); border-radius: 0; gap: 8px; font-weight: 500 }
+.nav [aria-current] { color: var(--blue); font-weight: 650 }
+.nav [aria-current]::after { content: ""; position: absolute; bottom: -1px; left: 0; right: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--blue) }
+.utility { color: var(--muted); font-size: 14px; gap: 20px }
+.utility .line { gap: 7px }
+.divider { height: 18px; width: 1px; background: var(--line) }
+main { display: grid; grid-template-columns: clamp(300px, 31%, 354px) minmax(0, 1fr); gap: var(--gap); padding-block: clamp(22px, 5vh, 64px) 24px }
+.panel, dialog { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 3px 9px rgba(40,67,113,.035) }
+.panel { min-width: 0 }
+h1, h2, .plan-title { font-size: 22px; line-height: 1.4; font-weight: 680; letter-spacing: .1px }
+h3 { font-size: 16px; font-weight: 640 }
+.muted, .desc { color: var(--muted); font-size: 14px; font-weight: 400 }
+.desc { margin-top: 6px; line-height: 1.65 }
+.plans { display: flex; flex-direction: column; padding: 26px 18px 23px }
+.plan-bar { padding: 0 8px; height: 36px; gap: 12px }
+.plan-title { min-width: 0; gap: 8px }
+.plan-title span, .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.plan-title .icon { width: 17px; stroke-width: 2.3 }
+.minor { flex: none; padding-block: 6px; font-size: 14px; color: var(--muted); gap: 6px }
+.minor .icon { width: 17px }
+.hint { font-size: 13px; margin: 9px 8px 18px; color: var(--muted) }
+.hint .icon { width: 15px; height: 16px; margin: 0 2px 2px; stroke-width: 3 }
+#queue { display: grid; gap: 5px; list-style: none; padding: 0 }
+.task { position: relative; display: flex; align-items: center; border: 1px solid transparent; border-radius: 10px; min-height: var(--row); padding: 0 12px 0 5px }
+.task:hover { background: var(--ground) }
+.task.active { background: var(--soft); border-color: #cee0ff; color: var(--blue) }
+.grip { display: grid; width: 25px; height: 38px; align-items: center; color: #a0afc3; user-select: none; cursor: grab; touch-action: none; margin-right: 2px }
+.grip .icon { width: 18px; height: 20px; stroke-width: 3.2; margin-inline: auto; pointer-events: none }
+.dragging { opacity: .45 }
+.drop-before::before, .drop-after::after { content: ""; position: absolute; left: 0; right: 0; border-radius: 4px; height: 3px; background: var(--blue) }
+.drop-before::before { top: -5px }
+.drop-after::after { bottom: -5px }
+.tick { display: grid; place-items: center; min-width: 30px; min-height: 40px; cursor: pointer }
+input[type=checkbox] { margin: 0; width: 19px; height: 19px; cursor: pointer; appearance: none; background: white; border: 1.5px solid #adbbcf; border-radius: 5px; display: grid; place-content: center; flex: none }
+input[type=checkbox]:checked { background: var(--blue); border-color: var(--blue) }
+input[type=checkbox]:checked::after { content: ""; width: 9px; height: 5px; border: 2.2px solid white; border-top: 0; border-right: 0; transform: translateY(-1px) rotate(-45deg) }
+label:hover input[type=checkbox] { border-color: var(--blue) }
+.task-name { align-self: stretch; flex: 1; gap: 9px; padding-left: 8px; min-width: 0; font-size: 16px; text-align: left; font-weight: 520 }
+.task-name .clip { min-width: 0 }
+.task-name .icon { width: 17px; color: #8da0ba }
+.task-name small { margin-left: auto; font-size: 13px; color: var(--muted); white-space: nowrap }
+.active .task-name { font-weight: 670 }
+.active .task-name :is(small, .icon) { color: var(--blue) }
+.add { min-height: 45px; color: var(--blue); background: #fbfdff; font-weight: 560; border: 1px dashed #b9cbea; border-radius: 10px; margin: 17px 6px 0 }
+.add:hover { border-color: var(--blue); background: var(--soft) }
+.empty { padding: 32px 10px; text-align: center; font-size: 14px; color: var(--muted) }
+.editor { padding: 26px var(--pad) 14px; position: relative }
+.editor-head { height: 36px; margin-bottom: 24px }
+.editor-head h1 { margin-right: auto }
+.tool { width: 36px; height: 36px; border-radius: 9px; color: var(--muted) }
+.tool .icon { width: 22px; height: 22px }
+.tool:hover, .minor:hover { background: var(--ground) }
+.accent { color: var(--blue); font-weight: 560 }
+.goals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; margin-top: 13px }
+.goal { position: relative; display: grid; grid-template-columns: 100%; justify-items: center; align-content: center; gap: 8px; border: 1px solid #dce3ee; border-radius: 12px; height: 126px; font-size: 16px; font-weight: 600; background: #fff }
+.goal:hover { background: #f8faff; border-color: #99b9fc }
+.goal[aria-pressed=true] { background: #eff5ff; border-color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue); color: var(--blue) }
+.art { width: 79px; height: 63px; overflow: visible }
+.picked { display: grid; place-items: center; position: absolute; width: 18px; height: 18px; right: 10px; top: 10px; color: #fff; background: var(--blue); border-radius: 50% }
+.picked .icon { width: 12px; height: 12px; stroke-width: 3.2 }
+.field, .row-detail { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 77px; padding: 17px 0; border-top: 1px solid var(--line) }
+.goal-data { padding-block: 8px }
+.goal-data .field { min-height: 56px; padding: 9px 0; border: 0 }
+.goal-data .field:only-child { min-height: 92px }
+.field > .key, .key { font-size: 16px; font-weight: 600 }
+.step { display: inline-flex; align-items: center; justify-content: space-between; min-width: 164px; border: 1px solid #cdd8e8; border-radius: 9px; background: #fff; flex: none; overflow: hidden }
+.step button { display: grid; place-items: center; width: 42px; height: 40px; border-radius: 0; color: #415269 }
+.step button:first-child { border-right: 1px solid var(--line) }
+.step button:last-child { border-left: 1px solid var(--line) }
+.step button:enabled:hover { background: var(--soft) }
+.step input { width: 36px; text-align: center; padding: 2px 0; border: 0; font-size: 19px; font-weight: 650; appearance: textfield }
+.step input::-webkit-inner-spin-button, .step input::-webkit-outer-spin-button { appearance: none }
+.step input:focus-visible { outline-offset: -1px }
+.step .unit { font-weight: 500; padding-right: 10px; font-size: 15px }
+.step .line { gap: 1px; padding-left: 6px }
+select, .text-input { background: #fff; border-radius: 9px; padding: 8px 13px; border: 1px solid #cdd8e8; min-height: 41px }
+select { appearance: none; width: 100%; padding-right: 34px; font-weight: 450 }
+select:hover { border-color: #90ace3 }
+.select { position: relative; min-width: 164px; flex: none }
+.select .icon { position: absolute; width: 16px; top: 50%; transform: translateY(-50%); right: 12px; color: #455a75; pointer-events: none }
+.choices { display: flex; flex-wrap: wrap; gap: 20px }
+.choices label { cursor: pointer; gap: 8px }
+details { border-top: 1px solid var(--line) }
+summary { display: flex; align-items: center; gap: 9px; min-height: 61px; color: var(--muted); list-style: none; cursor: pointer }
+summary::-webkit-details-marker { display: none }
+summary:hover { color: var(--blue) }
+summary .icon:last-child { margin-left: auto; width: 17px }
+details[open] summary .icon:last-child { transform: rotate(180deg) }
+details .field { min-height: 60px; padding-block: 10px; border: none }
+details .key { font-size: 15px; font-weight: 500 }
+.row-detail { align-items: flex-start; padding-block: 20px; justify-content: flex-start }
+.row-detail .icon { color: var(--blue); margin-top: 3px }
+.info-lead { font-size: 16px; color: var(--muted); margin-bottom: 26px }
+
+.bottom { grid-column: 1 / -1; padding: 21px 30px; gap: 28px; box-shadow: 0 4px 15px #20396208 }
+.sequence { min-width: 0; flex: 1; text-align: left; overflow-wrap: anywhere }
+.sequence .muted { gap: 9px; font-size: 14px }
+.route { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 13px; font-size: 17px; font-weight: 610; margin-top: 5px }
+.route span { display: inline-flex; align-items: center; gap: 13px }
+.route .icon { color: #899bb5; width: 19px }
+.route .more { font-size: 14px; font-weight: 500 }
+.action { border: 1px solid var(--line); padding: 10px 18px; font-weight: 580; background: #fff; min-height: 42px }
+.primary { background: var(--blue); border-color: var(--blue); color: white; box-shadow: 0 3px 6px #2467e82b }
+.primary:enabled:hover { color: #fff; background: #1458d8 }
+.primary:disabled { box-shadow: none }
+.start { width: 190px; min-height: 52px; font-size: 17px; gap: 10px; border-radius: 11px; flex: none }
+.start .icon { fill: currentColor; stroke-width: 2.5; width: 18px; height: 18px }
+dialog { padding: 24px; width: min(456px, 92vw); max-height: 88dvh; overscroll-behavior: contain; color: var(--ink); box-shadow: 0 18px 80px #16284d30; scrollbar-width: thin }
+dialog::backdrop { background: #12254745 }
+dialog h2 { font-size: 20px }
+.dialog-head { margin-bottom: 12px }
+.dialog-buttons { margin-top: 24px; justify-content: flex-end; gap: 10px }
+.dialog-group { margin: 20px 0 6px; font-size: 14px; color: var(--muted) }
+.item { display: flex; width: 100%; gap: 14px; padding: 13px 10px; align-items: center; text-align: left; overflow-wrap: anywhere }
+.item .icon { color: var(--muted) }
+.item .icon:last-child { margin-left: auto }
+.item b, .item span { display: block }
+.item b { font-weight: 600 }
+.item .desc { font-size: 13px; margin-top: 3px }
+.item:hover:enabled { background: var(--soft) }
+.text-input { width: 100%; margin: 10px 0 }
+.history { padding: 14px 0; border-bottom: 1px solid var(--line) }
+.history:last-child { border: 0 }
+.demo-steps { padding: 10px 0; list-style: none }
+.demo-steps li { display: flex; align-items: flex-start; gap: 14px; padding: 12px 0; color: var(--muted) }
+.indicator { flex: none; display: grid; place-items: center; background: var(--ground); border-radius: 50%; width: 26px; height: 26px; font-size: 14px }
+.done .indicator, .now .indicator { background: var(--soft); color: var(--blue) }
+.now b, .done b { color: var(--ink) }
+.now .indicator { border: 2px solid var(--blue) }
+progress { display: block; width: 100%; height: 7px; accent-color: var(--blue); margin-top: 20px }
+#toast { pointer-events: none; top: 16px; width: max-content; max-width: 92vw; border: 0; color: white; background: var(--ink); border-radius: 9px; padding: 10px 18px; margin: 0 auto; font-size: 14px }
+@media (min-width: 861px) and (min-height: 480px) {
+  main { height: min(100dvh - var(--bar) - 1px, 756px); grid-template-rows: minmax(0, max-content) auto; align-content: start }
+  main > section { min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #bfccdd transparent }
+  .plans > * { flex-shrink: 0 }
+}
+@media (min-width: 861px) and (max-height: 790px) {
+  :root { --bar: 62px; --row: 51px; --gap: 16px }
+  main { padding-top: 22px }
+  .plans, .editor { padding-top: 20px }
+  .editor-head { margin-bottom: 17px }
+  .goal { height: 111px; gap: 5px }
+  .field { min-height: 68px; padding-block: 12px }
+  .goal-data .field:only-child { min-height: 78px }
+  summary { min-height: 53px }
+  .bottom { padding-block: 16px }
+}
+@media (min-width: 861px) and (max-height: 716px) {
+  :root { --bar: 55px; --row: 46px; --gap: 12px }
+  main { padding-block: 14px }
+  .plans, .editor { padding-block: 14px 8px }
+  .goal { height: 92px; gap: 2px }
+  .art { height: 52px }
+  .goals, .add { margin-top: 9px }
+  .hint, .editor-head { margin-bottom: 10px }
+  .field, .goal-data .field:only-child { min-height: 60px; padding-block: 8px }
+  .goal-data { padding-block: 5px }
+  .goal-data .field { min-height: 48px; padding-block: 4px }
+  summary { min-height: 46px }
+  .bottom { padding-block: 12px }
+}
+@media (max-width: 1030px) {
+  :root { --gap: 14px; --pad: 22px }
+  .wrap { width: 95% }
+  .goals { gap: 8px }
+  .goal { font-size: 15px }
+  .plans { padding-inline: 12px }
+  .nav { margin-left: 25px }
+  .bottom { padding-inline: 22px }
+  .utility { gap: 12px }
+  .art { max-width: 72% }
+  .picked { width: 16px; height: 16px; top: 6px; right: 6px }
+}
+@media (max-width: 860px) {
+  :root { --row: 48px; --bar: 60px; --radius: 12px; --pad: 18px }
+  .brand { font-size: 21px; gap: 6px }
+  .brand svg { width: 30px }
+  .nav { gap: 18px; margin-left: 14px }
+  .utility span, .nav .icon { display: none }
+  main { grid-template-columns: 1fr; padding-block: 14px }
+  .plans { padding: 14px 12px }
+  .editor { padding-block: 16px 8px; scroll-margin-top: 14px }
+  .hint { margin-block: 5px 9px }
+  .add { margin-top: 10px; min-height: 38px }
+  .editor-head { margin-bottom: 15px }
+  .goal { height: 105px; gap: 5px }
+  .bottom { padding: 12px 16px; gap: 8px }
+  h1, h2, .plan-title { font-size: 19px }
+  .route { font-size: 15px; gap: 2px 6px }
+  .route span { gap: 6px }
+  .route .icon { width: 15px }
+  .start { width: auto; min-height: 44px; font-size: 15px; padding-inline: 16px }
+  .goal-data .field:only-child, .field { min-height: 60px; padding-block: 10px }
+  .desc, .muted { font-size: 13px }
+  .field .key, .key, h3 { font-size: 15px }
+  .step { min-width: 137px }
+  .step button { width: 34px; height: 38px }
+  .step input { width: 29px }
+  .select { min-width: 137px }
+  .art { height: 54px }
+}
+@media (max-width: 580px) {
+  .nav { margin: 0 auto; gap: 8px; font-size: 14px }
+  .utility { gap: 7px; font-size: 12px }
+  .utility .icon { width: 17px }
+  .utility .line:first-child .icon, .divider { display: none }
+  .goal { font-size: 13px; font-weight: 530; height: 91px; gap: 3px }
+  .goals { gap: 6px }
+  .picked { width: 14px; height: 14px; top: 3px; right: 3px }
+  .art { height: 49px }
+  .field { flex-wrap: wrap; gap: 8px 14px }
+  .field:has(.desc) { display: grid; grid-template-columns: 1fr auto; row-gap: 3px }
+  .field:has(.desc) > div:first-child { display: contents }
+  .field .desc { grid-column: 1 / -1; grid-row: 2 }
+  .brand { font-size: 18px }
+  .brand svg { width: 24px }
+  .route { font-size: 14px; gap: 2px 4px; line-height: 1.5 }
+  .route span { gap: 4px }
+  .bottom { padding: 11px 12px }
+  .sequence .muted { font-size: 12px }
+  .start { font-size: 14px; gap: 6px; padding-inline: 10px }
+  .start .icon { width: 14px }
+  .choices { gap: 12px; font-size: 14px }
+  .editor { padding-inline: 14px }
+  .step .line { padding-left: 3px }
+  .step .unit { padding-right: 5px }
+  .step input { font-size: 17px }
+}
+@media (max-width: 370px) {
+  .brand { font-size: 0; gap: 0 }
+  .nav { margin-left: 0 }
+  .goal { font-size: 12px }
+  .step { min-width: 128px }
+  .start .icon { display: none }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="castle" viewBox="0 0 40 44">
+      <path fill="#2467e8" d="M20 1 38 7v13c0 11-9 18-18 23C11 38 2 31 2 20V7Z"/>
+      <path fill="#1954c8" d="M20 1 38 7v13c0 11-9 18-18 23Z"/>
+      <path fill="#fff" d="M9 12h5v4h3V9h6v7h3v-4h5v9l-2 2v5H23v-5a3 3 0 0 0-6 0v5h-6v-5l-2-2Z"/>
+    </symbol>
+    <symbol id="list" viewBox="0 0 24 24"><path d="m2 6 2 2 3-4m-5 9 2 2 3-4m-5 9 2 2 3-4M11 6h10M11 13h10M11 20h10"/></symbol>
+    <symbol id="history" viewBox="0 0 24 24"><path d="M3 4v5h5M3 9a9 9 0 1 1 .6 7M12 7v5l3.5 2"/></symbol>
+    <symbol id="desktop" viewBox="0 0 24 24"><rect x="2" y="3.5" width="20" height="14" rx="2"/><path d="M12 18v3m-4 0h8"/></symbol>
+    <symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M9 9a3 3 0 1 1 4 2.8q-1 .5-1 1.9m0 3h.01" /></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
+    <symbol id="next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-6-6 6 6-6 6"/></symbol>
+    <symbol id="save" viewBox="0 0 24 24"><path d="M5 3h12l4 4v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 3v6h8V3M7 21v-7h10v7"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="grip" viewBox="0 0 24 24"><path d="M8 5h.1M16 5h.1M8 12h.1M16 12h.1M8 19h.1M16 19h.1"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M4.5 12h15M12 4.5v15"/></symbol>
+    <symbol id="minus" viewBox="0 0 24 24"><path d="M4.5 12h15"/></symbol>
+    <symbol id="more" viewBox="0 0 24 24"><path stroke-width="3.4" d="M5 12h.1M12 12h.1M19 12h.1"/></symbol>
+    <symbol id="options" viewBox="0 0 24 24"><path d="M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4.8Q6 3 8 4l12 7q1.8 1 0 2L8 20q-2 1-2-.8Z"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/></symbol>
+    <symbol id="move-up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+    <symbol id="move-down" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></symbol>
+    <symbol id="remove" viewBox="0 0 24 24"><path d="M3 6h18M6 6l1 15h10l1-15M9 6V3h6v3M10 10v7m4-7v7"/></symbol>
+    <!-- Four original emblems, drawn on the same 96 × 80 grid. -->
+    <linearGradient id="gold" x2=".2" y2="1">
+      <stop stop-color="#fff6a6"/><stop offset=".38" stop-color="#ffdb46"/><stop offset="1" stop-color="#ff9915"/>
+    </linearGradient>
+    <linearGradient id="gold-edge" x2="0" y2="1">
+      <stop stop-color="#f5b022"/><stop offset=".8" stop-color="#db7511"/><stop offset="1" stop-color="#c6610e"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".5" y2="1">
+      <stop stop-color="white"/><stop offset=".72" stop-color="#ffe2fe"/><stop offset="1" stop-color="#bc9dd5"/>
+    </linearGradient>
+    <radialGradient id="elixir" cx=".4" cy=".22" r=".72">
+      <stop stop-color="#ffadfb"/><stop offset=".6" stop-color="#f354db"/><stop offset=".9" stop-color="#bd22ae"/><stop offset="1" stop-color="#9c1a9a"/>
+    </radialGradient>
+    <linearGradient id="sapphire" x2=".2" y2="1">
+      <stop stop-color="#62c8ff"/><stop offset=".48" stop-color="#3786f5"/><stop offset="1" stop-color="#1b4bac"/>
+    </linearGradient>
+    <linearGradient id="flag-red" x2=".2" y2="1">
+      <stop stop-color="#ff8c76"/><stop offset=".4" stop-color="#ff584e"/><stop offset="1" stop-color="#c72931"/>
+    </linearGradient>
+    <path id="spark" fill="#ffbd28" d="M0-8Q1-1 6 0Q1 1 0 8Q-1 1-6 0Q-1-1 0-8"/>
+    <path id="star-shape" d="M44 8Q48 1 52 8L61 25 80 28Q88 29 82 36L69 49 72 68Q73 75 66 72L48 63 30 72Q23 75 24 68L27 49 14 36Q8 29 16 28L35 25Z"/>
+    <symbol id="art-count" viewBox="0 0 96 80">
+      <ellipse cx="48" cy="74" rx="27" ry="3.3" fill="#97accc" opacity=".18"/>
+      <use href="#star-shape" transform="translate(0 2)" fill="url(#gold-edge)" stroke="#c67317" stroke-width="2"/>
+      <use href="#star-shape" fill="url(#gold)" stroke="url(#gold-edge)" stroke-width="2"/>
+      <path fill="#fff6ad" d="M48 7 38 28 16 31 40 32Z"/>
+      <path fill="#ffbb22" d="M48 8v33l12-14-3 1Z"/>
+      <path fill="#ffa216" d="M48 41 80 32 65 48 70 69Z"/>
+      <path fill="#ffcf27" d="M48 41 64 46 70 69 48 59 27 70Z"/>
+      <path fill="#f98c11" d="M48 41v18L27 70Z"/>
+      <path fill="#ffb415" d="M48 41 16 32 30 48 27 69Z"/>
+      <path fill="#fff290" d="m31 47-1 8-2 12 18-25Z" opacity=".66"/>
+      <path fill="#fff6ae" d="m61 27 18 3-24 6Z"/>
+      <path d="m39 24 6-12M20 31l13-2" fill="none" stroke="white" stroke-width="2.6" stroke-linecap="round"/>
+      <use href="#spark" x="13" y="17"/><use href="#spark" transform="translate(78 12) scale(.65)"/>
+      <use href="#spark" transform="translate(85 55) scale(.7)"/>
+    </symbol>
+    <g id="coin">
+      <path fill="#ee8816" stroke="#c0711b" stroke-width="1.6" d="M-19 0v7a19 7 0 0 0 38 0V0Z"/>
+      <path fill="#ffc833" d="M-16 4v5q5 4 14 4V7Zm20 3v6q4 0 7-2V6Z"/>
+      <path stroke="#fff193" stroke-width="2" d="M-12 6v4m4-3v4"/>
+      <ellipse rx="19" ry="7" fill="url(#gold)" stroke="#d3831b" stroke-width="1.7"/>
+      <ellipse rx="13" ry="4" fill="#fdb724" stroke="#fff195" stroke-width="1.6"/>
+    </g>
+    <symbol id="art-full" viewBox="0 0 96 80">
+      <ellipse cx="48" cy="71" rx="38" ry="4" fill="#91a3c8" opacity=".18"/>
+      <use href="#coin" x="29" y="52"/><use href="#coin" x="30" y="43"/><use href="#coin" x="29" y="34"/>
+      <path d="M54 18h17v9c0 7 17 11 17 25 0 13-10 19-25 19S38 65 38 52c0-14 16-18 16-25Z" fill="url(#glass)" stroke="#76578e" stroke-width="2"/>
+      <path fill="url(#elixir)" d="M45 43q9-3 19 1t17-2q10 17-6 23-15 6-27-1-11-7-3-21"/>
+      <path fill="#ff9dff" d="M45 43q6-5 18-2t18 1q-6 9-18 5t-18-4"/>
+      <path fill="#fff" opacity=".92" d="M43 50q0-8 13-17-7 8-8 16t-5 1"/>
+      <path d="M81 54q-1 7-8 9" stroke="#ff9ee6" fill="none" stroke-width="2.5" stroke-linecap="round"/>
+      <circle cx="72" cy="51" r="2.1" fill="#ffadeb"/><circle cx="56" cy="55" r="3" fill="#fff" opacity=".68"/>
+      <path fill="#b76b39" stroke="#854829" stroke-width="2" d="m53 12 2 9h15l2-9Z"/>
+      <ellipse cx="62.5" cy="12" rx="9.5" ry="3" fill="#f8b463" stroke="#935328" stroke-width="1.7"/>
+      <rect x="50" y="19" width="25" height="7" rx="3" fill="url(#gold)" stroke="#97551d" stroke-width="1.7"/>
+      <g transform="translate(31 60) rotate(-22)">
+        <circle r="14" fill="#ea9419" stroke="#bd7219" stroke-width="1.6"/>
+        <circle cx="2" cy="-1" r="13.2" fill="url(#gold)" stroke="#c7790f" stroke-width="1.3"/>
+        <circle cx="2" cy="-1" r="9" fill="#ffaa16" stroke="#ffe782" stroke-width="2"/>
+        <path fill="#ffdd61" d="m2-8 4 7-4 7-4-7Z"/>
+      </g>
+      <use href="#spark" x="22" y="15"/><use href="#spark" transform="translate(83 24) scale(.65)"/>
+    </symbol>
+    <g id="blade" stroke-linejoin="round">
+      <path fill="#c1d0e6" stroke="#596b90" stroke-width="2" d="m7 10 13 4 34 34-9 8-34-34Z"/>
+      <path fill="white" d="m9 12 10 3 32 32-3 4Z"/>
+      <path d="M9 12 48 51" stroke="#8499b8" stroke-width="1.5"/>
+      <path d="M66 52 81 67" stroke="#693e24" stroke-width="8"/>
+      <path d="M66 52 81 67" stroke="#a85b2b" stroke-width="4"/>
+      <path stroke="#9d5a1c" fill="url(#gold)" stroke-width="2" d="m53 66 18-22 6 6-19 20Z"/>
+      <circle cx="82" cy="68" r="5" fill="url(#gold)" stroke="#925621" stroke-width="1.7"/>
+    </g>
+    <symbol id="art-clan" viewBox="0 0 96 80">
+      <ellipse cx="48" cy="73" rx="32" ry="3" fill="#93a7c7" opacity=".18"/>
+      <use href="#blade"/><use href="#blade" transform="translate(96 0) scale(-1 1)"/>
+      <path fill="url(#gold)" stroke="#925718" stroke-width="2.2" d="M18 19Q33 18 48 6q14 11 30 13v14q0 24-30 41Q18 57 18 33Z"/>
+      <path d="M22 21Q34 19 48 10q14 9 26 11" fill="none" stroke="#fff4ac" stroke-width="3"/>
+      <path fill="url(#sapphire)" stroke="#714725" stroke-width="2" d="M24 24Q37 20 48 14q10 6 24 10v10q0 18-24 33Q24 52 24 34Z"/>
+      <path fill="#1b4fb4" d="M48 15q12 7 23 10v9q0 17-23 32Z" opacity=".68"/>
+      <path d="M27 34v-8l13-5" fill="none" stroke="#a4e4ff" stroke-width="2.6" stroke-linecap="round"/>
+      <path fill="url(#gold)" stroke="#965b21" stroke-width="1.6" stroke-linejoin="round" d="m34 32 8 6 6-12 6 12 8-6-3 15H37Z"/>
+      <path stroke="#ffda58" stroke-width="3.5" stroke-linecap="round" d="M39 50h18"/>
+      <path fill="#fffbcc" d="m48 29 4 10-4-2-5 3Z"/>
+    </symbol>
+    <symbol id="art-event" viewBox="0 0 96 80">
+      <ellipse cx="43" cy="74" rx="27" ry="3.3" fill="#91a6bf" opacity=".2"/>
+      <g transform="rotate(8 39 46)">
+        <rect x="23" y="9" width="6" height="65" rx="2.8" fill="#b56b32" stroke="#884422" stroke-width="1.7"/>
+        <path d="M25 15v55" stroke="#ffd37b" stroke-width="1.6"/>
+        <path fill="#dc3531" stroke="#932630" stroke-width="2" stroke-linejoin="round" d="M48 27q14-10 36-10l-9 15 10 17q-16-1-33 7Z"/>
+        <path fill="#ffa32a" d="m80 19-9 13 10 15-4-1-9-14 8-12Z"/>
+        <path fill="#9c2533" stroke="#862333" stroke-width="1.6" d="m54 43-2 13 13-13-2-11Z"/>
+        <path fill="url(#flag-red)" stroke="#96282b" stroke-width="2" stroke-linejoin="round" d="M30 16q19-10 35 0v27q-17-5-35 6Z"/>
+        <path fill="#ffc04d" d="M31 43q18-9 33-4v3q-16-5-33 5Z"/>
+        <path d="M33 18q12-6 26-2" stroke="#ffad94" fill="none" stroke-width="2.4" stroke-linecap="round"/>
+        <path fill="#ffe478" d="m47 18 3.4 6 7 .7-5 5 1.4 6.3-6.8-3-6 4 1-7-5-4 7-1.7Z"/>
+        <g fill="url(#gold)" stroke="#a9641c" stroke-width="1.7">
+          <circle cx="26" cy="10" r="5.8"/><rect x="21" y="15" width="11" height="6" rx="2"/><rect x="21" y="45" width="11" height="6" rx="2"/>
+        </g>
+      </g>
+      <use href="#spark" x="12" y="28"/><use href="#spark" transform="translate(70 65) scale(.75)"/>
+    </symbol>
+  </defs>
+</svg>
+<header class="topbar">
+  <div class="wrap line">
+    <div class="line brand"><svg aria-hidden="true"><use href="#castle"/></svg>AutoCOC</div>
+    <nav class="nav line" aria-label="主导航">
+      <button class="line" aria-current="page" data-action="home"><svg class="icon" aria-hidden="true"><use href="#list"/></svg>日常任务</button>
+      <button class="line" data-action="history"><svg class="icon" aria-hidden="true"><use href="#history"/></svg>演示记录</button>
+    </nav>
+    <div class="line utility">
+      <div class="line" title="只在当前页面演示，不连接模拟器"><svg class="icon" aria-hidden="true"><use href="#desktop"/></svg>离线演示</div>
+      <div class="divider"></div>
+      <button class="line" data-action="help" aria-label="使用帮助"><svg class="icon" aria-hidden="true"><use href="#help"/></svg><span>使用帮助</span></button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <section class="panel plans" aria-label="任务列表">
+    <div class="spread plan-bar">
+      <button class="line plan-title" data-action="plans" aria-label="切换方案" title="切换方案"><span id="plan-name"></span><svg class="icon" aria-hidden="true"><use href="#down"/></svg></button>
+      <button class="line minor" data-action="save"><svg class="icon" aria-hidden="true"><use href="#save"/></svg>另存为</button>
+    </div>
+    <p class="hint">勾选任务，点名称编辑，拖动<svg class="icon" aria-hidden="true"><use href="#grip"/></svg>排序</p>
+    <ul id="queue"></ul>
+    <button class="center add" data-action="add"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg>添加任务</button>
+  </section>
+  <section class="panel editor" id="editor" aria-label="任务设置"></section>
+  <footer class="panel spread bottom" id="summary"></footer>
+</main>
+<dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+<div id="toast" popover="manual" role="status"></div>
+<script>
+"use strict";
+const $ = (selector) => document.querySelector(selector);
+const icon = (id) => `<svg class="icon" aria-hidden="true"><use href="#${id}"/></svg>`;
+const escapeText = (value) => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+  .replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+const goals = {count: "指定场数", full: "打满资源", clan: "部落竞赛", event: "刷活动"};
+const labels = {
+  collect: "收集资源", request: "请求增援", train: "检查军队", battle: "自动战斗",
+  reward: "领取免费奖励", ore: "读取矿石库存", gift: "活动赠兵一字划"
+};
+const resources = {gold: "金币", elixir: "圣水", dark: "黑油"};
+const clanModes = {continuous: "连续接取", current: "续做已接挑战", once: "最多接一条", read: "只读任务板"};
+const styles = {single: "单边投放", dragon: "雷龙清边"};
+const fields = {
+  count: [1, 99, 1, "场"], points: [1, 99999, 100, "分"], eventPoints: [1, 999999, 100, "分"],
+  searches: [1, 30, 1, "次"], minutes: [1, 480, 5, "分钟"], limit: [1, 99, 1, "场"],
+  challenges: [1, 99, 1, "条"]
+};
+const instructions = {
+  collect: ["收取主村采集器中的资源，回村后核对库存。", "收集范围", "金币、圣水和黑油。", "没有可收资源时", "跳过这一项，继续下一项任务。"],
+  request: ["检查部落城堡，只在可以免费请求时发送。", "请求方式", "沿用游戏内的增援请求设置，不使用宝石加速。", "城堡已满或还在冷却时", "跳过请求，继续下一项任务。"],
+  train: ["查看当前配兵，不训练或替换部队。", "检查内容", "打开军队页面，读取兵种和数量后回村。", "战斗前", "即使不勾选这一项，自动战斗也会按原流程检查配兵。"],
+  reward: ["只领取已解锁的免费活动奖励。", "领取范围", "只处理所选的免费档位，不购买通行证。", "适用条件", "需要当期活动页面与对应的识别配置。"],
+  ore: ["查看三种矿石的当前库存。", "检查内容", "闪亮矿石、璀璨矿石和星辉矿石。", "只读检查", "读取后回村，不领取奖励，不消耗矿石。"],
+  gift: ["单独打一场，只使用本期额外赠送的那组兵。", "执行上限", "只搜敌 1 次，最多消耗 1,800 游戏金币。", "没有识别到赠兵时", "立即停止，不改用常规部队，不再搜敌。"]
+};
+
+function task(kind, on = true, goal = "count") {
+  if (kind === "reward") return {kind, on, reward: "shiny"};
+  if (kind !== "battle") return {kind, on};
+  return {
+    kind, on, goal, count: 3, gold: true, elixir: true, dark: false, match: "all",
+    clanMode: "continuous", target: "cap", points: 2000, challenges: 10, eventPoints: 1000,
+    style: "single", limit: 10, searches: 2, minutes: 30, expanded: false,
+  };
+}
+function sample(name, goal) {
+  return {name, tasks: [
+    task("collect"), task("request"), task("train", false),
+    task("battle", Boolean(goal), goal), task("reward", false)
+  ]};
+}
+const storageKey = "autococ.task-ui.demo.v1";
+function initial() {
+  return {active: 0, plans: [
+    sample("日常方案", "count"), sample("打满资源", "full"),
+    sample("部落竞赛", "clan"), sample("只收集和求援")
+  ]};
+}
+function restore() {
+  try {
+    const data = JSON.parse(localStorage.getItem(storageKey));
+    if (Number.isInteger(data?.active) && data.plans?.[data.active] && data.plans.every(plan =>
+      typeof plan.name === "string" && Array.isArray(plan.tasks) && plan.tasks.every(t =>
+        Object.hasOwn(labels, t.kind) && typeof t.on === "boolean" &&
+        (t.kind !== "battle" || (Object.hasOwn(goals, t.goal) && Object.hasOwn(clanModes, t.clanMode)
+          && Object.hasOwn(styles, t.style) && Object.keys(fields).every(k => Number.isInteger(t[k]))))
+      ))) return data;
+  } catch { /* Private or restricted browser storage is optional. */ }
+  return initial();
+}
+const library = restore();
+let plan = library.plans[library.active];
+const firstTask = () => Math.max(0, plan.tasks.findIndex(t => t.kind === "battle" && t.on));
+let selected = firstTask();
+const current = () => plan.tasks[selected];
+const enabled = () => plan.tasks.filter(t => t.on);
+const history = [];
+const sheet = $("#sheet");
+let saved = true;
+let toastTimeout;
+function notify(message) {
+  const box = $("#toast");
+  box.textContent = message;
+  box.showPopover();
+  clearTimeout(toastTimeout);
+  toastTimeout = setTimeout(() => box.hidePopover(), 2300);
+}
+function persist() {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(library));
+    saved = true;
+  } catch {
+    if (saved) notify("浏览器未开放本地存储，修改只在当前页面有效");
+    saved = false;
+  }
+}
+
+const selectedResources = t => Object.keys(resources).filter(k => t[k]).map(k => resources[k]);
+function goalText(t) {
+  if (t.kind !== "battle") return labels[t.kind];
+  if (t.goal === "count") return `打 ${t.count} 场`;
+  if (t.goal === "event") return `活动达 ${t.eventPoints} 分`;
+  if (t.goal === "clan") {
+    if (t.clanMode === "read") return "只读竞赛任务板";
+    const target = t.target === "cap" ? "个人满分" : `个人 ${t.points} 分`;
+    if (t.clanMode === "continuous") return `竞赛 · ${target}`;
+    return `竞赛 · ${clanModes[t.clanMode]} · ${target}`;
+  }
+  const items = selectedResources(t);
+  if (!items.length) return "请选择资源";
+  return items.join(t.match === "all" ? "和" : "或") + "满仓";
+}
+function detail(t) {
+  if (t.kind === "reward") return t.reward === "glowy" ? "只领璀璨矿石免费档位" : "只领闪亮矿石免费档位";
+  if (t.kind !== "battle") return instructions[t.kind][0];
+  if (t.goal === "clan" && t.clanMode === "read") return "不接取挑战，不开战。";
+  const clan = t.goal === "clan";
+  return [
+    t.goal === "event" ? "按当期活动配置" : styles[t.style],
+    clan && t.clanMode === "continuous" ? clanModes[t.clanMode] : "",
+    clan && t.clanMode === "continuous" ? `最多 ${t.challenges} 条挑战` : "",
+    t.goal === "count" ? "按结算场数计" : `最多 ${t.limit} 场`,
+    `每场最多搜敌 ${t.searches} 次`, `限时 ${t.minutes} 分钟`
+  ].filter(Boolean).join(" · ");
+}
+function shortGoal(t) {
+  if (t.kind !== "battle") return "";
+  return t.goal === "count" ? `${t.count} 场` : goals[t.goal];
+}
+function taskName(t) {
+  return t.kind === "battle" ? `自动战斗 · ${goalText(t)}` : labels[t.kind];
+}
+function conflict(tasks) {
+  const gift = tasks.find(t => t.kind === "gift");
+  if (gift && tasks.length > 1) return {solo: gift, text: "活动赠兵一字划只能单独运行"};
+  const legacy = tasks.find(t => ["reward","ore"].includes(t.kind) || t.goal === "event");
+  const modern = tasks.find(t => t.kind === "request" || (t.kind === "battle" && t.goal !== "event"));
+  if (legacy && modern) {
+    const title = t => t.kind === "battle" ? goals[t.goal] : labels[t.kind];
+    return {solo: legacy, text: `「${title(legacy)}」需与「${title(modern)}」分开运行`};
+  }
+}
+function renderQueue() {
+  $("#plan-name").textContent = plan.name;
+  $("#queue").innerHTML = plan.tasks.map((t,i) => `
+    <li class="task ${i === selected ? "active" : ""}" data-index="${i}">
+      <span class="grip" title="拖动调整顺序" aria-hidden="true">${icon("grip")}</span>
+      <label class="tick" title="${t.on ? "本轮不执行" : "加入本轮"}">
+        <input type="checkbox" aria-label="执行${taskName(t)}" data-toggle="${i}" ${t.on ? "checked" : ""}>
+      </label>
+      <button class="task-name line" data-action="select" data-i="${i}" aria-pressed="${i === selected}" aria-label="编辑${taskName(t)}">
+        <span class="clip">${labels[t.kind]}</span><small>${shortGoal(t)}</small>${icon("next")}
+      </button>
+    </li>`).join("") || '<li class="empty">添加第一项任务，开始编排</li>';
+}
+
+function renderSummary() {
+  const tasks = enabled();
+  const issue = conflict(tasks);
+  const target = issue ? [issue.solo] : tasks;
+  const invalid = target.find(t => t.goal === "full" && !selectedResources(t).length);
+  const route = target.slice(0,4).map((t,i) => `<span>${i ? icon("arrow") : ""}${goalText(t)}</span>`).join("");
+  const more = target.length > 4 ? `<button class="more accent" data-action="all">查看全部 ${target.length} 项</button>` : "";
+  const caption = issue ? issue.text : `本轮顺序 · ${tasks.length} 项任务`;
+  $("#summary").innerHTML = `
+    <div class="sequence" aria-live="polite">
+      <div class="muted">${caption}</div>
+      <div class="route">${!tasks.length ? "先在左侧勾选任务" : invalid ?
+        '<button class="accent" data-action="fix">选择至少一种要打满的资源</button>' : route + more}</div>
+    </div>
+    <button class="action primary start" data-action="run" ${!tasks.length || invalid ? "disabled" : ""}>
+      ${icon("play")}${issue ? "只演示此项" : "开始演示"}
+    </button>`;
+}
+
+function selectBox(key, label, options) {
+  const opts = Object.entries(options).map(([value, name]) =>
+    `<option value="${value}" ${current()[key] === value ? "selected" : ""}>${name}</option>`).join("");
+  return `<div class="select"><select data-field="${key}" aria-label="${label}">${opts}</select>${icon("down")}</div>`;
+}
+function stepper(key, label) {
+  const [min, max, , unit] = fields[key];
+  const val = current()[key];
+  const width = String(max).length * 11 + 12;
+  return `<div class="step">
+    <button data-action="dec" data-key="${key}" aria-label="减少${label}" ${val <= min ? "disabled" : ""}>${icon("minus")}</button>
+    <label class="line"><input type="number" min="${min}" max="${max}" inputmode="numeric" style="width:${width}px" aria-label="${label}" data-field="${key}" value="${val}"><span class="unit">${unit}</span></label>
+    <button data-action="inc" data-key="${key}" aria-label="增加${label}" ${val >= max ? "disabled" : ""}>${icon("plus")}</button>
+  </div>`;
+}
+function field(label, controls, hint = "") {
+  return `<div class="field"><div><div class="key">${label}</div>${hint ? `<p class="desc">${hint}</p>` : ""}</div>${controls}</div>`;
+}
+const numberField = (key, label, hint) => field(label, stepper(key, label), hint);
+const choiceField = (key, label, options, hint) => field(label, selectBox(key, label, options), hint);
+function goalControls(t) {
+  if (t.goal === "count") {
+    return numberField("count", "战斗场数", "刷胜利之星可以先打 2–3 场，打够场数就停。");
+  }
+  if (t.goal === "full") {
+    const ticks = Object.entries(resources).map(([id, name]) =>
+      `<label class="line"><input type="checkbox" data-field="${id}" ${t[id] ? "checked" : ""}>${name}</label>`).join("");
+    return field("目标资源", `<div class="choices">${ticks}</div>`)
+      + choiceField("match", "停止条件", {all: "全部满仓", any: "任一满仓"}, "按回村后的实际库存判断。");
+  }
+  if (t.goal === "event") {
+    return numberField("eventPoints", "活动目标", "以活动页面累计进度为准，需匹配当期活动配置。");
+  }
+  const mode = choiceField("clanMode", "挑战方式", clanModes);
+  if (t.clanMode === "read") return mode + '<p class="desc">只查看任务板，不接取挑战，不开战。</p>';
+  const risk = t.clanMode === "current" ? "只续做当前挑战，不接新任务。" : "首次接取会绑定本期部落，实机自动接取需另行授权。";
+  return mode + choiceField("target", "个人目标", {cap: "本期个人上限", custom: "自定积分"})
+    + (t.target === "custom" ? numberField("points","目标积分") : "") + `<p class="desc">${risk}</p>`;
+}
+function battleEditor(t) {
+  const cards = Object.entries(goals).map(([id, title]) => `
+    <button class="goal" data-action="goal" data-goal="${id}" aria-pressed="${id === t.goal}">
+      <svg class="art" aria-hidden="true" viewBox="0 0 96 80"><use href="#art-${id}"/></svg>
+      <span>${title}</span>${t.goal === id ? `<span class="picked">${icon("check")}</span>` : ""}
+    </button>`).join("");
+  const readOnly = t.goal === "clan" && t.clanMode === "read";
+  const strategy = t.goal !== "event" ? choiceField("style", "进攻方式", styles,
+    t.style === "dragon" ? "实机使用战前判断需要单独授权。" : "") : "";
+  return `<h3>战斗目标</h3><div class="goals" role="group" aria-label="战斗目标">${cards}</div>
+    <div class="goal-data">${goalControls(t)}</div>` + (readOnly ? "" : `
+    ${strategy}
+    <details ${t.expanded ? "open" : ""} id="advanced">
+      <summary>${icon("options")}更多设置${icon("down")}</summary>
+      ${t.goal !== "count" ? numberField("limit", "最多战斗场数") : ""}
+      ${t.goal === "clan" && t.clanMode === "continuous" ? numberField("challenges", "最多接取挑战") : ""}
+      ${numberField("searches", "每场最多搜敌")}
+      ${numberField("minutes", "本项最长运行时间")}
+      <p class="desc">先达到上限会提前停止，目标可能尚未完成。</p>
+    </details>`);
+}
+function renderEditor() {
+  const t = current();
+  if (!t) {
+    $("#editor").innerHTML = '<h1>任务设置</h1><p class="empty">添加任务后，在这里设置目标。</p>';
+    return;
+  }
+  const header = `<div class="line editor-head">
+    <h1>${labels[t.kind]}</h1>
+    ${t.on ? "" : '<span class="muted">未勾选</span><button class="accent" data-action="enable">加入本轮</button>'}
+    <button class="tool center" aria-label="更多任务操作" title="上移、下移、复制或移除" data-action="options">${icon("more")}</button>
+  </div>`;
+  if (t.kind === "battle") {
+    $("#editor").innerHTML = header + battleEditor(t);
+    const advanced = $("#advanced");
+    if (advanced) advanced.ontoggle = () => {
+      if (!advanced.isConnected || t.expanded === advanced.open) return;
+      t.expanded = advanced.open;
+      if (advanced.open) advanced.scrollIntoView({block:"nearest"});
+    };
+    return;
+  }
+  const [lead, head1, text1, head2, text2] = instructions[t.kind];
+  const reward = t.kind === "reward" ? choiceField("reward", "免费档位", {shiny:"闪亮矿石", glowy:"璀璨矿石"}) : "";
+  const info = (title, description) => `<div class="row-detail">${icon("check")}<div><h3>${title}</h3><p class="desc">${description}</p></div></div>`;
+  $("#editor").innerHTML = header + `<p class="info-lead">${lead}</p>` + reward + info(head1,text1) + info(head2,text2)
+    + `<div class="field"><span class="key">本轮执行</span><label class="line tick"><input type="checkbox" data-toggle="${selected}" ${t.on ? "checked" : ""}>${t.on ? "已勾选" : "未勾选"}</label></div>`;
+}
+function render() {
+  const active = document.activeElement;
+  let focusSelector;
+  if (active?.matches("main button, main input, main select, main summary")) {
+    const area = active.closest("section, footer");
+    const attributes = ["action","toggle","i","key","field","goal"].filter(k => k in active.dataset)
+      .map(k => `[data-${k}="${active.dataset[k]}"]`).join("");
+    focusSelector = `.${area.classList[1]} ${active.localName}${attributes}`;
+  }
+  renderQueue();
+  renderEditor();
+  renderSummary();
+  if (focusSelector) $(focusSelector)?.focus({preventScroll: true});
+}
+function saveAndRender() {
+  persist();
+  render();
+}
+
+function show(title, content, closable = true) {
+  sheet.innerHTML = `<div class="spread dialog-head"><h2 id="sheet-title">${title}</h2>${closable ?
+    `<button class="tool center" aria-label="关闭" data-action="close">${icon("close")}</button>` : ""}</div>${content}`;
+  if (!sheet.open) sheet.showModal();
+  sheet.scrollTop = 0;
+}
+function entry(action, title, desc = "", glyph = "", end = "", attr = "") {
+  return `<button class="item" data-action="${action}" ${attr}>${glyph ? icon(glyph) : ""}
+    <span><b>${title}</b>${desc ? `<span class="desc">${desc}</span>` : ""}</span>${end ? icon(end) : ""}</button>`;
+}
+function addDialog() {
+  const row = (k, desc) => entry("insert", labels[k], desc, "", "plus", `data-kind="${k}"`);
+  show("添加任务", row("battle", "指定场数、打满资源、部落竞赛或刷活动")
+    + row("collect","收取采集器里的资源") + row("request","仅在可以免费请求时发送") + row("train","查看当前配兵")
+    + '<h3 class="dialog-group">活动与其他</h3>' + row("reward","只领免费档位") + row("ore","查看三种矿石库存")
+    + row("gift","单独运行，只搜一次、打一场")
+    + '<p class="desc">部落捐兵目前暂停，仍可免费请求增援。</p>');
+}
+function optionsDialog() {
+  const last = plan.tasks.length - 1;
+  show("任务操作", `<p class="desc">${taskName(current())}</p>`
+    + entry("up","上移一位","","move-up","", selected === 0 ? "disabled" : "")
+    + entry("down","下移一位","","move-down","", selected === last ? "disabled" : "")
+    + entry("duplicate","复制任务","","copy")
+    + entry("remove","移出方案","","remove"));
+}
+function plansDialog() {
+  const options = library.plans.map((p,i) => {
+    const line = p.tasks.filter(t => t.on).map(goalText).join(" → ") || "暂未勾选任务";
+    return entry("switch", escapeText(p.name), line, "", library.active === i ? "check" : "next", `data-i="${i}"`);
+  });
+  show("切换方案", `<p class="desc">${saved ? "修改会自动保存在当前浏览器，不影响正式 App。" : "本次修改仅在当前页面有效。"}</p>`
+    + options.join("") + entry("new","新建空白方案","","plus"));
+}
+function nameDialog(blank) {
+  show(blank ? "新建空白方案" : "另存为新方案", `
+    <form id="name-form">
+      <label for="new-name">方案名称</label>
+      <input class="text-input" id="new-name" maxlength="18" placeholder="例如，周末补库" required>
+      <p class="desc">${blank ? "添加要执行的任务，自由安排顺序。" : "保留当前组合，创建一份可以单独编辑的副本。"}</p>
+      <div class="dialog-buttons line"><button type="button" class="action" data-action="close">取消</button>
+      <button type="submit" class="action primary">${blank ? "新建" : "保存方案"}</button></div>
+    </form>`);
+  const input = $("#new-name");
+  input.focus();
+  input.oninput = () => input.setCustomValidity("");
+  $("#name-form").onsubmit = event => {
+    event.preventDefault();
+    const name = input.value.trim();
+    if (!name || library.plans.some(p => p.name === name)) {
+      input.setCustomValidity(name ? "已有同名方案，请换一个名字" : "请填写方案名称");
+      input.reportValidity();
+      return;
+    }
+    library.plans.push({name, tasks: blank ? [] : structuredClone(plan.tasks)});
+    switchPlan(library.plans.length - 1);
+    if (saved) notify(blank ? "已新建空白方案" : "已保存为新方案");
+  };
+}
+function switchPlan(index) {
+  sheet.close();
+  library.active = index;
+  plan = library.plans[index];
+  selected = firstTask();
+  saveAndRender();
+  $(".plans").scrollTop = 0;
+  $("#editor").scrollTop = 0;
+}
+function historyDialog() {
+  const items = history.map(record => `<div class="history">
+    <div class="spread"><b>${escapeText(record.name)} · ${record.status}</b><span class="muted">${record.time}</span></div>
+    <p class="desc">${record.route}</p></div>`).join("");
+  show("演示记录", '<p class="desc">只展示本次打开页面后的预览，不含实际战果。</p>'
+    + (items || '<p class="empty">还没有记录。选好任务后，点击「开始演示」。</p>'));
+}
+function helpDialog() {
+  show("怎么安排今天的任务", `
+    <h3 class="dialog-group">选任务</h3><p>勾选本轮要做的事。点任务名编辑，拖动左侧手柄排序，也可以点「⋯」上移、下移或复制。</p>
+    <h3 class="dialog-group">选目标</h3><p>刷胜利之星可选「指定场数」。想先打竞赛再补库，就添加两个自动战斗，分别选择目标。</p>
+    <h3 class="dialog-group">查看顺序</h3><p>下方会列出勾选的任务。遇到不能合并的任务，可以单独预览，原有组合会保留。</p>
+    <h3 class="dialog-group">离线演示</h3><p>只演示执行顺序，不连接模拟器、不调用模型、不消耗游戏资源。方案仅保存在当前浏览器中。</p>`);
+}
+function stepList(tasks, at = -1) {
+  return `<ol class="demo-steps">${tasks.map((t,i) => `
+    <li class="${i < at ? "done" : i === at ? "now" : ""}">
+      <span class="indicator">${i < at ? icon("check") : i + 1}</span>
+      <div><b>${goalText(t)}</b><p class="desc">${detail(t)}</p></div>
+    </li>`).join("")}</ol>`;
+}
+let demo = null;
+function startDemo() {
+  const tasks = enabled();
+  const issue = conflict(tasks);
+  const list = issue ? [issue.solo] : tasks;
+  if (demo || !list.length || list.some(t => t.goal === "full" && !selectedResources(t).length)) return;
+  demo = {tasks: list, at: 0};
+  show("正在演示", `<p class="desc">仅预览任务顺序，不连接游戏。</p>
+    <progress aria-label="演示进度" value="0" max="${list.length}"></progress>
+    <div id="steps">${stepList(list,0)}</div>
+    <div class="line dialog-buttons"><button class="action" data-action="stop">停止演示</button></div>`, false);
+  demo.timer = setInterval(() => {
+    demo.at++;
+    if (demo.at >= list.length) return finishDemo(false);
+    $("#steps").innerHTML = stepList(list,demo.at);
+    $("progress").value = demo.at;
+    $(".now").scrollIntoView({block:"nearest"});
+  }, 1150);
+}
+function finishDemo(stopped) {
+  if (!demo) return;
+  clearInterval(demo.timer);
+  const {tasks, at} = demo;
+  demo = null;
+  const status = stopped ? "已停止" : "演示完成";
+  history.unshift({name:plan.name, status, time:new Date().toLocaleTimeString("zh-CN"),
+    route:tasks.map(goalText).join(" → ") + (stopped ? `（已预览 ${at} 项）` : "")});
+  show(status, `<p class="desc">已预览 ${at} / ${tasks.length} 项。未连接游戏，没有实际战斗或收益。</p>
+    ${stepList(tasks,at)}<div class="line dialog-buttons">
+      <button class="action primary" data-action="close">返回编排</button>
+    </div>`);
+  $('[data-action="close"].primary').focus({preventScroll:true});
+}
+sheet.addEventListener("cancel", e => {
+  if (demo) {
+    e.preventDefault();
+    finishDemo(true);
+  }
+});
+sheet.addEventListener("click", e => {
+  if (e.target !== sheet || demo) return;
+  const b = sheet.getBoundingClientRect();
+  if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) sheet.close();
+});
+
+function choose(index) {
+  selected = index;
+  render();
+  $("#editor").scrollTop = 0;
+  $(".task.active")?.scrollIntoView({block:"nearest"});
+  if (matchMedia("(max-width:860px)").matches) $("#editor").scrollIntoView({block:"start"});
+}
+function insert(t, index) {
+  sheet.close();
+  plan.tasks.splice(index, 0, t);
+  choose(index);
+  persist();
+}
+function move(from, to) {
+  if (to < 0 || to >= plan.tasks.length || from === to) return;
+  const editing = current();
+  const [moved] = plan.tasks.splice(from,1);
+  plan.tasks.splice(to,0,moved);
+  selected = plan.tasks.indexOf(editing);
+  saveAndRender();
+  queue.children[to].scrollIntoView({block:"nearest"});
+}
+function syncStep(input, onBlur) {
+  const key = input.dataset.field;
+  const value = input.valueAsNumber;
+  const [min, max] = fields[key];
+  if (!Number.isInteger(value) || value < min || value > max) {
+    if (!onBlur) return;
+    input.value = current()[key];
+    notify(`请输入 ${min} 至 ${max} 之间的整数，已保留原值`);
+    return;
+  }
+  current()[key] = value;
+  input.closest(".step").querySelector('[data-action="dec"]').disabled = value === min;
+  input.closest(".step").querySelector('[data-action="inc"]').disabled = value === max;
+  persist();
+  renderQueue();
+  renderSummary();
+}
+$("#editor").addEventListener("input", e => {
+  if (e.target.type === "number") syncStep(e.target, false);
+});
+$("#editor").addEventListener("keydown", e => {
+  if (e.target.type === "number" && e.key === "Enter") e.target.blur();
+});
+document.addEventListener("change", e => {
+  const el = e.target;
+  if (el.hasAttribute("data-toggle")) {
+    plan.tasks[Number(el.dataset.toggle)].on = el.checked;
+  } else if (el.dataset.field) {
+    if (el.type === "number") return syncStep(el,true);
+    current()[el.dataset.field] = el.type === "checkbox" ? el.checked : el.value;
+  } else return;
+  saveAndRender();
+});
+
+document.addEventListener("click", e => {
+  const button = e.target.closest("button[data-action]");
+  if (!button || button.disabled) return;
+  const {action, i, goal, key, kind} = button.dataset;
+  switch (action) {
+    case "home": window.scrollTo({top:0}); return;
+    case "history": return historyDialog();
+    case "help": return helpDialog();
+    case "plans": return plansDialog();
+    case "switch": return switchPlan(Number(i));
+    case "new": return nameDialog(true);
+    case "save": return nameDialog(false);
+    case "add": return addDialog();
+    case "close": return sheet.close();
+    case "options": return optionsDialog();
+    case "run": return startDemo();
+    case "stop": return finishDemo(true);
+    case "all": return show("本轮顺序",stepList(enabled()));
+    case "select": return choose(Number(i));
+    case "fix": return choose(plan.tasks.findIndex(t => t.on && t.goal === "full" && !selectedResources(t).length));
+    case "insert": return insert(task(kind), plan.tasks.length);
+    case "duplicate": return insert(structuredClone(current()), selected + 1);
+    case "up": case "down":
+      sheet.close();
+      return move(selected, selected + (action === "up" ? -1 : 1));
+    case "remove":
+      sheet.close();
+      plan.tasks.splice(selected, 1);
+      selected = Math.max(0, Math.min(selected, plan.tasks.length - 1));
+      break;
+    case "enable": current().on = true; break;
+    case "goal": current().goal = goal; break;
+    case "inc": case "dec": {
+      const [min, max, delta] = fields[key];
+      current()[key] = Math.max(min, Math.min(max, current()[key] + (action === "inc" ? delta : -delta)));
+      break;
+    }
+    default: return;
+  }
+  saveAndRender();
+});
+
+// Keep checkboxes and task selection independent of the drag handle.
+const queue = $("#queue");
+let drag = null;
+queue.addEventListener("pointerdown", e => {
+  const grip = e.target.closest(".grip");
+  if (!grip || !e.isPrimary || e.button !== 0) return;
+  e.preventDefault();
+  const row = grip.closest(".task");
+  const from = Number(row.dataset.index);
+  drag = {id:e.pointerId, from, to:from};
+  queue.setPointerCapture(e.pointerId);
+  row.classList.add("dragging");
+});
+queue.addEventListener("pointermove", e => {
+  if (!drag || drag.id !== e.pointerId) return;
+  const rows = [...queue.querySelectorAll(".task")];
+  let to = 0;
+  rows.forEach((row,i) => {
+    row.classList.remove("drop-before","drop-after");
+    const rect = row.getBoundingClientRect();
+    if (i !== drag.from && e.clientY >= rect.top + rect.height / 2) to++;
+  });
+  drag.to = to;
+  if (to !== drag.from) rows[to].classList.add(to < drag.from ? "drop-before" : "drop-after");
+});
+function drop(e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  const {from,to} = drag;
+  drag = null;
+  if (e.type === "pointerup" && from !== to) move(from,to);
+  else renderQueue();
+}
+queue.addEventListener("pointerup",drop);
+queue.addEventListener("lostpointercapture",drop);
+queue.addEventListener("pointercancel",drop);
+render();
+</script>
+</body>
+</html>

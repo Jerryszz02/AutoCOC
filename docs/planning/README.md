@@ -1,10 +1,12 @@
 # AutoCOC 日常助手规划索引
 
-**[逐日排期](development-roadmap.md)** · [状态机与战斗设计](technical-design.md) · [验收与回退](tool-validation.md)
+**[日常界面与自动启动](task-ui.md)** · **[26 项日常验收表](task-ui-acceptance.md)** · [逐日排期](development-roadmap.md) · [状态机与战斗设计](technical-design.md) · [战斗验收与回退](tool-validation.md)
 
-2026-12-28 · 本地状态机与战前一次规划，方案更新和状态同步 · 项目根目录 `AutoCOC/`。本项目是 Windows 和 MuMu 上的部落冲突日常助手。这里维护需求与计划。已实现行为以同版代码和[开发指南](../developer-guide.md)为准，实机结论以本机对应版本的事件、回执与画面为准。
+2026-12-29 · 日常任务界面、自动启动与量化验收，方案更新和状态同步 · 项目根目录 `AutoCOC/`。本项目是 Windows 和 MuMu 上的部落冲突日常助手。这里维护需求与计划。已实现行为以同版代码和[开发指南](../developer-guide.md)为准，实机结论以本机对应版本的事件、回执与画面为准。
 
 ## 当前安排
+
+**[离线界面样稿](../prototypes/task-ui.html)已认可，正式改版待评审。** 计划在点击「开始本轮」后，按需启动指定 MuMu 和游戏，再完成勾选的日常。先核对[实施计划](task-ui.md)和[量化验收表](task-ui-acceptance.md)。新版桌面实机尚未执行，历史记录不能计为本次通过。
 
 **2026-12-29 限时赠兵走[独立一字划](../event-line.md)。** 额外兵卡按战前配兵与战斗栏的差异识别。饼干皮卡已验证一场，未改普通雷龙预设。下期部落竞赛开放后再验证接取与计分。
 
@@ -16,7 +18,13 @@
 
 **旧版实机已暂停。** 代码基线 `4de3bdb`。截至 12 月 28 日的旧版短测 2/4，首两场已完成投放和回村核账。竞赛读板有记录，真实接取、计分及连续完成仍待验证。旧场不折算为新版成绩。[现有工具说明](../tool-reliability.md)用于核对旧入口，不用于启动新计划。
 
-## 本轮维护记录
+## 2026-12-29 桌面改版规划
+
+- 对照 `main@0962588` 与 [PR #97](https://github.com/Jerryszz02/AutoCOC/pull/97)。复查桌面、方案、队列、设备与会话、固定计划、组合 1.5 和赠兵入口。历史依据包括[固定计划记录](../live-timeline.md)、[赠兵单场](../event-line.md)及本机 `reports/event-farm-20261229/挂机报告.md`。单场入口与外层多轮补库分开验收。
+- 更新本索引和界面计划，新增量化验收表。沿用[自定义日常](custom-daily.md)、[竞赛](clan-games.md)及[按改动选测](tool-validation.md)。未退役文档。检查使用 `python -B <技能目录>/scripts/audit_planning_docs.py --root <项目根目录>`、验收编号与本地链接核对和 `git diff --check`。本轮不改样稿、产品、配置、根说明、开发指南或发布流程。
+- 待确认实施计划和验收规模。实施时再核对本机启动命令、实例占用、当期活动适配、真实机会和可用额度。审批前不接入或开跑。本次不将旧规划中的开机自启和定时调度并入按需启动。
+
+## 2026-12-28 战斗规划维护记录
 
 - 核对 `git status --short --branch`、`git worktree list`、远端默认分支、`git diff --name-only 6005dd0..4de3bdb`。复查页面、公告恢复、混合战斗、模型协议、通用策略及验收代码。旧批证据在本机 `reports/tool-acceptance-20261226/验收报告/`，查最后一次归档及对应事件。历史索引见[进度记录](../PROGRESS.md)。
 - 更新本索引、[实施排期](development-roadmap.md)、[技术设计](technical-design.md)、[验收表](tool-validation.md)。在[工具可靠性](tool-reliability.md)、[异常恢复](exception-recovery.md)、[战斗时序](battle-timing.md)、[雷龙打法](electro-dragon.md)、[日常](custom-daily.md)和[竞赛](clan-games.md)标明新旧范围。首版[单轮方案](STAGED_IMPLEMENTATION_PLAN.md)和[早期试点](PILOT_BATCH_0_1.md)仍为历史。无新增或退役文件。
