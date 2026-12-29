@@ -43,7 +43,27 @@ def display_status(status: str, reason: str = "") -> str:
 
 
 def display_reason(reason: str) -> str:
-    return {"Planning only: no game action or outcome was verified": "预演完成，未操作游戏",
+    if reason.startswith("daily task failed: "):
+        detail = reason.removeprefix("daily task failed: ")
+        task, separator, cause = detail.partition(": ")
+        if separator and task and " " not in task:
+            return f"任务 {task} 已停止，{display_reason(cause)}"
+        return "本轮已停止，" + display_reason(detail)
+    for key, name in (("gold", "金库"), ("elixir", "圣水库"), ("dark_elixir", "黑油库")):
+        if reason == f"{key} storage tooltip/Home navigation could not be verified; detail left untouched":
+            return f"无法核实{name}容量或主村位置，已保留详情页"
+    return {"no_collectibles": "当前没有可收取的资源",
+            "collected_resources": "已收集资源并核实入库",
+            "storage_full": "对应资源仓库已满，未收取",
+            "collected_resources_remaining_storage_full": "已核实入库，其余资源仓库已满",
+            "collection_target_limit": "已达到本次收集次数上限",
+            "collection_postcondition_unverified": "未能同时确认气泡消失和库存增加",
+            "army_recipe_inspected_and_returned_home": "已核对军队并回到主村",
+            "Unconfirmed scout resource reading": "侦察资源读数不一致，未继续投放",
+            "No stable free chest successor": "免费宝箱后续画面无法确认，已停止操作",
+            "Missing, uniform or mismatched game frame": "游戏画面丢失、纯色或尺寸不符",
+            "Previous action unconfirmed. Review single-pending.json": "上轮操作尚未核实，请查看运行记录",
+            "Planning only: no game action or outcome was verified": "预演完成，未操作游戏",
             "dry-run planning complete; real success count remains zero": "离线预演完成，真实成功数为 0",
             "interrupted by user": "已按用户要求停止",
             "interrupted by user before verification completed": "用户停止，当前任务结果尚未核验",

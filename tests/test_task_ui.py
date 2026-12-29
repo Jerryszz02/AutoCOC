@@ -251,3 +251,21 @@ def test_control_enter_must_not_activate_focused_button(window):
     assert w.busy and w.controller.start_job.call_count == 1
     assert w.job.config.routine.tasks[3].goal.battles == 2
     assert w.job.config.runtime.dry_run
+
+
+@pytest.mark.parametrize("reason,text", [
+    ("army_recipe_inspected_and_returned_home", "军队"),
+    ("no_collectibles", "可收取"),
+    ("collected_resources", "入库"),
+    ("storage_full", "已满"),
+    ("daily task failed: first: Unconfirmed scout resource reading", "侦察"),
+    ("daily task failed: first: No stable free chest successor", "免费宝箱"),
+    ("daily task failed: gold storage tooltip/Home navigation could not be verified; detail left untouched",
+     "金库"),
+    ("daily task failed: first: 免费宝箱显示 11,900 黑油可能溢出，未点击继续，请复核", "未点击继续"),
+])
+def test_desktop_explains_observed_game_results(reason, text):
+    from autococ.desktop import display_reason
+    label = display_reason(reason)
+    assert text in label and "daily task failed" not in label
+    assert display_reason("unmapped_reason") == "unmapped_reason"
