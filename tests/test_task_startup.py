@@ -193,7 +193,8 @@ def test_idle_recovery_requires_exact_message_and_permission(tmp_path, monkeypat
     from autococ import recovery
     texts = ["还在吗？", "因为太久没有进行操作，您已断开连接。", "重新载入游戏"]
     rig = Rig(monkeypatch, tmp_path, "village")
-    retry = Mock(return_value=NS(status="succeeded", metrics={}, evidence=[]))
+    monkeypatch.setattr(boot, "verify_reload", Mock(), raising=False)
+    retry = Mock(return_value=NS(status="succeeded", metrics={"retry_actions": 1, "village_verified": True}, evidence=[]))
     monkeypatch.setattr(recovery, "recover_connection", retry)
     def disconnected():
         frame = rig.observe("idle")
@@ -206,6 +207,7 @@ def test_idle_recovery_requires_exact_message_and_permission(tmp_path, monkeypat
     rig.scenes.insert(0, "disconnected")
     rig.execute()
     assert retry.call_count == 1 and rig.tasks == 1 and not rig.commands
+    boot.verify_reload.assert_called_once_with(rig.config, rig.session)
     for permitted, message in [(False, texts[1]), (True, "另一台设备正在连接"), (True, "请登录")]:
         rig.runner.pref = Preferences(game=permitted)
         texts[1] = message
@@ -214,3 +216,27 @@ def test_idle_recovery_requires_exact_message_and_permission(tmp_path, monkeypat
             rig.execute()
     assert retry.call_count == 1
 
+
+@pytest.mark.parametrize("change", ["window", "display", "device", "moving", "old_capture"])
+def test_reload_requires_stable_game_on_the_same_display(tmp_path, monkeypatch, change):
+    from autococ import hybrid_samples_capture
+    binding = ("same", "2", "new-window")
+    fresh = NS(binding=binding, serial=boot.SERIAL)
+    if change == "display":
+        fresh.binding = ("other", "2", "new-window")
+    if change == "device":
+        fresh.serial = "other"
+    reader = NS(serial=boot.SERIAL, binding=("same", "1", "old-window"),
+                _binding=lambda: binding if change != "moving" else ("same", "3", "moved-again"))
+    session = NS(reader=reader, check_device=Mock())
+    if change == "old_capture":
+        session.check_device.side_effect = FlowError("stale session")
+    monkeypatch.setattr(hybrid_samples_capture, "_Reader", lambda _: fresh)
+    if change == "window":
+        boot.verify_reload(None, session)
+        assert reader.binding == binding
+        session.check_device.assert_called_once()
+    else:
+        with pytest.raises(FlowError):
+            boot.verify_reload(None, session)
+        assert reader.binding == ("same", "1", "old-window")

@@ -122,6 +122,25 @@ def idle_dialog(frame):
     return True
 
 
+def verify_reload(config, session):
+    """Only the one verified idle reload may replace the game's window token."""
+    from .hybrid_samples_capture import _Reader
+
+    old = session.reader
+    original = old.binding
+    # A new reader verifies instance, package, exact version, foreground and display.
+    fresh = _Reader(config)
+    if (fresh.serial != SERIAL or old.serial != fresh.serial or original[0] != fresh.binding[0]
+            or old._binding() != fresh.binding):
+        raise FlowError("重连后设备、显示器或游戏窗口不稳定")
+    old.binding = fresh.binding
+    try:
+        session.check_device()
+    except BaseException:
+        old.binding = original
+        raise
+
+
 class Startup:
     def __init__(self, config, pref, stop, notify, started, end):
         self.config, self.pref, self.stop, self.notify = config, pref, stop, notify
@@ -245,8 +264,13 @@ class Startup:
                 result = recover_connection(session, initial_snapshot=frame)
                 self.log["idle_recovery"] = dict(status=result.status, evidence=list(map(str, result.evidence)),
                                                  metrics=result.metrics)
-                if result.status != "succeeded":
+                if (result.status != "succeeded" or result.metrics.get("retry_actions") != 1
+                        or result.metrics.get("village_verified") is not True
+                        or result.metrics.get("gems_delta") not in (None, 0)):
                     raise FlowError("空闲断线未恢复，已停止 " + result.reason)
+                self.left()
+                verify_reload(self.config, session)
+                self.step("重连后再次确认账号与主村")
                 continue
             if frame.scene == "village":
                 if tuple(frame.observations.get("source_resolution", ())) != (2560, 1440):
