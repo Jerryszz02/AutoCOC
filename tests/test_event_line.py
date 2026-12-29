@@ -166,11 +166,12 @@ def test_swipe_is_one_native_action_with_independent_receipts(monkeypatch):
     assert session.tap.call_args.args[1] == [59, 653]
     session.native.deploy_line.assert_called_once_with(816, 220, 368, 556, 4500)
     metrics = dict(deployment=receipt, search_count=1, search_cost_gold=1800, rounds_completed=1,
-                   inventory_reconciled=True, returned_home=True, stars=0, victory=False)
+                   inventory_reconciled=True, returned_home=True, percentage=49, stars=0, victory=False)
     assert line.verified(metrics, 1)
     assert not line.verified(dict(metrics, inventory_reconciled=False), 1)
     for change in (dict(after_count=1), dict(after_frame="scout"), dict(issued_placements=2),
-                   dict(swipe_input=17), dict(deployed_units=29)):
+                   dict(swipe_input=17), dict(deployed_units=29), dict(duration_ms=100),
+                   dict(point=[561, 653])):
         assert not line.verified(dict(metrics, deployment=dict(receipt, **change)), 1)
 
 
@@ -196,3 +197,55 @@ def test_drag_holds_and_releases_on_transport_error(monkeypatch):
         _Renderer.swipe(renderer, 816, 220, 368, 556, 4500, 350)
     sleep.assert_called_once_with(.35)
     renderer.lib.nemu_input_event_finger_touch_up.assert_called_once()
+
+
+@pytest.mark.parametrize("delta,uncertain,expected", [(1800, False, "limited"),
+                                                      (1799, False, "failed"),
+                                                      (1800, True, "failed")])
+def test_absent_bonus_can_only_settle_the_exact_scout_fee(monkeypatch, delta, uncertain, expected):
+    from autococ import combat, single_round
+    plan = read_plan(ROOT/"routine.event-line.toml")
+    base = load_config(ROOT/"config.example.toml")
+    config = prepare_queue(replace(base, runtime=replace(base.runtime, dry_run=True), routine=plan))
+    runner = queue_runner(config, None, "dry-run")
+    task, = plan.tasks
+    runner.initial = runner.balance = dict(gold=9000, elixir=7000, dark_elixir=420, gems=20)
+    s = SimpleNamespace(config=replace(config, battle=replace(config.battle, strategy=task.strategy,
+                        resource_filter=task.resource_filter)), single_round=True, live_timeline=True,
+                        verified_home=True, client_version="19.32.21", client_version_code=190032022,
+                        searches_left=1, native=Mock(), check_device=Mock(), event=Mock(), pending=Mock(),
+                        click=Mock(), validate_price=Mock(), _uncertain_input=uncertain,
+                        hybrid_previous_scout=None, last_snapshot=None)
+    initial = SceneSnapshot("village", 1., Path("initial"), dict(resources=runner.initial,
+                            resource_source="village_inventory"))
+    final = replace(initial, screenshot_path=Path("final"), observations=dict(initial.observations,
+                    resources=dict(runner.initial, gold=9000-delta)))
+    scout = SceneSnapshot("enemy_village", 1., Path("scout"), dict(resources={}))
+    menu = SceneSnapshot("search", 1., Path("menu"), dict(search_cost_gold=1800))
+    army = SceneSnapshot("training", 1., Path("army"))
+    s.wait_for = Mock(side_effect=[menu, army, final])
+    s.observe = Mock(return_value=replace(scout, screenshot_path=Path("exit")))
+
+    def reserve(amount, total):
+        assert (amount, total, s.searches_left) == (1800, 0, 1)
+        s.searches_left = 0
+        s.pending.action = "battle"
+
+    def home(session):
+        session.last_snapshot = initial if session.searches_left else final
+        return session.last_snapshot
+
+    s.reserve_search = reserve
+    monkeypatch.setattr(single_round, "inventory", lambda f: f.observations["resources"])
+    monkeypatch.setattr(single_round, "return_to_village", home)
+    monkeypatch.setattr(combat, "return_to_village", home)
+    monkeypatch.setattr(single_round, "verify_army", lambda *_: (army, dict(troops_full=True,
+                        recipe=dict(manifest={}))))
+    monkeypatch.setattr(combat, "_next_candidate", lambda *_: scout)
+    monkeypatch.setattr(line, "deploy", Mock(side_effect=DeploymentError("no gift", partial_receipt=dict(
+        attempted_placements=0, issued_placements=0, deployed_units=0, offensive_actions=0))))
+    result = runner._handler("battle")(s)
+    assert result.status == expected and not runner.summary["core_complete"]
+    assert s.pending.confirm.call_count == int(expected == "limited")
+    assert [c.args[1] for c in s.click.call_args_list] == ["attack", "find_match_regular", "attack", "end_battle"]
+    s.native.deploy_line.assert_not_called()

@@ -319,6 +319,14 @@ def _print_run(stats: RunStats) -> int:
             print(preview(plan))
     if stats.profile == "daily":
         for result in stats.task_results:
+            if result.metrics.get("strategy") == "event_line":
+                m = result.metrics
+                d = m.get("deployment") or {}
+                if result.status == "succeeded" and d.get("verified") and m.get("inventory_reconciled"):
+                    print(f"活动赠兵投放 {d['deployed_units']}/{d['before_count']}，"
+                          f"摧毁 {m['percentage']}%，{m['stars']} 星，已回村核账")
+                else:
+                    print("活动赠兵未完成核验 · " + (m.get("deployment_error") or result.reason))
             if receipt := games_receipt(result.metrics):
                 print(f"部落竞赛 · {result.reason} · {receipt}")
         print(f"Battles completed: {stats.battles_completed}; won: {stats.battles_won}; goals completed: {stats.goals_completed}")

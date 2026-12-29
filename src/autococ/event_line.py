@@ -213,7 +213,7 @@ def _execute(session, scout, previous, screened_at, log):
 
     # One gesture only. A residual or unreadable stack is evidence of an
     # incomplete deployment, never permission to repeat it.
-    for attempt in range(3):
+    for _ in range(3):
         time.sleep(.35)
         after, image = _read_hud(session, log, "remaining", "battle")
         require(same_face(face, image, stack.x), "Extra troop portrait lost after swipe")
@@ -250,7 +250,8 @@ def deploy(session, scout, previous, *, screened_at):
 def verified(metrics, max_searches):
     d = metrics.get("deployment") or {}
     frames = [d.get(k+"_frame") for k in ("before", "zoom", "selected", "after")]
-    return (max_searches == metrics.get("search_count") == metrics.get("rounds_completed") == 1
+    return (type(metrics.get("percentage")) is int and 0 <= metrics["percentage"] <= 100
+            and max_searches == metrics.get("search_count") == metrics.get("rounds_completed") == 1
             and metrics.get("search_cost_gold") == PRICE and metrics.get("returned_home") is True
             and metrics.get("inventory_reconciled") is True and type(metrics.get("stars")) is int
             and 0 <= metrics["stars"] <= 3 and metrics.get("victory") is (metrics["stars"] > 0)
@@ -259,5 +260,8 @@ def verified(metrics, max_searches):
             and d.get("attempted_placements") == d.get("issued_placements") == 1
             and type(d.get("select_input")) is int and d.get("swipe_input") == d["select_input"] + 1
             and type(d.get("before_count")) is int and d["before_count"] == d.get("deployed_units") > 0
-            and d.get("after_count") == 0 and all(frames) and len(set(frames)) == 4
+            and type(d.get("after_count")) is int and d["after_count"] == 0
+            and d.get("point") in [[x, 653] for x in CENTRES]
+            and d.get("duration_ms") == Stack(d["point"][0], d["before_count"]).duration
+            and all(frames) and len(set(frames)) == 4
             and all(p in d.get("evidence", ()) for p in frames))

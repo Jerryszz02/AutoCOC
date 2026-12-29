@@ -625,7 +625,9 @@ def run_battle(session: GameSession) -> TaskResult:
                     metrics["deployment_recovery_error"] = str(recovery_error)
                     raise exc
                 if metrics.get("returned_home") is True:
-                    if (hybrid and exc.partial_receipt.get("retryable") is True
+                    no_event_swipe = (event_line and attempted == issued == units == offensive == 0
+                                      and not session._uncertain_input)
+                    if ((no_event_swipe or hybrid and exc.partial_receipt.get("retryable") is True)
                             and len(searches) >= session.config.battle.max_searches):
                         # No field input. The daily wrapper independently checks
                         # the exact paid search delta before clearing its marker.
