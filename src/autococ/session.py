@@ -26,6 +26,10 @@ from .scene import SceneSnapshot
 from .vision import ScreenshotRecognizer
 
 
+class BlackFrame(FlowError):
+    """Exact black pixels at the pinned size, never evidence for an action."""
+
+
 def issue_swipe(session, operation, start, end, duration, *, reserve=False):
     """Use the same input journal for special-purpose navigation gestures."""
     owner = getattr(session, "_session", session)
@@ -307,7 +311,9 @@ class GameSession:
             pixels = read_frame(path)
             if (pixels is None or pixels.shape[:2] != (1440, 2560)
                     or cv2.meanStdDev(pixels[::16, ::16])[1].max() < 3):
-                raise FlowError("Missing, uniform or mismatched game frame")
+                error = BlackFrame if (pixels is not None and pixels.shape[:2] == (1440, 2560)
+                                       and not pixels.any()) else FlowError
+                raise error("Missing, uniform or mismatched game frame")
             signature = hashlib.sha256(pixels[::8, ::8].tobytes()).digest()
             repeated = signature == getattr(self, "_last_signature", None)
             self._last_signature = signature

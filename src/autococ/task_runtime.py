@@ -209,7 +209,11 @@ class DesktopRun:
         adb = startup.connect()
         session = connect(config, adb, serial, directory, reference=self.reference, **kwargs)
         try:
-            startup.confirm(session, self.expected)
+            session.startup_wait = startup.wait
+            try:
+                startup.confirm(session, self.expected)
+            finally:
+                session.startup_wait = None
             session.desktop_allowance = self.allowance or OfflineAllowance()
             if self.pref.free_only:
                 def reject(*args):

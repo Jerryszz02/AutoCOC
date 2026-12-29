@@ -240,3 +240,52 @@ def test_reload_requires_stable_game_on_the_same_display(tmp_path, monkeypatch, 
         with pytest.raises(FlowError):
             boot.verify_reload(None, session)
         assert reader.binding == ("same", "1", "old-window")
+
+
+@pytest.mark.parametrize("label,starting,home,pixel,retries", [
+    ("recovery-after", True, False, 0, 3), ("desktop-ready", True, False, 0, 3),
+    ("recovery-after", True, False, 1, 0), ("recovery-after", False, False, 0, 0),
+    ("desktop-ready", True, True, 0, 0), ("battle", True, False, 0, 0),
+])
+def test_startup_black_transition_is_never_a_usable_frame(tmp_path, monkeypatch, label, starting, home,
+                                                          pixel, retries):
+    import numpy as np
+    from autococ import images
+    from autococ.live_acceptance import LiveSession
+    rig = Rig(monkeypatch, tmp_path, "village")
+    capture = Mock()
+    capture.capture_screenshot_artifact.return_value = NS(width=2560, height=1440)
+    pixels = np.full((1440, 2560, 3), pixel, dtype=np.uint8)
+    monkeypatch.setattr(images, "read_frame", lambda path: pixels)
+    s = LiveSession(rig.config, capture, Mock(), tmp_path)
+    s._binding, s.verified_home = True, home
+    s.check_deadline = Mock()
+    wait = Mock()
+    if starting:
+        s.startup_wait = wait
+    with pytest.raises(FlowError, match="uniform"):
+        s.observe(label)
+    assert wait.call_count == retries
+    assert s.frame_number == retries + 1 and s.last_snapshot is None and s.action_count == 0
+    assert not s.recognizer.recognize.called
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_startup_rechecks_after_black_or_stops(monkeypatch, tmp_path, cancel):
+    from autococ.live_acceptance import LiveSession
+    from autococ.session import BlackFrame
+    from autococ.single_round import RoundSession
+
+    rig = Rig(monkeypatch, tmp_path, "village")
+    s = LiveSession(rig.config, Mock(), Mock(), tmp_path)
+    s.startup_wait = Mock(side_effect=StopRequested() if cancel else None)
+    good = NS(scene="starting")
+    observe = Mock(side_effect=[BlackFrame("uniform"), good])
+    monkeypatch.setattr(RoundSession, "observe", observe)
+    if cancel:
+        with pytest.raises(StopRequested):
+            s.observe("recovery-after")
+    else:
+        assert s.observe("recovery-after") is good
+    assert observe.call_count == (1 if cancel else 2)
+    assert s.startup_wait.call_count == 1 and s.action_count == 0

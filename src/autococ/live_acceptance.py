@@ -10,6 +10,7 @@ from .clan_games_navigation import Navigator
 from .hybrid_samples_capture import _Reader
 from .local_navigation import Layout, Navigation, recognize
 from .queue_lock import live_guard
+from .session import BlackFrame
 from .single_round import RoundSession, preset, inventory, verify_army
 from .tool_campaign import TrialSession, account, reference_home
 
@@ -25,7 +26,20 @@ class LiveSession(RoundSession):
         require(False, reason)
 
     def observe(self, *args, **kwargs):
-        frame = super().observe(*args, **kwargs)
+        label = args[0] if args else kwargs.get("label")
+        wait = getattr(self, "startup_wait", None)
+        retries = 0
+        while True:
+            try:
+                frame = super().observe(*args, **kwargs)
+                break
+            except BlackFrame:
+                if (not wait or retries >= 3 or getattr(self, "verified_home", False)
+                        or label not in ("desktop-ready", "recovery-after") or kwargs.get("purpose", "full") != "full"):
+                    raise
+                retries += 1
+                self.event("startup_black_frame", label=label, attempt=retries)
+                wait()
         if frame.scene == "village":
             account(frame, self.reference)
             self.verified_home = True
