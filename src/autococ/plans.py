@@ -152,7 +152,7 @@ def preview(plan, ai=None, *, max_runs=None):
             if t.goal.target is not None:
                 lines.append(f"       单条挑战目标 {t.goal.target}")
         if supports_hybrid_battle(t):
-            strategy = HYBRID_LABEL if t.strategy == HYBRID else "单边投放"
+            strategy = {HYBRID: HYBRID_LABEL, "event_line": "活动赠兵一字划"}.get(t.strategy, "单边投放")
             lines.append(f"       {strategy} · 上限 {t.max_battles} 场 / {t.max_duration_sec / 60:g} 分钟"
                          f" · 每场最多 {min(cap, t.max_searches)} 次搜敌")
             lines.append("       达标结束整轮" if t.stop_on_goal else "       达标并安全回村后继续下一项")

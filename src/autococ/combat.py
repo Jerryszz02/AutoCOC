@@ -67,10 +67,11 @@ def run_battle(session: GameSession) -> TaskResult:
     settlement_error: str | None = None
     vision_mode = bool(getattr(session.config, "vision_agent", None) and session.config.vision_agent.enabled)
     hybrid = session.config.battle.strategy == "edrag_hybrid"
+    event_line = session.config.battle.strategy == "event_line"
     timeline = hybrid and getattr(session, "live_timeline", False) is True
     custom_mode = bool(session.config.battle.strategy_file)
     natural_end = getattr(session, "allow_scout_exit", True) is False
-    line_mode = hybrid or vision_mode or custom_mode or is_line_strategy(session.config.battle.strategy)
+    line_mode = event_line or hybrid or vision_mode or custom_mode or is_line_strategy(session.config.battle.strategy)
     # Freeze the opt-in skill choice before any search or deployment input.
     hero_skill_id = getattr(session.config.battle, "post_deployment_hero_skill", "")
     hero_skill_delay = getattr(session.config.battle, "hero_skill_delay_sec", 20)
@@ -111,6 +112,9 @@ def run_battle(session: GameSession) -> TaskResult:
             callback(phase)
     metrics["strategy"] = session.config.battle.strategy
     try:
+        if event_line:
+            from .event_line import check_profile, deploy as deploy_event_line
+            check_profile(session)
         if hybrid:
             from .hybrid_battle import deploy_hybrid, preview_input, retry_preview
             if timeline:
@@ -456,7 +460,9 @@ def run_battle(session: GameSession) -> TaskResult:
         try:
             if cached_deployment_error is not None:
                 raise cached_deployment_error
-            if hybrid:
+            if event_line:
+                deployed = deploy_event_line(session, scout, session.hybrid_previous_scout, screened_at=screened_at)
+            elif hybrid:
                 if cached_deployment is None:
                     raise FlowError("Missing hybrid deployment receipt")
                 deployed = cached_deployment
@@ -1340,7 +1346,7 @@ def _wait_for_clear_scout(session: GameSession, snapshot: SceneSnapshot, deadlin
                 session.event("missing_stack_reread", attempt=toolbar_rereads,
                               frame=str(snapshot.screenshot_path))
         if ready:
-            if getattr(getattr(session.config, "battle", None), "strategy", None) == "edrag_hybrid":
+            if getattr(getattr(session.config, "battle", None), "strategy", None) in ("edrag_hybrid", "event_line"):
                 session.hybrid_previous_scout = previous_clear
             return snapshot
         previous_clear = None if cloud["obscured"] or disputed else snapshot

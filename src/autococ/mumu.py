@@ -163,6 +163,10 @@ class MuMuClient:
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> None:
         self._request("swipe", x1, y1, x2, y2, duration_ms)
 
+    def deploy_line(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> None:
+        # Dwell before moving so the game starts deploying instead of panning.
+        self._request("swipe", x1, y1, x2, y2, duration_ms, 350)
+
     def back(self) -> None:
         self._request("back")
 
@@ -284,15 +288,20 @@ class _Renderer:
             self.checked(self.lib.nemu_input_event_finger_touch_up(self.handle, self.display, 1))
         return {}
 
-    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> dict:
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int, hold_ms: int = 0) -> dict:
         self.check_display()
         self.point(x1, y1)
         self.point(x2, y2)
         if type(duration_ms) is not int or not 1 <= duration_ms <= 5000:
             raise FlowError("Native swipe duration must be between 1 and 5000 ms")
-        started, duration = time.monotonic(), duration_ms / 1000
+        if type(hold_ms) is not int or hold_ms not in (0, 350):
+            raise FlowError("Invalid native swipe hold")
+        duration = duration_ms / 1000
         try:
             self.down(x1, y1)
+            if hold_ms:
+                time.sleep(hold_ms / 1000)
+            started = time.monotonic()
             while (elapsed := time.monotonic() - started) < duration:
                 fraction = elapsed / duration
                 self.down(round(x1 + (x2-x1) * fraction), round(y1 + (y2-y1) * fraction))

@@ -276,6 +276,10 @@ def prepare_queue(config):
                     t.games_mode in {"accept_one", "continuous"} for t in active):
                 raise ConfigError("自动接取需要在主配置显式启用 hybrid_ai.activity_enabled")
     safe = preset(config)
+    if any(t.strategy == "event_line" for t in active):
+        return replace(safe, routine=routine, battle=replace(safe.battle, strategy_file="", max_searches=1),
+                       hybrid_ai=replace(safe.hybrid_ai, battle_enabled=False, activity_enabled=False),
+                       stop=replace(safe.stop, max_duration_sec=routine.max_duration_sec))
     tasks = []
     for t in routine.tasks:
         if t.enabled and (t.kind == "resources" or t.games_mode):
@@ -318,6 +322,9 @@ class SingleRunner(FlowRunner):
 
     def __init__(self, config, adb, serial, *, recovery=False, **kwargs):
         super().__init__(config, adb, serial, session_factory=RoundSession.connect, **kwargs)
+        if config.routine and any(t.enabled and t.strategy == "event_line" for t in config.routine.tasks):
+            from .live_acceptance import connect
+            self.session_factory = connect
         from .overlay import Recovery
         self.recovery = Recovery(enabled=recovery and not config.runtime.dry_run)
         self.balance = None
@@ -355,6 +362,8 @@ class SingleRunner(FlowRunner):
                     session.pending.check()
                     before_searches = session.searches_left
                     verifier = verified_battle
+                    if session.config.battle.strategy == "event_line":
+                        from .event_line import verified as verifier
                     if session.config.battle.strategy == "edrag_hybrid":
                         from .hybrid_battle import verified_hybrid_battle
                         verifier = verified_hybrid_battle

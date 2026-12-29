@@ -1,0 +1,21 @@
+# 战斗栏额外赠兵，保持当前常规配兵。每次只搜第一个对手。
+[routine]
+name = "活动赠兵一字划"
+version = 1
+max_searches = 1
+max_gold = 1800
+max_duration_sec = 900
+
+[[routine.tasks]]
+id = "event_line"
+kind = "resources"
+strategy = "event_line"
+max_battles = 1
+max_searches = 1
+max_duration_sec = 800
+
+[routine.tasks.resource_filter]
+enabled = false
+
+[routine.tasks.goal]
+battles = 1
