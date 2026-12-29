@@ -16,6 +16,7 @@ from .errors import AutoCOCError, ConfigError
 from .plans import ACCEPT_RISK, NAMES, read_plan, target_text
 from .routine_config import BATTLE_KINDS, RoutineConfig
 from .task_editor import Editor, STYLES, title
+from .task_ledger import cost_summary
 from .task_plans import Library, Preferences, enabled, issues, model_summary, new_task, searches, short_goal
 from .task_runtime import TaskController, ToolsController, executor, freeze, progress_totals
 from .task_widgets import (BG, BLUE, ICONS, INK, LINE, MUTED, PAPER, SOFT, WARN, Card, Scroll,
@@ -652,6 +653,8 @@ class TaskWindow(Editor):
             details.configure(state="normal")
             details.delete("1.0", "end")
             details.insert("1.0", report_text(data))
+            if usage := cost_summary(info):
+                details.insert("end", "\n\n" + usage)
             if info.get("previous"):
                 details.insert("end", "\n\n本轮已核验的前序子轮\n" +
                                "\n".join(r["run"] for r in info["previous"]))
@@ -736,6 +739,9 @@ class TaskWindow(Editor):
             label(line, f"{key}   {value}      ", size=18, bold=True)
         self.note("    ".join(f"{v}净增   {self.net[k]:+,}" if k in self.net else f"{v}净增   —"
                             for k, v in NAMES.items()))
+        if not self.busy and self.result:
+            if usage := cost_summary(self.result["provenance"].get("desktop", {})):
+                self.note(usage)
         divider(self.fields, 9)
         for note in self.step_notes[-7:]:
             self.note(note)

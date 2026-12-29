@@ -22,7 +22,7 @@ from .queue_lock import live_guard
 from .reporting import RunStats, TaskResult, summarize_run, write_report
 from .routine_config import GoalConfig
 from .single_round import SingleRunner, PRICE, prepare_queue
-from .task_ledger import Allowance, Checkpoint, OfflineAllowance, balance, file_hash
+from .task_ledger import Allowance, Checkpoint, OfflineAllowance, balance, file_hash, search_ledger
 from .task_plans import Preferences, digest, enabled, issues, packed, searches
 from .task_startup import Startup, SERIAL, account_reference, available, awake, check_maa
 
@@ -257,6 +257,11 @@ class DesktopRun:
                             (Path.home() / ".autococ/single-pending.json").exists())
         if session is not None:
             self.receipt["remaining_searches"] = getattr(session, "searches_left", 0)
+            if not self.job.config.runtime.dry_run:
+                try:
+                    self.receipt["search_ledger"] = search_ledger(stats)
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                    self.receipt["search_ledger"] = {"error": "incomplete_input_journal"}
 
     def run(self, config, logger):
         folder = config.runtime.report_dir

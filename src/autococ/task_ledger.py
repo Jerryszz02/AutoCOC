@@ -84,6 +84,85 @@ class Allowance:
             return number
 
 
+def search_ledger(stats):
+    """Keep reservations distinct from taps and balance-confirmed search fees.
+
+    A paid search can fail before the scout becomes a candidate. Its task metrics
+    then have no confirmed price. The original input journal still owns that fee.
+    """
+    from collections import Counter, defaultdict
+    from .single_round import PRICE
+
+    searches, calls = {}, defaultdict(list)
+    duplicates = set()
+    if stats.events_path:
+        with Path(stats.events_path).open("rb") as stream:
+            for line in stream:
+                if not any(k in line for k in (b'"search_reserved"', b'"input_prepared"',
+                                                 b'"input_returned"', b'"input_unknown"')):
+                    continue
+                row = json.loads(line)
+                if row["run"] != stats.run_id:
+                    continue
+                key = row["battle_id"], row["frame_number"]
+                if row["kind"] == "search_reserved":
+                    if row["cost"] != PRICE or not key[0] or type(key[1]) is not int:
+                        raise ValueError("无效的搜敌预留")
+                    if key in searches:
+                        duplicates.add(key)
+                    else:
+                        searches[key] = dict(battle_id=key[0], frame=key[1], input_id=None,
+                                             cost=PRICE, acknowledged=False, settled=False)
+                elif key in searches and row["kind"] in ("input_prepared", "input_returned", "input_unknown"):
+                    calls[key].append(row)
+    for key, entry in searches.items():
+        if key in duplicates or len(calls[key]) != 2:
+            continue
+        a, b = calls[key]
+        if (a["kind"] == "input_prepared" and b["kind"] == "input_returned"
+                and a["operation"] == b["operation"] == "tap" and b["simulated"] is False
+                and type(a["input_id"]) is int and a["input_id"] > 0 and a["point"]
+                and all(a[k] == b[k] for k in ("input_id", "point", "display"))):
+            entry.update(input_id=b["input_id"], acknowledged=True)
+    entries = list(searches.values())
+    ids = Counter(e["input_id"] for e in entries)
+    for e in entries:
+        if ids[e["input_id"]] > 1:
+            e["acknowledged"] = False
+    for task in stats.task_results:
+        m = task.metrics
+        if (task.status != "succeeded" or m.get("receipt_kind") != "battle"
+                or not m.get("inventory_reconciled") or not m.get("returned_home")):
+            continue
+        paid = [e for e in entries if e["battle_id"] == m["battle_id"]]
+        if (paid and len(paid) == m.get("search_count") and all(e["acknowledged"] for e in paid)
+                and len(paid) * PRICE == m.get("search_cost_gold") == m.get("confirmed_search_cost_gold")):
+            for entry in paid:
+                entry["settled"] = True
+    settled = sum(e["cost"] for e in entries if e["settled"])
+    reserved = len(entries) * PRICE
+    return dict(entries=entries, reserved_gold=reserved, settled_gold=settled, review_gold=reserved-settled)
+
+
+def cost_summary(receipt):
+    ledger = receipt.get("search_ledger")
+    if ledger is None:
+        return ""
+    if "error" in ledger:
+        return "搜敌流水不完整，请复核原始记录"
+    previous = sum(p["gold"] for p in receipt.get("previous", ()))
+    amount = previous + ledger["reserved_gold"]
+    held = sum((Decimal(r["amount"]) for r in receipt.get("holds", ())), Decimal(0))
+    if not amount and not held:
+        return ""
+    text = f"搜敌预留 {amount:,} 金币，已核账 {previous+ledger['settled_gold']:,}"
+    if ledger["review_gold"]:
+        text += f"，待核对 {ledger['review_gold']:,}"
+    if held:
+        text += f"  ·  DeepSeek 预占 {held:.2f} 元"
+    return text
+
+
 def file_hash(path):
     return sha256(path.read_bytes()).hexdigest()
 
