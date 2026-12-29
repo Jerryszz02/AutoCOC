@@ -52,7 +52,9 @@ def display_reason(reason: str) -> str:
     for key, name in (("gold", "金库"), ("elixir", "圣水库"), ("dark_elixir", "黑油库")):
         if reason == f"{key} storage tooltip/Home navigation could not be verified; detail left untouched":
             return f"无法核实{name}容量或主村位置，已保留详情页"
-    return {"Unit placement consumption could not be verified": "无法确认实际下兵数量，已停止投放，未补点",
+    return {"Collection requires a recognized village, observed disconnected":
+                "收集时连接中断，库存未核实。请先复核报告，勿重复收取",
+            "Unit placement consumption could not be verified": "无法确认实际下兵数量，已停止投放，未补点",
             "Pair placement selection not verified": "首次投放后未确认原兵种仍选中，已停止投放",
             "Pair placement count changed unexpectedly": "首次投放后余兵数异常，已停止投放",
             "Pair placement consumption unconfirmed": "首次投放后未确认余兵，已停止投放，未补点",

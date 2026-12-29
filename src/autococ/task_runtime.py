@@ -223,6 +223,7 @@ class DesktopRun:
             finally:
                 session.startup_wait = None
             session.desktop_allowance = self.allowance or OfflineAllowance()
+            session.collection_guard = session.pending
             session.allow_free_overflow = self.job.free_overflow is True
             if self.receipt['search_cap'] == 0:
                 def reject(*args):

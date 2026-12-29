@@ -81,6 +81,37 @@ class VillageTests(unittest.TestCase):
         self.assertEqual(session.taps[1], (Path("frame-2.png"), (520, 300)))
         self.assertEqual(result.metrics["collected_elixir"], 40)
 
+    def test_desktop_disconnect_preserves_unconfirmed_collection_without_credit(self):
+        from autococ.single_round import PendingAction
+        with TemporaryDirectory() as td:
+            marker = Path(td) / "pending.json"
+            session = FakeSession([frame(0, [bubble("dark_elixir")]), frame(1, dark_elixir=72),
+                                   frame(2, dark_elixir=74), frame(3, scene="disconnected")])
+            session.collection_guard = PendingAction(marker, "first")
+            result = collect_resources(session)
+            self.assertEqual(result.status, "failed")
+            self.assertEqual(result.metrics["collected_dark_elixir"], 0)
+            self.assertEqual(len(session.taps), 1)
+            self.assertTrue(marker.exists())
+            fresh = FakeSession([frame(4, [bubble("dark_elixir")])])
+            fresh.collection_guard = PendingAction(marker, "other")
+            self.assertEqual(collect_resources(fresh).status, "failed")
+            self.assertFalse(fresh.taps)
+
+    def test_desktop_multiple_bubbles_share_one_marker_until_home_confirmation(self):
+        from autococ.single_round import PendingAction
+        with TemporaryDirectory() as td:
+            marker = Path(td) / "pending.json"
+            session = FakeSession([frame(0, [bubble()]), frame(1, [bubble("elixir", 520)], gold=150),
+                                   frame(2, [bubble("elixir", 520)], gold=150),
+                                   frame(3, gold=150, elixir=240), frame(4, gold=150, elixir=240)])
+            session.collection_guard = PendingAction(marker, "batch")
+            self.assertEqual(collect_resources(session).status, "succeeded")
+            self.assertEqual(len(session.taps), 2)
+            self.assertTrue(marker.exists())
+            session.collection_guard.confirm("collect")
+            self.assertFalse(marker.exists())
+
     def test_unchanged_screenshots_never_report_success(self) -> None:
         session = FakeSession([frame(index, [bubble()]) for index in range(4)])
         result = collect_resources(session)

@@ -82,6 +82,14 @@ def collect_resources(session: GameSession) -> TaskResult:
 
             target = available[0]
             before, before_inventory = current, inventory
+            guard = getattr(session, "collection_guard", None)
+            if guard is not None:
+                # SingleRunner clears this only after all deltas and Home have
+                # been verified. Never start replay after a disconnect mid-tap.
+                if attempted_targets:
+                    guard._check_owner("collect")
+                else:
+                    guard.begin("collect")
             attempted_targets += 1
             session.tap(before, target["point"], reason=f"Collect {target['resource']} bubble: {target['template']}")
             settled_inventory: dict[str, int] | None = None
