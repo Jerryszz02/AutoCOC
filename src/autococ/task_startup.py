@@ -105,6 +105,23 @@ def focused(text):
     return name[1] if name else None
 
 
+def idle_dialog(frame):
+    if frame.scene != "disconnected":
+        return False
+    rows = frame.observations.get("ocr") or []
+    if any(w in str(r.get("text", "")) for w in
+           ("登录", "另一台", "其他设备", "购买", "支付", "更新", "切换", "账号", "帐号") for r in rows):
+        return False
+    for text, low, high in (("还在吗？", 275, 330), ("因为太久没有进行操作，您已断开连接。", 325, 375),
+                            ("重新载入游戏", 380, 460)):
+        valid = [r for r in rows if r.get("text") == text and r.get("confidence", 0) >= .85
+                 and len(r.get("bbox", ())) == 4 and 305 <= r["bbox"][0] < r["bbox"][2] <= 975
+                 and low <= r["bbox"][1] < r["bbox"][3] <= high]
+        if len(valid) != 1:
+            return False
+    return True
+
+
 class Startup:
     def __init__(self, config, pref, stop, notify, started, end):
         self.config, self.pref, self.stop, self.notify = config, pref, stop, notify
@@ -211,8 +228,9 @@ class Startup:
         return adb
 
     def confirm(self, session, expected=None):
-        """Observe only. No recovery, Back, popup click or other input before identity."""
+        """Allow one known idle reconnect. Never issue task input before the HUD check."""
         first = None
+        reconnected = False
         session.deadline = min(self.end, session.deadline)
         session.task_deadline = min(session.deadline, self.deadline)
         while True:
@@ -220,6 +238,16 @@ class Startup:
             session.check_device()
             frame = session.observe("desktop-ready")
             self.left()
+            if self.pref.game and not reconnected and first is None and idle_dialog(frame):
+                from .recovery import recover_connection
+                reconnected = True
+                self.step("游戏空闲断线，正在恢复连接")
+                result = recover_connection(session, initial_snapshot=frame)
+                self.log["idle_recovery"] = dict(status=result.status, evidence=list(map(str, result.evidence)),
+                                                 metrics=result.metrics)
+                if result.status != "succeeded":
+                    raise FlowError("空闲断线未恢复，已停止 " + result.reason)
+                continue
             if frame.scene == "village":
                 if tuple(frame.observations.get("source_resolution", ())) != (2560, 1440):
                     raise FlowError("主村画面尺寸不匹配")

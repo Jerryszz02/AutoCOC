@@ -187,3 +187,30 @@ def test_maa_window_and_unknown_device():
         boot.state({"error_code": 0, "index": 1})
     with pytest.raises(FlowError):
         boot.focused("mCurrentFocus=Window{abc u0 unrelated/A}")
+
+
+def test_idle_recovery_requires_exact_message_and_permission(tmp_path, monkeypatch):
+    from autococ import recovery
+    texts = ["还在吗？", "因为太久没有进行操作，您已断开连接。", "重新载入游戏"]
+    rig = Rig(monkeypatch, tmp_path, "village")
+    retry = Mock(return_value=NS(status="succeeded", metrics={}, evidence=[]))
+    monkeypatch.setattr(recovery, "recover_connection", retry)
+    def disconnected():
+        frame = rig.observe("idle")
+        frame.observations["ocr"] = [dict(text=t, confidence=.97, bbox=[330, y, 500, y+26])
+                                     for t, y in zip(texts, (292, 333, 407))]
+        return frame
+    def observe(label):
+        return disconnected() if rig.scenes[0] == "disconnected" else rig.observe(label)
+    rig.session.observe = observe
+    rig.scenes.insert(0, "disconnected")
+    rig.execute()
+    assert retry.call_count == 1 and rig.tasks == 1 and not rig.commands
+    for permitted, message in [(False, texts[1]), (True, "另一台设备正在连接"), (True, "请登录")]:
+        rig.runner.pref = Preferences(game=permitted)
+        texts[1] = message
+        rig.scenes = ["disconnected"]
+        with pytest.raises(FlowError):
+            rig.execute()
+    assert retry.call_count == 1
+
