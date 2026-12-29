@@ -158,6 +158,8 @@ class Editor:
             label(box, Path(value).name[-28:], color=MUTED, size=13, side="right")
 
     def draw_editor(self, reset=True):
+        self.showing_progress = False
+        self.more_box = None
         if reset:
             self.right.view.yview_moveto(0)
         clear(self.fields)
@@ -188,7 +190,7 @@ class Editor:
                                          self.expand, color=MUTED, padx=0)
         self.controls["更多设置"].pack(fill="x")
         if self.advanced:
-            self.more(t)
+            self.show_more()
         self.summary()
 
     def item_menu(self, head):
@@ -197,11 +199,26 @@ class Editor:
 
     def expand(self):
         self.advanced = not self.advanced
-        self.draw_editor(reset=False)
+        toggle = self.controls["更多设置"]
+        toggle.configure(text="更多设置   " + ("⌃" if self.advanced else "⌄"))
         if self.advanced:
+            self.show_more()
             self.root.update_idletasks()
-            self.right.view.yview_moveto(max(0, (self.controls["更多设置"].winfo_y()-60) /
-                                               max(1, self.fields.winfo_reqheight())))
+            self.right.view.yview_moveto(max(0, (toggle.winfo_y()-60) / max(1, self.fields.winfo_reqheight())))
+        else:
+            self.more_box.pack_forget()
+            self.right.view.yview_moveto(0)
+        toggle.focus_set()
+
+    def show_more(self):
+        if self.more_box is None:
+            parent = self.fields
+            self.more_box = self.fields = tk.Frame(parent, bg=PAPER)
+            try:
+                self.more(self.selected)
+            finally:
+                self.fields = parent
+        self.more_box.pack(fill="x")
 
     def battle_editor(self, t):
         label(row(self.fields, pady=(0, 7)), "战斗目标", size=16, bold=True)
@@ -322,12 +339,13 @@ class Editor:
                 self.set_task(goal=g)
 
         def flip(key):
-            full = set(goal.full_resources)
+            current = goal if gift else self.selected.goal
+            full = set(current.full_resources)
             full.symmetric_difference_update([key])
-            targets = dict(goal.resource_targets)
+            targets = dict(current.resource_targets)
             targets.pop(key, None)
             if not gift or full:
-                apply(replace(goal, full_resources=tuple(k for k in NAMES if k in full), resource_targets=targets))
+                apply(replace(current, full_resources=tuple(k for k in NAMES if k in full), resource_targets=targets))
                 self.draw_editor(reset=False)
         box = self.field("补满仓库")
         for k, name in reversed(list(NAMES.items())):
@@ -337,8 +355,12 @@ class Editor:
             btn.pack(side="right", padx=3)
             self.controls[name] = btn
         self.choice("停止条件", goal.match_any, {False: "全部满仓", True: "任一满仓"} if not goal.resource_targets
-                    else {False: "全部达到", True: "任一达到"}, lambda v: apply(replace(goal, match_any=v)))
-        if not gift and (self.advanced or goal.resource_targets):
+                    else {False: "全部达到", True: "任一达到"}, lambda v: apply(replace(goal if gift else self.selected.goal, match_any=v)))
+        if not gift and goal.resource_targets:
+            self.stock_fields(goal)
+
+    def stock_fields(self, goal):
+        if set(NAMES) - set(goal.full_resources):
             self.note("指定库存的资源请先取消满仓。空白表示不设置数值。")
             for k, name in NAMES.items():
                 if k not in goal.full_resources:
@@ -362,6 +384,9 @@ class Editor:
             self.number("补库总时长", self.pref.seconds, lambda n: self.set_pref(seconds=n), minute=True, unit="分钟")
 
     def more(self, t):
+        if (t.kind == "resources" and t.strategy != "event_line" and not t.goal.resource_targets
+                and (t.goal.full_resources or t.id in self.empty_stocks)):
+            self.stock_fields(t.goal)
         if t.kind in BATTLE_KINDS and t.strategy != "event_line":
             label(row(self.fields, pady=8), "本项上限", bold=True)
             self.number("场数上限", t.max_battles, lambda n: self.set_task(max_battles=n), unit="场")

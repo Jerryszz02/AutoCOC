@@ -99,7 +99,7 @@ class TaskWindow(Editor):
         self.add_btn = button(left.body, "＋  添加任务", self.add_menu, color=BLUE, bg="#f5f9ff", pady=9)
         self.add_btn.pack(side="bottom", fill="x", pady=(6, 2), padx=4)
         self.left = Scroll(left.body)
-        self.right = Scroll(right.body)
+        self.right = Scroll(right.body, gutter=14)
         self.fields = self.right.body
 
     def open(self, path):
@@ -247,8 +247,16 @@ class TaskWindow(Editor):
                 break
 
     def edit(self, i):
+        previous = self.index
         self.index, self.advanced = i, False
-        self.render()
+        for j in {previous, i}:
+            active = j == i
+            bg = SOFT if active else PAPER
+            self.names[j].master.configure(bg=bg)
+            self.names[j].configure(bg=bg, fg=BLUE if active else INK, font=font(16, active))
+            self.grips[j].configure(bg=bg)
+            self.badges[j].configure(bg=bg, fg=BLUE if active else MUTED)
+        self.draw_editor()
         self.names[i].focus_set()
 
     def check(self, i):
@@ -262,8 +270,8 @@ class TaskWindow(Editor):
         self.summary()
 
     def tick(self, widget, on):
-        widget.configure(text="✓" if on else "□", bg=BLUE if on else PAPER, fg=PAPER if on else "#8fa4c2",
-                         highlightbackground=BLUE if on else "#bdc8d8", highlightthickness=1)
+        widget.master.configure(bg=BLUE if on else "#aabbd1")
+        widget.configure(text="✓" if on else "", bg=BLUE if on else PAPER, fg=PAPER)
 
     def draw_setup(self):
         clear(self.setup)
@@ -305,9 +313,10 @@ class TaskWindow(Editor):
             grip.pack(side="left", padx=2)
             grip.bind("<ButtonRelease-1>", lambda e, j=i: self.drop(j, e.y_root))
             self.grips.append(grip)
-            tick = button(line, "", lambda j=i: self.check(j), size=14, bold=True, padx=0, pady=0)
-            tick.pack(side="left", padx=(2, 6))
-            tick.configure(width=2, height=1)
+            border = tk.Frame(line, width=21, height=21)
+            border.pack(side="left", padx=(2, 6))
+            tick = button(border, "", lambda j=i: self.check(j), size=14, bold=True, padx=0, pady=0)
+            tick.place(x=1, y=1, width=19, height=19)
             self.tick(tick, t.enabled and t.kind != "donate")
             if t.kind == "donate":
                 tick.config(state="disabled")
@@ -605,6 +614,7 @@ class TaskWindow(Editor):
         self.progress_view()
 
     def progress_view(self):
+        self.showing_progress = True
         clear(self.fields)
         self.controls = {}
         self.right.view.yview_moveto(0)
@@ -623,7 +633,10 @@ class TaskWindow(Editor):
 
     def back(self):
         if self.library:
-            self.render()
+            if self.busy and not self.showing_progress:
+                self.progress_view()
+            else:
+                self.render()
 
     def escape(self, event):
         if self.busy:
@@ -681,7 +694,8 @@ class TaskWindow(Editor):
             return
         if self.busy and not self.controller.stop_event.is_set():
             self.route.configure(text=self.progress_note)
-        self.progress_view()
+        if self.showing_progress:
+            self.progress_view()
 
     def poll(self):
         try:

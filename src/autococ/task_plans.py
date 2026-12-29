@@ -237,7 +237,7 @@ class Library:
                 raise ConfigError("其他窗口已修改方案，请重新打开")
 
     def save(self, plan, pref, *, rename=None):
-        from .queue_lock import run_lock
+        from .queue_lock import plan_lock
         plans = self.plans.copy()
         if rename:
             plans.pop(rename)
@@ -247,7 +247,7 @@ class Library:
         for entry in doc["plans"].values():
             unpacked(entry)
         doc["digest"] = digest(doc)
-        with run_lock():
+        with plan_lock():
             self.check()
             if self.revision is None:
                 for path in self.old:

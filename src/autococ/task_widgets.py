@@ -64,13 +64,14 @@ class Card(tk.Canvas):
 
 
 class Scroll(tk.Frame):
-    def __init__(self, parent):
+    def __init__(self, parent, *, gutter=0):
         super().__init__(parent, bg=PAPER)
+        self.gutter = gutter
         self.pack(fill="both", expand=True)
         self.view = tk.Canvas(self, highlightthickness=0, width=1, height=1, bg=PAPER)
         self.bar = ttk.Scrollbar(self, orient="vertical", command=self.view.yview)
         self.view.configure(yscrollcommand=self.scroll)
-        self.view.pack(side="left", fill="both", expand=True)
+        self.view.pack(side="left", fill="both", expand=True, padx=(0, gutter))
         self.body = tk.Frame(self.view, bg=PAPER)
         self.window = self.view.create_window(0, 0, window=self.body, anchor="nw")
         self.view.bind("<Configure>", lambda e: self.view.itemconfigure(self.window, width=e.width))
@@ -78,9 +79,12 @@ class Scroll(tk.Frame):
 
     def scroll(self, lo, hi):
         if float(lo) <= 0 and float(hi) >= 1:
-            self.bar.pack_forget()
+            self.bar.place_forget() if self.gutter else self.bar.pack_forget()
         elif not self.bar.winfo_manager():
-            self.bar.pack(side="right", fill="y")
+            if self.gutter:
+                self.bar.place(relx=1, anchor="ne", relheight=1, width=self.gutter)
+            else:
+                self.bar.pack(side="right", fill="y")
         self.bar.set(lo, hi)
 
     def wheel(self, event):

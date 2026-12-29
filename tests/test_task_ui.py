@@ -205,3 +205,34 @@ def test_combo_is_explicit_and_locked(window):
     w.controls["-"].invoke()
     with pytest.raises(ConfigError):
         w.snapshot(live=True)
+
+
+def test_fold_preserves_fields_and_bad_input(window):
+    w = window
+    count = w.controls["战斗场数"]
+    w.controls["更多设置"].invoke()
+    assert w.controls["战斗场数"] is count
+    seconds = w.controls["本项时长"]
+    seconds.delete(0, "end")
+    w.controls["更多设置"].invoke()
+    assert w.primary["state"] == "disabled"
+    w.controls["更多设置"].invoke()
+    assert w.controls["本项时长"] is seconds
+    seconds.insert(0, "9")
+    assert w.selected.max_duration_sec == 540 and w.primary["state"] == "normal"
+
+
+def test_edit_next_run_while_receiving_progress(window):
+    from autococ.queue_lock import run_lock
+    w = window
+    w.controller.start_job = Mock()
+    w.primary.invoke()
+    assert w.busy
+    w.names[3].invoke()
+    w.controls["-"].invoke()
+    w.event({"kind": "task_started", "task": "request"})
+    assert w.controls["战斗场数"].get() == "2"
+    assert w.job.config.routine.tasks[3].goal.battles == 3
+    with run_lock():
+        w.library.save(w.plan, w.pref)
+    assert Library(w.library.base).plans[w.plan.name][0].tasks[3].goal.battles == 2
