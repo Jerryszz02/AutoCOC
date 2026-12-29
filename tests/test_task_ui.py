@@ -236,3 +236,17 @@ def test_edit_next_run_while_receiving_progress(window):
     with run_lock():
         w.library.save(w.plan, w.pref)
     assert Library(w.library.base).plans[w.plan.name][0].tasks[3].goal.battles == 2
+
+
+def test_control_enter_must_not_activate_focused_button(window):
+    w = window
+    w.controller.start_job = Mock()
+    minus = w.controls["-"]
+    minus.focus_force()
+    w.root.update()
+    minus.event_generate("<KeyPress-Return>")
+    assert w.count.get() == "2" and not w.busy
+    minus.event_generate("<Control-KeyPress-Return>")
+    assert w.busy and w.controller.start_job.call_count == 1
+    assert w.job.config.routine.tasks[3].goal.battles == 2
+    assert w.job.config.runtime.dry_run

@@ -376,7 +376,9 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
         if not runner.config.runtime.dry_run and (not isinstance(runner, SingleRunner) or
                                                   not guarded or prepared != runner.config):
             raise ConfigError("混合雷龙和新版竞赛必须通过已核验的日常队列运行")
-    enabled = tuple(t for t in routine.tasks if t.enabled and not (guarded and t.kind == "donate"))
+    desktop = getattr(runner, "desktop_run", None)
+    enabled = tuple(t for t in routine.tasks if t.enabled and not (
+        (guarded or desktop is not None) and t.kind == "donate"))
     if not enabled:
         raise ConfigError("Select at least one daily task")
     config = replace(runner.config, routine=routine,
@@ -386,7 +388,6 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                      provenance=capture_run_provenance(config, "daily"))
     from .routine_config import routine_to_dict
     stats.provenance["plan"] = routine_to_dict(routine)
-    desktop = getattr(runner, "desktop_run", None)
     if desktop is not None:
         stats.provenance["desktop"] = desktop.receipt
     combo = None

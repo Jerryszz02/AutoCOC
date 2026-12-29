@@ -32,7 +32,8 @@ def button(parent, text, command, *, size=15, color=INK, bold=False, bg=None, ic
                        highlightthickness=0, padx=padx, pady=pady, cursor="hand2", takefocus=True,
                        activebackground=SOFT if bg != BLUE else "#1554c6",
                        activeforeground=BLUE if bg != BLUE else PAPER, **kwargs)
-    widget.bind("<Return>", lambda e: widget.invoke())
+    # Ctrl+Enter belongs to the window. It must not edit the draft before freezing it.
+    widget.bind("<Return>", lambda e: None if e.state & 0x4 else widget.invoke())
     widget.bind("<FocusIn>", lambda e: widget.configure(relief="solid", bd=1, padx=max(0, padx-1), pady=max(0, pady-1)))
     widget.bind("<FocusOut>", lambda e: widget.configure(relief="flat", bd=0, padx=padx, pady=pady))
     return widget
@@ -79,7 +80,10 @@ class Scroll(tk.Frame):
 
     def scroll(self, lo, hi):
         if float(lo) <= 0 and float(hi) >= 1:
-            self.bar.place_forget() if self.gutter else self.bar.pack_forget()
+            if self.gutter:
+                self.bar.place_forget()
+            else:
+                self.bar.pack_forget()
         elif not self.bar.winfo_manager():
             if self.gutter:
                 self.bar.place(relx=1, anchor="ne", relheight=1, width=self.gutter)

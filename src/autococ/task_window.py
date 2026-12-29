@@ -93,6 +93,7 @@ class TaskWindow(Editor):
         self.save_as.pack(side="right")
         self.plan_button = button(head, "日常方案  ⌄", self.menu, size=21, bold=True, anchor="w", padx=4)
         self.plan_button.pack(side="left", fill="x", expand=True)
+        self.plan_button.bind("<Configure>", lambda e: self.plan_title(e.width))
         self.setup = tk.Frame(left.body, bg=PAPER)
         self.setup.pack(fill="x")
         divider(left.body, 7)
@@ -298,10 +299,24 @@ class TaskWindow(Editor):
         self.draw_setup()
         self.startup_btn.focus_set()
 
+    def plan_title(self, width):
+        if not self.library:
+            return
+        from tkinter.font import Font
+        name = self.plan.name
+        face = Font(self.root, font=self.plan_button["font"])
+        room = max(38, width - face.measure("  ⌄") - 12)
+        if face.measure(name) > room:
+            name = name[:max(1, room // 4)]
+            while len(name) > 1 and face.measure(name + "…") > room:
+                name = name[:-1]
+            name += "…"
+        self.plan_button.configure(text=name + "  ⌄")
+
     def left_rows(self):
         clear(self.left.body)
         self.names, self.checks, self.grips, self.badges = [], [], [], []
-        self.plan_button.configure(text=self.plan.name+"  ⌄")
+        self.plan_title(self.plan_button.winfo_width())
         if not self.plan.tasks:
             label(row(self.left.body, pady=15), "尚未添加任务", color=MUTED)
         for i, t in enumerate(self.plan.tasks):

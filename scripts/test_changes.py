@@ -30,7 +30,7 @@ GROUPS = {
     "shared": (("actions", "session", "device", "local_navigation", "battle_timeline", "offline_round"),
                ("daily", "single_round", "combat", "strategy_runtime", "tool_campaign")),
     "ledger": (("tool_campaign", "history_resources", "hybrid_acceptance"), ("single_round", "hybrid_queue")),
-    "task_ui": (("task_ui", "task_startup", "task_dispatch"), ("gui", "custom_plans", "desktop", "mumu",
+    "task_ui": (("task_ui", "task_startup", "task_dispatch", "task_conditions", "task_interruptions"), ("gui", "custom_plans", "desktop", "mumu",
                  "device", "session", "single_round", "daily", "hybrid_queue", "combo", "deepseek_client",
                  "live_timeline", "event_line", "overlay", "clan_games_hybrid", "hybrid_ui")),
     "selection": (("test_changes",), ()),

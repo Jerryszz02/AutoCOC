@@ -22,6 +22,9 @@ def device(offline, window, tmp_path, monkeypatch):
     stock = dict(gold=10000, elixir=10400, dark_elixir=10400, gems=4)
     offline.stock = stock
     offline.maintenance = []
+    offline.paused = ""
+    offline.offset = 0
+    offline.combo = False
     ref = tmp_path / "account"
     ref.write_bytes(b"test")
     monkeypatch.setattr(task_runtime, "account_reference", lambda: ref)
@@ -35,6 +38,8 @@ def device(offline, window, tmp_path, monkeypatch):
     class Session(OfflineSession):
         def observe(self, label):
             frame = super().observe(label)
+            frame.screenshot_path = self.directory / "frames" / frame.screenshot_path.name
+            frame.screenshot_path.parent.mkdir(exist_ok=True)
             frame.screenshot_path.write_bytes(str(self.frame_number).encode())
             return frame
 
@@ -50,6 +55,13 @@ def device(offline, window, tmp_path, monkeypatch):
     def maintenance(kind):
         def call(s):
             offline.maintenance.append(kind)
+            if offline.paused == kind:
+                return TaskResult(kind, "failed", "unconfirmed", evidence=[s.last_snapshot.screenshot_path])
+            if offline.combo:
+                offline.offset += 5
+                return TaskResult(kind, "skipped", "clan_castle_full" if kind == "request" else "no_collectibles",
+                                  metrics=dict(request_cost_gems=0, send_actions=0, request_submitted=0,
+                                               full_notice=True), evidence=[s.observe(kind).screenshot_path])
             delta = 0
             if kind == "collect":
                 delta = min(100, 10400-stock["gold"])
@@ -95,9 +107,20 @@ def device(offline, window, tmp_path, monkeypatch):
                        victory=False, stars=0, percentage=30, search_count=1, search_cost_gold=PRICE,
                        inventory_reconciled=True, returned_home=True, rounds_completed=1,
                        loot_gold=2000, battle_credited_gold=2000, overflow_gold=0)
+        evidence = [after.screenshot_path]
+        if offline.combo:
+            offline.offset += 300
+            metrics["settlement_observed"] = {"stars": 0}
+            for action in deploy["actions"]:
+                for key in ("before_frame", "after_frame"):
+                    image = s.observe(key).screenshot_path
+                    action[key] = str(image)
+                    evidence.append(image)
         if offline.invalid:
             deploy["completed"] = False
-        return TaskResult("battle", "succeeded", "verified", metrics=metrics, evidence=[after.screenshot_path])
+        if getattr(offline, "reward", None):
+            metrics["star_bonus"] = offline.reward()
+        return TaskResult("battle", "succeeded", "verified", metrics=metrics, evidence=evidence)
     monkeypatch.setattr(combat, "run_battle", play)
 
     def execute(**kwargs):
@@ -308,3 +331,179 @@ def test_target_count_above_round_cap_is_visible_before_start(window):
     w.controls["-"].invoke()
     assert w.primary["state"] == "normal"
     assert w.snapshot(live=True).prepare().stop.max_runs == 2
+
+
+@pytest.mark.parametrize("failed", ["collect", "request", "train"])
+def test_r01_r02_r03_r04_r05_uncertain_maintenance_blocks_later_steps(window, device, failed):
+    window.select("打一场")
+    device.paused = failed
+    stats = device.execute()
+    order = ["collect", "request", "train"]
+    assert stats.failures and not device.calls
+    assert device.maintenance == order[:order.index(failed)+1]
+
+
+@pytest.mark.parametrize("stop_whole", [False, True])
+def test_r08_collection_crossing_checked_before_first_charge(window, device, stop_whole):
+    w = window
+    only(w, "collect", "resources")
+    w.controls["打满资源"].invoke()
+    device.stock["gold"] = 10300
+    if stop_whole:
+        w.controls["更多设置"].invoke()
+        w.controls["达标后结束整轮"].invoke()
+    w.add("train")
+    result = device.execute()
+    assert result.goals_completed == 1 and not result.battles_completed and not device.calls
+    assert device.maintenance == (["collect"] if stop_whole else ["collect", "train"])
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_r12_explicit_combo_stops_only_after_joint_target(window, device, monkeypatch, invalid):
+    from autococ import combo, daily
+    window.combo_plan()
+    device.combo = True
+    device.invalid = invalid
+    monkeypatch.setattr(combo, "check_window", lambda now: None)
+    monkeypatch.setattr(daily, "time", NS(monotonic=lambda: time.monotonic() + device.offset))
+    result = device.execute()
+    evidence = result.provenance["combo"]
+    assert len(device.calls) == (1 if invalid else 12), result.stop_reason
+    assert evidence["targets_met"] == (not invalid)
+    assert result.provenance["desktop"]["battle_cap"] == 14
+    if invalid:
+        assert result.failures and result.battles_completed == 0
+    else:
+        assert result.stop_reason == combo.SUCCESS
+        assert evidence["elapsed_sec"] >= 3600 and evidence["searches"] == evidence["battles"] == 12
+        assert evidence["checks"] == {"collect": 3, "request": 3}
+
+
+@pytest.mark.parametrize("pause", ["started", "corrupt", "changed_plan", "changed_cap"])
+def test_r14_never_replays_uncertain_prefix(window, device, pause):
+    w = window
+    only(w, "collect", "train")
+    w.names[0].invoke()
+    w.controls["完成此项后暂停，重开后续办"].invoke()
+    w.save()
+    assert not device.execute().failures
+    checkpoint = w.folder / "desktop-resume.json"
+    if pause == "started":
+        import json
+        from autococ.task_ledger import Checkpoint
+        saved = json.loads(checkpoint.read_bytes())
+        checkpoint.unlink()
+        Checkpoint(w.folder, saved["key"], saved["prefix"]).write("started")
+    elif pause == "corrupt":
+        report, = w.folder.glob("run-*.json")
+        report.write_bytes(b"tampered")
+    elif pause == "changed_cap":
+        w.library.options = replace(w.library.options, max_runs=3)
+    else:
+        w.add("request")
+    with pytest.raises(FlowError):
+        device.execute(resume=True)
+    assert device.maintenance == ["collect"] and not device.calls
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_r16_only_continue_verified_challenge(window, device, monkeypatch, active):
+    simulated_board(monkeypatch, device, "active" if active else "board")
+    only(window, "resources")
+    window.controls["部落竞赛"].invoke()
+    choose(window, "竞赛方式", "续做已接挑战")
+    result = device.execute()
+    assert device.accepts == 0 and len(device.calls) == int(active)
+    if active:
+        assert result.task_results[-1].metrics["personal_score"] == 100
+        assert result.goals_completed == 1
+    else:
+        assert result.task_results[-1].reason == "no_active_challenge"
+
+
+@pytest.mark.parametrize("stop_whole", [False, True])
+def test_r15_r19_score_then_stock_reuses_current_balance(window, device, stop_whole):
+    w = window
+    only(w, "resources")
+    w.controls["部落竞赛"].invoke()
+    choose(w, "竞赛方式", "连续接取至目标")
+    if stop_whole:
+        w.controls["更多设置"].invoke()
+        w.controls["达标后结束整轮"].invoke()
+    w.add("resources")
+    w.controls["打满资源"].invoke()
+    result = device.execute(consent=True)
+    assert not result.failures and device.accepts == len(device.calls) == result.battles_completed == 2
+    assert result.goals_completed == (1 if stop_whole else 2)
+    assert len(result.provenance["desktop"]["steps"]) == (1 if stop_whole else 2)
+    assert result.provenance["single_round"]["final"]["gold"] == 10400
+
+
+@pytest.mark.parametrize("full", [True, False])
+def test_r24_r25_paid_gift_never_falls_back_or_overruns(window, device, full):
+    w = window
+    w.select("活动赠兵一字划")
+    choose(w, "执行方式", "限额连续补库")
+    if full:
+        device.stock["gold"] = 10400
+    result = device.execute()
+    assert not result.failures
+    assert device.calls == ([] if full else [("event_line", True, 1)])
+    assert result.goals_completed == int(full)
+    assert (result.stop_reason == "task_limit_reached") == (not full)
+    with pytest.raises(FlowError):
+        device.session.desktop_allowance.reserve("battle")
+
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_r26_return_path_handles_bonus_without_counting_a_second_battle(window, device, monkeypatch, tmp_path, present):
+    from unittest.mock import Mock
+    from autococ import star_bonus
+    from test_star_bonus import flow as claim_flow, VERSION, BASE
+    window.select("打一场")
+    bonus = Mock(client_version=VERSION, pending=NS(action="battle"))
+    bonus.config.game.baseline_resolution = BASE
+    if present:
+        ticks = iter(range(0, 500, 3))
+        monkeypatch.setattr(star_bonus, "time", NS(sleep=lambda n: None, monotonic=lambda: next(ticks)))
+        device.reward = lambda: claim_flow(tmp_path, bonus, "claim", "claim", "claim", 4, 4, 3, 3, 2, 2,
+                                           1, 1, "stored", "stored", "home", "home")
+    result = device.execute()
+    assert not result.failures and result.battles_completed == len(device.calls) == 1
+    receipt, = [r.metrics for r in result.task_results if r.metrics.get("receipt_kind") == "battle"]
+    if present:
+        proof = receipt["star_bonus"]
+        assert proof["returned_home"] and proof["storage"] == "temporary"
+        assert sum(step["stage"] == "claim" for step in proof["actions"]) == 1
+    else:
+        assert "star_bonus" not in receipt and not bonus.tap.called
+
+
+@pytest.mark.parametrize("mode", ["target", "all"])
+def test_r18_custom_and_personal_cap_stop_before_extra_accept(window, device, mode):
+    only(window, "resources")
+    window.controls["部落竞赛"].invoke()
+    choose(window, "竞赛方式", "连续接取至目标")
+    if mode == "target":
+        choose(window, "个人目标", "指定积分")
+        entry = window.controls["指定积分"]
+        entry.delete(0, "end")
+        entry.insert(0, "100")
+    result = device.execute(consent=True)
+    expected = 1 if mode == "target" else 2
+    assert not result.failures and device.accepts == len(device.calls) == expected
+    assert result.task_results[-1].metrics["personal_score"] == expected * 100
+
+
+def test_r15_read_then_full_stock_never_requests_or_accepts(window, device):
+    only(window, "resources")
+    window.controls["部落竞赛"].invoke()
+    window.add("resources")
+    window.controls["打满资源"].invoke()
+    choose(window, "停止条件", "任一满仓")
+    result = device.execute()
+    assert not result.failures and not device.calls and not device.accepts
+    assert result.goals_completed == 1
+    assert result.task_results[-2].reason == "board_read"
+    assert not result.provenance["desktop"]["holds"]
