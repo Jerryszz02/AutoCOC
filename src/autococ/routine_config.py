@@ -113,7 +113,7 @@ class TaskSpec:
             raise ConfigError("free_reward_target is only valid for event_reward tasks")
         if not isinstance(self.strategy, str) or not isinstance(self.strategy_file, str):
             raise ConfigError("task strategy and strategy_file must be strings")
-        if self.strategy not in ("two_edge", "edrag_line", "verified", "edrag_hybrid"):
+        if self.strategy not in ("two_edge", "edrag_line", "verified", "edrag_hybrid", "event_line"):
             raise ConfigError("Unknown legacy strategy; use strategy_file for a TOML strategy")
         if self.games_mode not in ("", *GAMES_MODES) or self.games_mode and self.kind != "clan_games":
             raise ConfigError("Invalid clan_games mode")
@@ -130,6 +130,10 @@ class TaskSpec:
             raise ConfigError("task resource_filter and goal must use their shared definitions")
         self.resource_filter.validate()
         self.goal.validate()
+        if self.strategy == "event_line" and (
+                self.kind != "resources" or self.strategy_file or self.resource_filter.enabled
+                or self.max_battles != 1 or self.max_searches != 1 or self.goal != GoalConfig(battles=1)):
+            raise ConfigError("活动赠兵只支持单次搜敌、单场战斗，不筛选资源或混用其他打法")
         if type(self.stop_on_goal) is not bool or type(self.continue_on_limit) is not bool:
             raise ConfigError("Invalid goal/limit policy")
 
@@ -162,6 +166,10 @@ class RoutineConfig:
             if task.id in seen:
                 raise ConfigError(f"Duplicate task id: {task.id}")
             seen.add(task.id)
+        active = [task for task in self.tasks if task.enabled]
+        if any(task.strategy == "event_line" for task in active) and (
+                len(active) != 1 or self.max_searches != 1 or self.max_gold != 1800 or self.maintenance_interval_sec):
+            raise ConfigError("活动赠兵须独立运行，限搜 1 次、1,800 金币")
 
 
 def _construct(cls, values):

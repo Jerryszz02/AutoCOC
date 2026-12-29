@@ -4,6 +4,7 @@
 | --- | --- |
 | 怎样检查配置、复现失败和逐场核账 | [可靠性工具与新批验收](tool-reliability.md) |
 | 如何启动、预演和停止 | [项目首页](../README.md) · [桌面操作](DESKTOP.md) |
+| 怎样只投战斗栏额外赠送的兵 | [活动赠兵一字划](event-line.md) |
 | 哪些有实机证据，哪些还没通过 | [当前进度](PROGRESS.md) · [整体验收](ACCEPTANCE.md) |
 | 第一版要做什么 | [单轮日常计划](planning/STAGED_IMPLEMENTATION_PLAN.md) · [技术方案与成本](planning/technical-design.md) · [异常时怎样恢复](planning/exception-recovery.md) |
 | 如何设置任务、上限和打法 | [日常助手](DAILY_ASSISTANT.md) · [策略与局部识别](STRATEGIES.md) · [配置示例](../config.example.toml) · [任务示例](../routine.example.toml) |

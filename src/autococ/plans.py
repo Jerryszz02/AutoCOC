@@ -151,7 +151,10 @@ def preview(plan, ai=None, *, max_runs=None):
                 lines.append(f"       最多 {limit} 条挑战 · 连续 {t.max_stalled_battles} 场无进展停止")
             if t.goal.target is not None:
                 lines.append(f"       单条挑战目标 {t.goal.target}")
-        if supports_hybrid_battle(t):
+        if t.strategy == "event_line":
+            lines.append("       只投战斗栏额外赠送的一组兵，沿左上边划一次。常规配兵不变。")
+            lines.append("       搜敌扣费后才能确认是否有赠兵。识别不清就停，不换对手。")
+        elif supports_hybrid_battle(t):
             strategy = HYBRID_LABEL if t.strategy == HYBRID else "单边投放"
             lines.append(f"       {strategy} · 上限 {t.max_battles} 场 / {t.max_duration_sec / 60:g} 分钟"
                          f" · 每场最多 {min(cap, t.max_searches)} 次搜敌")

@@ -145,7 +145,7 @@ class BattleConfig:
     hero_skill_delay_sec: int = 20
 
     def __post_init__(self) -> None:
-        if self.strategy not in STRATEGIES and self.strategy != "edrag_hybrid":
+        if self.strategy not in STRATEGIES and self.strategy not in ("edrag_hybrid", "event_line"):
             raise ConfigError(f"battle.strategy must be one of {tuple(STRATEGIES)}")
         if (self.line_execution_mode not in {"verified", "continuous"}
                 or self.line_execution_mode == "continuous" and self.strategy != "edrag_line"):
@@ -367,8 +367,8 @@ def _load_profiles(section: dict[str, Any]) -> dict[str, ProfileConfig]:
 
 
 def _load_battle(section: dict[str, Any]) -> BattleConfig:
-    if section.get("strategy") == "edrag_hybrid":
-        raise ConfigError("edrag_hybrid is only available in guarded daily tasks")
+    if section.get("strategy") in ("edrag_hybrid", "event_line"):
+        raise ConfigError(f"{section['strategy']} is only available in guarded daily tasks")
     legacy = sorted(set(section) & {"resource_weight", "trophy_weight", "win_rate_weight", "training_cost_weight"})
     if legacy:
         warnings.warn(

@@ -404,9 +404,14 @@ class Window:
 
     @classmethod
     def start(cls, previous, scout, screened_at, budget_end):
+        window = cls.from_timers(previous, scout, screened_at, budget_end)
+        _same_opponent(scout, previous)
+        return window
+
+    @classmethod
+    def from_timers(cls, previous, scout, screened_at, budget_end):
         first, a = _preview(previous)
         second, b = _preview(scout)
-        _same_opponent(scout, previous)
         if (not math.isfinite(screened_at) or screened_at > time.monotonic()
                 or previous.screenshot_path == scout.screenshot_path or first >= second or second > screened_at
                 or a <= b or abs(first+a-second-b) > 2
