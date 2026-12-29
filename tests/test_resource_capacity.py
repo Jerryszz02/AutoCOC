@@ -450,6 +450,29 @@ class CapacityTests(unittest.TestCase):
             path.write_bytes(cv2.imencode(".png", image)[1].tobytes())
             self.assertIsNone(read(Digits()))
 
+    def test_modern_elixir_keeps_padding_and_rejects_weak_white_read(self):
+        import cv2
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        image[109, 867:1215] = 210
+        image[114:128, 1066:1075] = 255
+
+        class Digits:
+            def recognize_line_image(self, crop):
+                if crop.shape[1] == 96:
+                    return [OCRText("最大储量：", .99)]
+                padding = np.flatnonzero(crop[6, :, 0] == 255)[0]
+                return [OCRText("33 000 000", .965 if padding >= 6 else .9303)]
+
+        with TemporaryDirectory() as root:
+            path = Path(root) / "sample.png"
+            path.write_bytes(cv2.imencode(".png", image)[1].tobytes())
+            proof = read_tooltip_capacity(path, "elixir", Digits(), "19.32.21")
+            self.assertIsNotNone(proof)
+            self.assertEqual(proof["capacity"], 33_000_000)
+            for reading in [("33 000 000", .93), ("3 000 000", .99)]:
+                provider = Provider([("最大储量：", .99)]*2 + [("33 000 000", .99), reading])
+                self.assertIsNone(read_tooltip_capacity(path, "elixir", provider, "19.32.21"))
+
     def test_real_tooltip_probes_when_available(self):
         # Source frames stay outside Git because the village image contains the account name.
         if not PROBES.is_dir():
