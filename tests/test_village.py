@@ -1,6 +1,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from autococ.errors import FlowError, StopRequested
 from autococ.scene import SceneSnapshot
@@ -111,6 +113,66 @@ class VillageTests(unittest.TestCase):
         result = collect_resources(session)
         self.assertEqual((result.status, result.reason), ("skipped", "no_collectibles"))
         self.assertEqual(session.taps, [])
+
+    def current_session(self):
+        session = FakeSession([frame(0), frame(1)])
+        session.single_round = session.live_timeline = True
+        session.client_version, session.client_version_code = "19.32.21", 190032022
+        return session
+
+    def test_red_bubbles_are_not_targets_and_need_fresh_capacity(self):
+        blocked = {"gold": [bubble()]}
+        for a, b, capacity, expected in (
+            (blocked, blocked, 100, "storage_full"),
+            (blocked, blocked, 101, "failed"),
+            (blocked, {}, 100, "failed"),
+            ({}, {}, 100, "no_collectibles"),
+        ):
+            session = self.current_session()
+            proof = {"resource": "gold", "capacity": capacity}
+            with self.subTest(condition=(a, b, capacity)), patch(
+                "autococ.single_round.inventory", side_effect=lambda f: f.observations["resources"]
+            ), patch("autococ.village._full_bubbles", side_effect=[a, b]) as scan, patch(
+                "autococ.resource_capacity.read_resource_capacity", return_value=(proof, frame(2), [Path("check.png")])
+            ) as inspect:
+                result = collect_resources(session)
+                self.assertEqual(scan.call_count, 2)
+                self.assertEqual(inspect.call_count, int(bool(a and b)))
+                self.assertEqual(result.status if result.status == "failed" else result.reason, expected)
+                self.assertEqual(session.taps, [])
+                self.assertEqual(result.metrics["attempted_targets"], 0)
+                if expected == "storage_full":
+                    self.assertIn(Path("check.png"), result.evidence)
+                    self.assertEqual(result.metrics["storage_full_resources"], ["gold"])
+                    self.assertEqual(result.metrics["storage_evidence"]["gold"], proof)
+
+    def test_red_backing_is_distinct_from_collectible_or_unrelated_red_controls(self):
+        import cv2
+        import numpy as np
+
+        from autococ.images import read_template
+        from autococ.village import _full_bubbles
+
+        tile = read_template(Path(__file__).resolve().parents[1] / "assets/templates/collect_gold.png").copy()
+        with TemporaryDirectory() as tmp:
+            for blocked in (False, True):
+                scene = np.zeros((720, 1280, 3), dtype=np.uint8)
+                red = (24, 68, 228)
+                scene[256:289, 640:670] = red
+                if blocked:
+                    _, sat, value = cv2.split(cv2.cvtColor(tile, cv2.COLOR_BGR2HSV))
+                    tile[(sat < 85) & (value > 110)] = red
+                scene[250:280, 530:563] = cv2.resize(tile, (33, 30))
+                if blocked:
+                    cv2.fillConvexPoly(scene, np.array([(539, 275), (553, 275), (546, 283)]), red)
+                path = Path(tmp) / f"village-{blocked}.png"
+                image = cv2.resize(scene, (2560, 1440), interpolation=cv2.INTER_NEAREST)
+                cv2.imencode(".png", image)[1].tofile(path)
+                found = _full_bubbles(path)
+                self.assertEqual(list(found), ["gold"] if blocked else [])
+                if blocked:
+                    self.assertEqual(len(found["gold"]), 1)
+                    self.assertNotIn("point", found["gold"][0])
 
     def test_known_capacity_allows_full_storage_skip(self) -> None:
         session = FakeSession([frame(0, [bubble()], capacities={"gold": 100})])
