@@ -41,7 +41,7 @@ GROUPS = {
 }
 MODULES = {
     **dict.fromkeys(("task_window", "task_editor", "task_widgets", "task_plans", "task_startup",
-                     "task_runtime", "task_ledger", "queue_lock", "current_ore", "task_worker"), "task_ui"),
+                     "task_runtime", "task_ledger", "queue_lock", "current_ore", "task_worker", "task_welcome"), "task_ui"),
     "league_menu": "league", "local_navigation": "navigation", "clan_games_navigation": "navigation",
     "daily_replay": "replay", "replay_daily": "replay", "panel_recovery": "popup",
     "battle_timeline": "battle", "timeline_execution": "battle", "simulate_round": "round",

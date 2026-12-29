@@ -271,6 +271,23 @@ class Startup:
         self.step("确认指定账号和主村")
         return adb
 
+    def welcome(self, session, frame, *, reload=False):
+        from .recovery import welcome_back_point
+        if (not self.pref.game or "defense" in self.log or not welcome_back_point(frame)):
+            return False
+        if frame is not session.last_snapshot:
+            raise FlowError("战报已不是当前画面")
+        if reload:
+            # A verified idle reload can replace the window token before Home.
+            # Rebind before collecting either proof, never reuse the old popup.
+            verify_reload(self.config, session)
+        self.left()
+        from .task_welcome import dismiss
+        self.step("核对离线防守战报")
+        self.log["defense"] = dismiss(session)
+        self.step("战报已关闭，重新确认主村")
+        return True
+
     def confirm(self, session, expected=None):
         """Allow one known idle reconnect. Never issue task input before the HUD check."""
         first = None
@@ -286,7 +303,8 @@ class Startup:
                 from .recovery import recover_connection
                 reconnected = True
                 self.step("游戏空闲断线，正在恢复连接")
-                result = recover_connection(session, initial_snapshot=frame)
+                result = recover_connection(session, initial_snapshot=frame,
+                                            welcome_handler=lambda s, f: self.welcome(s, f, reload=True))
                 self.log["idle_recovery"] = dict(status=result.status, evidence=list(map(str, result.evidence)),
                                                  metrics=result.metrics)
                 if (result.status != "succeeded" or result.metrics.get("retry_actions") != 1
@@ -296,6 +314,8 @@ class Startup:
                 self.left()
                 verify_reload(self.config, session)
                 self.step("重连后再次确认账号与主村")
+                continue
+            if first is None and frame.scene == "popup" and self.welcome(session, frame):
                 continue
             if frame.scene == "village":
                 if tuple(frame.observations.get("source_resolution", ())) != (2560, 1440):

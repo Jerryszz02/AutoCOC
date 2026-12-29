@@ -322,3 +322,85 @@ def test_startup_rechecks_after_black_or_stops(monkeypatch, tmp_path, cancel):
         assert s.observe("recovery-after") is good
     assert observe.call_count == (1 if cancel else 2)
     assert s.startup_wait.call_count == 1 and s.action_count == 0
+
+
+@pytest.mark.parametrize("fault", ["none", "disabled", "changed", "stale", "wrong_dialog"])
+def test_defense_after_reload_requires_rebind_before_any_confirmation(tmp_path, monkeypatch, fault):
+    from autococ import recovery, task_welcome
+    rig = Rig(monkeypatch, tmp_path, "village", game=fault != "disabled")
+    popup = NS(scene="popup")
+    rig.session.last_snapshot = None if fault == "stale" else popup
+    visits = []
+
+    def reload(config, session):
+        visits.append("rebind")
+        if fault == "changed":
+            raise FlowError("display changed")
+
+    monkeypatch.setattr(boot, "verify_reload", reload)
+    monkeypatch.setattr(recovery, "welcome_back_point", lambda _: None if fault == "wrong_dialog" else [655, 601])
+    monkeypatch.setattr(task_welcome, "dismiss", lambda s: visits.append("confirmed") or dict(confirm_actions=1))
+    if fault in ("changed", "stale"):
+        with pytest.raises(FlowError):
+            rig.runner.welcome(rig.session, popup, reload=True)
+        assert "confirmed" not in visits
+    elif fault != "none":
+        assert not rig.runner.welcome(rig.session, popup, reload=True) and not visits
+    else:
+        assert rig.runner.welcome(rig.session, popup, reload=True)
+        assert not rig.runner.welcome(rig.session, popup, reload=True)
+        assert visits == ["rebind", "confirmed"]
+
+
+@pytest.mark.parametrize("fault", ["none", "pay", "gems", "duplicate", "other", "account", "shift"])
+def test_defense_confirm_is_not_an_arbitrary_popup(tmp_path, monkeypatch, fault):
+    import cv2
+    import numpy as np
+    from autococ import task_welcome as w
+    frame = tmp_path / "summary.png"
+    frame.write_bytes(b"test")
+    rows = [dict(text=t, bbox=b, confidence=.99) for t, b in (
+        ("首领，欢迎回来！", [524, 72, 750, 112]), ("您离开村庄的这段时间里.", [524, 138, 756, 171]),
+        ("您的村庄被袭击了", [571, 252, 707, 276]), ("确定", [637, 590, 673, 613]),
+        ("128", [1151, 170, 1220, 200]))]
+    buttons = [dict(name="shop", point=[1212, 390], confidence=.99),
+               dict(name="confirm", point=[655, 601], confidence=.99)]
+    if fault == "pay":
+        rows.append(dict(text="购买", bbox=[451, 404, 503, 441], confidence=.99))
+    if fault == "other":
+        buttons.append(dict(name="buy", point=[580, 600], confidence=.99))
+    if fault == "duplicate":
+        rows.append(rows[-2])
+    sample = NS(scene="popup", screenshot_path=frame, confidence=.95, observations=dict(
+        ocr=rows, buttons=buttons, observed_at_monotonic=time.monotonic(), source_resolution=(2560, 1440)))
+    gray = np.random.default_rng(1).integers(0, 255, (720, 1280), dtype=np.uint8)
+    ref = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+    img = ref // 2
+    if fault == "account":
+        img[52:76, 109:164] = 0
+    x = 600 if fault == "shift" else 582
+    cv2.rectangle(img, (x, 570), (x + 145, 630), (30, 219, 30), -1)
+    monkeypatch.setattr(w, "image_at", lambda _: img)
+    if fault == "none":
+        assert w._target(sample, ref, 128)["point"] == [655, 601]
+    else:
+        with pytest.raises(FlowError):
+            w._target(sample, ref, 180 if fault == "gems" else 128)
+
+
+def test_defense_must_still_observe_two_homes(tmp_path, monkeypatch):
+    from autococ import task_welcome, recovery
+    rig = Rig(monkeypatch, tmp_path, "village")
+    old = rig.session.observe
+
+    def observe(label):
+        rig.session.last_snapshot = old(label)
+        return rig.session.last_snapshot
+
+    rig.session.observe = observe
+    rig.scenes.insert(0, "popup")
+    monkeypatch.setattr(recovery, "welcome_back_point", lambda _: [655, 601])
+    monkeypatch.setattr(task_welcome, "dismiss", lambda s: dict(confirm_actions=1))
+    rig.execute()
+    assert rig.tasks == 1 and rig.frames == ["popup", "village", "village"]
+    assert rig.runner.log["defense"]["confirm_actions"] == 1
