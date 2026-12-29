@@ -286,3 +286,20 @@ def test_chest_permission_is_only_for_this_start(window):
     window.start()
     assert window.job.free_overflow and not window.snapshot().free_overflow
     assert "free_overflow" not in window.job.snapshot
+
+
+@pytest.mark.parametrize("change,shown", [
+    ({}, True), ({"returned_home": False}, False), ({"strategy": "single_edge"}, False),
+    ({"deployment_error": "Timer expired"}, False), ({"deployment": {"issued_placements": 1}}, False),
+])
+def test_limited_gift_report_explains_missing_card_only_before_attempt(change, shown):
+    from autococ.desktop import report_text
+
+    reason = "search_limit_reached_without_target"
+    metrics = dict(strategy="event_line", deployment_error="No independent siege boundary", returned_home=True,
+                   deployment=dict(issued_placements=0, attempted_placements=0, offensive_actions=0))
+    metrics.update(change)
+    task = dict(task="gift", status="limited", reason=reason, metrics=metrics)
+    report = report_text(dict(mode="live", task_results=[task], stop_reason=reason))
+    assert ("未确认独立赠兵卡" in report) is shown
+    assert ("未找到符合条件的对手" in report) is not shown

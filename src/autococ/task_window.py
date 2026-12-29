@@ -11,7 +11,7 @@ from uuid import uuid4
 import math
 
 from .config import load_config
-from .desktop import display_reason, display_status, report_history, report_text
+from .desktop import display_reason, display_status, report_history, report_text, stop_summary, task_reason
 from .errors import AutoCOCError, ConfigError
 from .plans import ACCEPT_RISK, NAMES, read_plan, target_text
 from .routine_config import BATTLE_KINDS, RoutineConfig
@@ -687,7 +687,7 @@ class TaskWindow(Editor):
                     lines.extend(log.read_text("utf8", errors="replace").splitlines())
                 else:
                     lines.append("此报告没有关联日志，以下为任务回执。")
-                    lines.extend(t["task"] + "  " + display_reason(t["reason"]) for t in data["task_results"])
+                    lines.extend(t["task"] + "  " + task_reason(t) for t in data["task_results"])
             else:
                 lines.extend(self.logs)
             self.text_window("日志", "\n".join(lines))
@@ -811,7 +811,10 @@ class TaskWindow(Editor):
             stars = sum(t["metrics"].get("stars") or 0 for t in r["task_results"]
                         if t["status"] == "succeeded" and t["metrics"].get("receipt_kind") == "battle")
             self.set_totals(r, stars, net)
-            self.progress_note = display_reason(r["stop_reason"])
+            self.progress_note = stop_summary(r)
+            if (self.step_notes and r["stop_reason"] == "search_limit_reached_without_target"
+                    and self.progress_note != display_reason(r["stop_reason"])):
+                self.step_notes[-1] = self.progress_note
             if r["mode"] == "live" and self.pending():
                 self.progress_note = ("已保存断点，重开后可继续" if not r["failures"] and not r["cancelled"]
                                       else "需复核续办记录") + " · " + self.progress_note

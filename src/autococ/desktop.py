@@ -229,15 +229,36 @@ def report_history(directory: Path, limit: int = 100) -> tuple[list[tuple[Path, 
     return reports, errors
 
 
+def task_reason(result: dict) -> str:
+    reason = str(result.get("reason", "未知"))
+    metrics = result.get("metrics") or {}
+    actions = metrics.get("deployment") or {}
+    if (reason == "search_limit_reached_without_target" and result.get("status") == "limited"
+            and metrics.get("strategy") == "event_line" and metrics.get("returned_home") is True
+            and metrics.get("deployment_error") == "No independent siege boundary"
+            and all(actions.get(key) == 0 for key in ("issued_placements", "attempted_placements", "offensive_actions"))):
+        return "未确认独立赠兵卡，未投放，已回村。请等赠兵可用后再试"
+    return display_reason(reason)
+
+
+def stop_summary(payload: dict) -> str:
+    reason = str(payload.get("stop_reason", "未知"))
+    tasks = payload.get("task_results")
+    if (reason == "search_limit_reached_without_target" and isinstance(tasks, list)
+            and tasks and isinstance(tasks[-1], dict) and tasks[-1].get("reason") == reason):
+        return task_reason(tasks[-1])
+    return display_reason(reason)
+
+
 def report_text(payload: dict) -> str:
     mode = "离线预演 · 不计真实成功与收益" if payload.get("mode") == "dry-run" else "实机运行 · 是否验收以证据为准"
     lines = [mode, f"运行：{payload.get('run_id', '未知')}", f"开始：{payload.get('started_at', '未知')}",
-             f"停止原因：{display_reason(str(payload.get('stop_reason', '未知')))}", ""]
+             f"停止原因：{stop_summary(payload)}", ""]
     for result in payload.get("task_results", []):
         if isinstance(result, dict):
             lines.extend([f"{TASK_LABELS.get(result.get('task'), result.get('task'))} · "
                           f"{display_status(result.get('status'), result.get('reason', ''))}",
-                          display_reason(str(result.get("reason", "未知"))), ""])
+                          task_reason(result), ""])
             if receipt := games_receipt(result.get("metrics")):
                 lines.append(receipt)
             agent = (result.get("metrics") or {}).get("vision_agent")
