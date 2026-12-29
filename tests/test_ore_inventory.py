@@ -195,6 +195,19 @@ class OreInventoryTests(unittest.TestCase):
                 self.assertIsNone(observe_ore_inventory(first_frame, base, client_version=VERSION,
                                                         line_reader=Mock(return_value=readings)))
 
+    def test_current_equipment_surface_never_combines_different_client_versions(self):
+        now = time.monotonic()
+        first = snapshot("first", frame_id="a", observed=now - 1)
+        second = snapshot("second", frame_id="b", observed=now)
+        current = "19.32.21"
+        a = read_ore_inventory_snapshot(first, client_version=current)
+        b = read_ore_inventory_snapshot(second, client_version=current)
+        self.assertIsNotNone(a)
+        self.assertIsNotNone(b)
+        self.assertEqual(verify_stable_ore_inventory(a, b)["client_version"], current)
+        self.assertIsNone(verify_stable_ore_inventory(a, dict(b, client_version=VERSION)))
+        self.assertIsNone(read_ore_inventory_snapshot(first, client_version="19.32.22"))
+
     def test_version_page_anchors_and_icons_fail_closed(self):
         path = FIXTURES / "first.png"
         base = ocr()

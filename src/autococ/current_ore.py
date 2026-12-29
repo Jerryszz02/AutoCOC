@@ -1,0 +1,161 @@
+"""Single, read-only blacksmith visit on the pinned 19.32.21 desktop session."""
+import time
+
+import cv2
+
+from .errors import FlowError
+from .images import read_frame, read_template
+from .ore_inventory import (close_ore_inventory, read_ore_inventory_snapshot,
+                            verify_stable_ore_inventory)
+from .ore_navigation import (_TEMPLATES, _exact, _home, _inside, _looks_selected,
+                             _ocr_digest, _overlaps, _sha256)
+from .single_round import inventory
+
+
+def _match(image, name, area=(300, 115, 1000, 470)):
+    tile = read_template(_TEMPLATES / f"ore_{name}_19_32_21.png")
+    left, top, right, bottom = area
+    scores = cv2.matchTemplate(image[top:bottom, left:right], tile, cv2.TM_CCOEFF_NORMED)
+    _, peak, _, (x, y) = cv2.minMaxLoc(scores)
+    scores[max(y - 25, 0):y + 26, max(x - 25, 0):x + 26] = -1
+    runner = float(scores.max())
+    x += left
+    y += top
+    region = image[y:y + tile.shape[0], x:x + tile.shape[1]]
+    mad = float(cv2.absdiff(region, tile).mean())
+    limit, deviation = (.995, 5) if name == "equipment" else (.985, 3)
+    if peak >= limit and peak - runner >= .15 and mad <= deviation:
+        return dict(x=x, y=y, peak=peak, runner=runner, mad=mad)
+
+
+def _roof(image, observations):
+    rows = observations["ocr"]
+    if any("铁匠铺" in r["text"] or r["text"] in
+           {"信息", "装备", "确认", "购买", "取消", "是否", "花费", "升级"} for r in rows):
+        return None
+    candidates = []
+    for scale in ("far", "near"):
+        roof = _match(image, scale + "_roof")
+        if not roof:
+            continue
+        x, y = roof["x"], roof["y"]
+        chimney = _match(image, scale + "_chimney")
+        if (not 705 <= x <= 746 or not 148 <= y <= 193 or not chimney
+                or (chimney["x"], chimney["y"]) != (x + 5, y - 5)):
+            continue
+        x, y = x + 10, y + 11
+        if any(_overlaps(t["bbox"], (x - 7, y - 7, x + 7, y + 7))
+               for t in observations.get("collectibles", ())):
+            continue
+        if any(_overlaps(t["bbox"], (x - 3, y - 3, x + 3, y + 3)) for t in rows):
+            continue
+        candidates.append(dict(scale=scale, roof=roof, chimney=chimney, point=[x, y]))
+    if len(candidates) == 1:
+        return candidates[0]
+
+
+def _menu(image, observations):
+    # The old Equipment position is now an upgrade. Require both upgrade labels
+    # elsewhere, as well as the unique rightmost Equipment label AND icon.
+    rows = observations["ocr"]
+    titles = [r for r in rows if "铁匠铺" in r["text"]]
+    if (len(titles) != 1 or titles[0]["text"] not in ("铁匠铺（10级", "铁匠铺（10级）")
+            or not _exact(rows, titles[0]["text"], (525, 450, 757, 508), .90)
+            or not _exact(rows, "信息", (400, 570, 472, 622), .99)
+            or not _exact(rows, "升级", (535, 570, 605, 622), .99)
+            or not _exact(rows, "升级", (675, 570, 744, 622), .99)
+            or not _exact(rows, "装备", (818, 575, 882, 620), .99)
+            or sum(r["text"] == "装备" or _inside(r["bbox"], (790, 506, 907, 617))
+                   for r in rows) != 1):
+        return None
+    icon = _match(image, "equipment", (372, 502, 917, 608))
+    if icon and (icon["x"], icon["y"]) == (823, 527):
+        return dict(icon=icon, point=[848, 551])
+
+
+def _proof(frame, detector):
+    o = frame.observations
+    if (not _home(frame) or not o.get("frame_id") or o.get("repeated_pixels")
+            or detector is _roof and _looks_selected(frame)
+            or any(o.get(key) is not None for key in (
+                "event_panel", "battle_reward", "unit_detail", "hero_detail", "cloud_cover",
+                "startup_logo", "event_reward_track", "request_dialog", "spell_detail"))):
+        return None
+    path = frame.screenshot_path
+    before = _sha256(path)
+    source = read_frame(path)
+    if source is None or source.shape != (1440, 2560, 3):
+        return None
+    found = detector(cv2.resize(source, (1280, 720), interpolation=cv2.INTER_AREA), o)
+    if found and _sha256(path) == before:
+        return dict(**found, frame=str(path), frame_id=o["frame_id"], sha256=before,
+                    captured=o["observed_at_monotonic"], ocr_digest=_ocr_digest(o["ocr"]))
+
+
+def _open(session, detector, label, end):
+    previous = None
+    for _ in range(10):
+        session.check_device()
+        if time.monotonic() >= end:
+            break
+        frame = session.observe(label)
+        if not _home(frame) or inventory(frame) != session.expected_balance:
+            raise FlowError("铁匠铺识别期间主村或库存变化")
+        item = _proof(frame, detector)
+        if (item and previous and item["point"] == previous["point"]
+                and item.get("scale") == previous.get("scale")):
+            session.pending.check()
+            session.check_device()
+            if (frame is not session.last_snapshot or _proof(frame, detector) != item
+                    or previous["frame_id"] == item["frame_id"] or previous["frame"] == item["frame"]
+                    or not 0 < item["captured"] - previous["captured"] <= 12
+                    or not 0 <= time.monotonic() - item["captured"] < 8 or time.monotonic() >= end):
+                raise FlowError("铁匠铺定位帧已过期或发生变化")
+            session.event("ore_navigation", target=label, previous=previous, current=item)
+            session.tap(frame, tuple(item["point"]), reason=label)
+            return [previous, item]
+        previous = item
+    raise FlowError("未连续确认铁匠铺位置" if detector is _roof else "未连续确认装备按钮，禁止点击升级")
+
+
+def read(session, *, timeout_sec):
+    if ((session.client_version, session.client_version_code) != ("19.32.21", 190032022)
+            or tuple(session.config.game.baseline_resolution) != (1280, 720)
+            or session.live_timeline is not True or not session.verified_home
+            or session.searches_left != 0):
+        raise FlowError("读取矿石需要已核验的指定账号、版本及独立免费任务")
+    end = min(time.monotonic() + timeout_sec, session.task_deadline, session.deadline)
+    roof = _open(session, _roof, "ore-blacksmith", end)
+    menu = _open(session, _menu, "ore-equipment", end)
+    session.recognizer.read_current_ores = True
+    try:
+        readings = []
+        for _ in range(2):
+            session.check_device()
+            frame = session.observe("ore-inventory")
+            item = read_ore_inventory_snapshot(frame, client_version=session.client_version)
+            if not item:
+                raise FlowError("三种矿石未全部识别")
+            readings.append(item)
+        verified = verify_stable_ore_inventory(*readings)
+        if not verified:
+            raise FlowError("两帧矿石库存不一致")
+        session.pending.check()
+        session.check_device()
+        if time.monotonic() >= end:
+            raise FlowError("读取矿石超时")
+        closed = close_ore_inventory(session, frame, timeout_sec=min(30, end - time.monotonic()))
+    finally:
+        session.recognizer.read_current_ores = False
+    homes = []
+    for frame in (session.last_snapshot, session.observe("ore-home-again")):
+        if (not _home(frame) or frame.observations.get("repeated_pixels")
+                or inventory(frame) != session.expected_balance or time.monotonic() >= end):
+            raise FlowError("读取后主村或库存未核验")
+        homes.append(dict(frame=str(frame.screenshot_path), frame_id=frame.observations["frame_id"],
+                          sha256=_sha256(frame.screenshot_path)))
+    if homes[0]["frame_id"] == homes[1]["frame_id"] or homes[0]["frame"] == homes[1]["frame"]:
+        raise FlowError("回村证据重复")
+    return dict(status="stable_inventory_read", roof=roof, menu=menu, selected=menu[-1],
+                inventory=verified, close=closed, home_evidence=homes, returned_home=True,
+                account_verified=True, reward_inventory_verified=False)

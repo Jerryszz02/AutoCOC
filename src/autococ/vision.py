@@ -414,7 +414,9 @@ class ScreenshotRecognizer:
             if event_reward_track is not None:
                 scene, confidence, reasons = SCENE_POPUP, .95, ["current_event_reward_track_verified"]
         ore_inventory = None
-        if (self.client_version == "18.647.2" and not account_claim_visible
+        ore_page = (self.client_version == "18.647.2" or self.client_version == "19.32.21"
+                    and getattr(self, "read_current_ores", False) is True)
+        if (ore_page and not account_claim_visible
                 and account_in_use is None and hero_detail is None and unit_detail is None
                 and spell_detail is None and event_panel is None and event_reward_track is None
                 and scene in {SCENE_UNKNOWN, SCENE_POPUP}

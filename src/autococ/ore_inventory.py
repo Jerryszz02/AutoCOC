@@ -1,4 +1,4 @@
-"""Read the three ores on the 18.647.2 hero-equipment page.
+"""Read the three ores on the verified 18.647.2 and 19.32.21 equipment pages.
 
 This module does not navigate to the blacksmith or establish a reward delta.
 Recognition is read-only; the optional close helper acts only on a current,
@@ -24,6 +24,7 @@ from .home_evidence import home_navigation_verified
 
 
 CLIENT_VERSION = "18.647.2"
+EQUIPMENT_VERSIONS = (CLIENT_VERSION, "19.32.21")
 BASELINE = (1280, 720)
 _TEMPLATES = Path(__file__).resolve().parents[2] / "assets" / "templates"
 _ANCHORS = {
@@ -183,7 +184,7 @@ def observe_ore_inventory(frame_path: str | Path, ocr: list[dict], *,
     None means the surface or a number is ambiguous. No value is inferred from
     another frame or from the event reward amount.
     """
-    if (client_version != CLIENT_VERSION or
+    if (client_version not in EQUIPMENT_VERSIONS or
             not isinstance(baseline_resolution, (list, tuple)) or tuple(baseline_resolution) != BASELINE):
         return None
     if not isinstance(ocr, list) or any(not isinstance(item, dict) for item in ocr):
@@ -304,7 +305,8 @@ def verify_stable_ore_inventory(first: dict, second: dict, *, max_gap_sec: float
             or not 0 < max_gap_sec <= 30):
         return None
     if any(item.get("surface") != "hero_equipment_ore_inventory" or
-           item.get("client_version") != CLIENT_VERSION or
+           item.get("client_version") not in EQUIPMENT_VERSIONS or
+           item.get("client_version") != first.get("client_version") or
            not isinstance(item.get("frame"), str) or not item["frame"] or
            not isinstance(item.get("frame_sha256"), str) or
            not re.fullmatch(r"[0-9a-f]{64}", item["frame_sha256"]) or
@@ -335,7 +337,7 @@ def verify_stable_ore_inventory(first: dict, second: dict, *, max_gap_sec: float
     if any(balances[name] != {"amount": second["ores"][name]["amount"],
                               "capacity": second["ores"][name]["capacity"]} for name in expected):
         return None
-    return {"status": "stable_inventory_read", "client_version": CLIENT_VERSION,
+    return {"status": "stable_inventory_read", "client_version": first["client_version"],
             "ores": balances, "frames": [{"frame": item["frame"], "frame_id": item["frame_id"],
                                           "frame_sha256": item["frame_sha256"]} for item in (first, second)],
             "account_verified": False, "reward_inventory_verified": False,
@@ -347,7 +349,8 @@ def close_ore_inventory(session, snapshot, *, timeout_sec: float = 15) -> dict:
     if type(timeout_sec) not in (int, float) or not 0 < timeout_sec <= 30:
         raise ValueError("Invalid ore-inventory close timeout")
     end = min(time.monotonic() + timeout_sec, session.deadline, session.task_deadline)
-    if (session.client_version != CLIENT_VERSION or
+    if (session.client_version not in EQUIPMENT_VERSIONS or
+            (session.client_version == "19.32.21" and getattr(session, "client_version_code", None) != 190032022) or
             tuple(session.config.game.baseline_resolution) != BASELINE):
         raise FlowError("Unsupported hero-equipment page version")
     session.check_deadline()

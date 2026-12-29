@@ -1,0 +1,105 @@
+"""Reject ambiguous or stale positions, especially the former Equipment button."""
+from types import SimpleNamespace as NS
+import time
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+from autococ import current_ore as ore
+from autococ.desktop import stop_summary, task_reason
+from autococ.errors import ConfigError, FlowError
+from autococ.images import read_template
+from test_task_dispatch import device, offline, only, tk_host, window
+
+
+def tile(name):
+    return read_template(ore._TEMPLATES / f"ore_{name}_19_32_21.png")
+
+
+@pytest.mark.parametrize("scale", ["far", "near"])
+def test_two_landmarks_unique_no_touch_under_capture_bubble(scale):
+    image = np.zeros((720, 1280, 3), np.uint8)
+    image[181:203, 720:738] = tile(scale + "_roof")
+    assert not ore._roof(image, dict(ocr=[]))
+    image[176:193, 725:749] = tile(scale + "_chimney")
+    assert ore._roof(image, dict(ocr=[]))["point"] == [730, 192]
+    assert not ore._roof(image, dict(ocr=[], collectibles=[dict(bbox=[724, 182, 756, 210])]))
+    assert not ore._roof(image, dict(ocr=[dict(text="升级", bbox=[600, 600, 640, 625])]))
+    image[260:282, 460:478] = tile(scale + "_roof")
+    assert not ore._roof(image, dict(ocr=[]))
+
+
+def test_equipment_icon_label_and_two_separate_upgrade_controls():
+    image = np.zeros((720, 1280, 3), np.uint8)
+    rows = [dict(text=t, bbox=[x, y, x + 45, y + 12], confidence=1) for t, x, y in
+            (("铁匠铺（10级", 561, 473), ("信息", 410, 582), ("升级", 540, 582),
+             ("升级", 681, 582), ("装备", 821, 582))]
+    image[527:575, 683:735] = tile("equipment")
+    assert not ore._menu(image, dict(ocr=rows))
+    image[527:575, 823:875] = tile("equipment")
+    assert not ore._menu(image, dict(ocr=rows))
+    image[527:575, 683:735] = 0
+    assert ore._menu(image, dict(ocr=rows))["point"] == [848, 551]
+    for row in rows:
+        assert not ore._menu(image, dict(ocr=[r for r in rows if r is not row]))
+    assert not ore._menu(image, dict(ocr=rows + [rows[-1]]))
+
+
+@pytest.mark.parametrize("fault", ["stale", "changed", "identical", "occluded", "valid"])
+def test_current_pair_only(monkeypatch, fault):
+    t = time.monotonic() - (15 if fault == "stale" else 3)
+    session = Mock(expected_balance={})
+    session.last_snapshot = NS()
+    session.observe.return_value = session.last_snapshot
+    monkeypatch.setattr(ore, "inventory", lambda _: {})
+    monkeypatch.setattr(ore, "_home", lambda _: True)
+    def item(i):
+        return dict(point=[848, 551], frame=str(i), frame_id=i, captured=t + i)
+    last = 1 if fault == "identical" else 2
+    reads = [item(1), item(last), item(3 if fault == "changed" else last)]
+    monkeypatch.setattr(ore, "_proof", Mock(side_effect=[None] * 10 if fault == "occluded" else reads))
+    if fault == "valid":
+        ore._open(session, ore._menu, "menu", t + 60)
+        session.tap.assert_called_once_with(session.last_snapshot, (848, 551), reason="menu")
+    else:
+        with pytest.raises(FlowError):
+            ore._open(session, ore._menu, "menu", t + 60)
+        session.tap.assert_not_called()
+
+
+def test_version_pinned():
+    session = Mock(client_version="19.32.21", client_version_code=1)
+    with pytest.raises(FlowError):
+        ore.read(session, timeout_sec=30)
+    session.observe.assert_not_called()
+
+
+def test_only_independent_visit(window):
+    only(window, "train")
+    window.add("ore_inventory")
+    with pytest.raises(ConfigError, match="单独运行"):
+        window.snapshot(live=True).prepare()
+
+
+def test_ore_dispatch_free_and_balanced(window, device, monkeypatch):
+    only(window)
+    window.add("ore_inventory")
+    result = dict(status="stable_inventory_read", returned_home=True, account_verified=True,
+                  home_evidence=[dict(frame="home1"), dict(frame="home2")],
+                  inventory=dict(status="stable_inventory_read", ores={
+                      "shiny": dict(amount=14108), "glowy": dict(amount=461), "starry": dict(amount=96)}))
+    read = Mock(return_value=result)
+    monkeypatch.setattr(ore, "read", read)
+    stats = device.execute()
+    assert not stats.failures, stats.stop_reason
+    read.assert_called_once()
+    assert not device.calls and device.session.searches_left == 0
+    with pytest.raises(FlowError):
+        device.session.reserve_search(1800, 0)
+    assert stats.provenance["single_round"]["net"] == dict.fromkeys(device.stock, 0)
+    task = vars(stats.task_results[-1])
+    assert task["metrics"]["account_verified"] and not task["metrics"]["reward_inventory_verified"]
+    assert "闪亮 14,108，璀璨 461，星辉 96" in task_reason(task)
+    assert task_reason(task) == stop_summary(dict(task_results=[task]))
+    assert "14,108" not in task_reason(dict(task, status="failed"))

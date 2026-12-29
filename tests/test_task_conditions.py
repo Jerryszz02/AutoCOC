@@ -29,8 +29,13 @@ def preview(w):
     plan = draft.prepare().routine
     live = w.snapshot(live=True)
     assert draft.snapshot == live.snapshot
-    with pytest.raises(ConfigError, match="整轮未启动"):
-        live.prepare()
+    if [t.kind for t in enabled(plan)] == ["ore_inventory"]:
+        config = live.prepare()
+        assert "single" in config.profiles and config.routine == plan
+        assert not config.hybrid_ai.battle_enabled and not config.hybrid_ai.activity_enabled
+    else:
+        with pytest.raises(ConfigError, match="整轮未启动"):
+            live.prepare()
     return plan
 
 

@@ -233,6 +233,13 @@ def report_history(directory: Path, limit: int = 100) -> tuple[list[tuple[Path, 
 def task_reason(result: dict) -> str:
     reason = str(result.get("reason", "未知"))
     metrics = result.get("metrics") or {}
+    if (reason == "ore_inventory_stable_read_returned_home" and result.get("status") == "succeeded"
+            and metrics.get("inventory_read_verified") and metrics.get("returned_home")):
+        ores = (metrics.get("inventory") or {}).get("ores") or {}
+        labels = {"shiny": "闪亮", "glowy": "璀璨", "starry": "星辉"}
+        if all(isinstance(ores.get(k), dict) and type(ores[k].get("amount")) is int for k in labels):
+            counts = "，".join(f"{label} {ores[k]['amount']:,}" for k, label in labels.items())
+            return f"矿石库存已核实并回村，{counts}"
     actions = metrics.get("deployment") or {}
     if (reason == "search_limit_reached_without_target" and result.get("status") == "limited"
             and metrics.get("strategy") == "event_line" and metrics.get("returned_home") is True
@@ -247,6 +254,10 @@ def stop_summary(payload: dict) -> str:
     tasks = payload.get("task_results")
     if (reason == "search_limit_reached_without_target" and isinstance(tasks, list)
             and tasks and isinstance(tasks[-1], dict) and tasks[-1].get("reason") == reason):
+        return task_reason(tasks[-1])
+    if (isinstance(tasks, list) and tasks and isinstance(tasks[-1], dict)
+            and tasks[-1].get("reason") == "ore_inventory_stable_read_returned_home"
+            and not payload.get("failures") and (tasks[-1].get("metrics") or {}).get("account_verified")):
         return task_reason(tasks[-1])
     return display_reason(reason)
 

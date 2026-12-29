@@ -333,7 +333,14 @@ class SingleRunner(FlowRunner):
         self.summary = {"core_complete": False, "donation": "not_run", "recovery": self.recovery.records}
 
     def _handler(self, task):
-        handler = super()._handler(task)
+        if task == "ore_inventory" and getattr(self, "desktop_run", None) is not None:
+            from .daily import _ore_inventory_task
+            spec, = (t for t in self.config.routine.tasks if t.enabled)
+
+            def handler(session):
+                return _ore_inventory_task(session, spec, desktop=True)
+        else:
+            handler = super()._handler(task)
 
         def run(session):
             session.check_device()

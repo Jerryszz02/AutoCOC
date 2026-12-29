@@ -18,9 +18,12 @@ class _RecordedTaskFailure(FlowError):
     """Abort the queue without recording the same task failure twice."""
 
 
-def _ore_inventory_task(session, spec) -> TaskResult:
+def _ore_inventory_task(session, spec, *, desktop=False) -> TaskResult:
     """Read current ore balances once; this does not verify a reward delta."""
-    from .ore_navigation import read_current_ore_inventory
+    if desktop:
+        from .current_ore import read as read_current_ore_inventory
+    else:
+        from .ore_navigation import read_current_ore_inventory
 
     receipt = None
     failure = None
@@ -57,7 +60,8 @@ def _ore_inventory_task(session, spec) -> TaskResult:
     metrics = {"receipt_kind": "ore_inventory", "receipt": receipt,
                "inventory": inventory, "home_evidence": homes,
                "inventory_read_verified": bool(verified),
-               "returned_home": bool(verified), "account_verified": False,
+               "returned_home": bool(verified),
+               "account_verified": bool(verified and desktop and receipt.get("account_verified") is True),
                "reward_inventory_verified": False, "formal_success": False,
                "failure": failure}
     if not verified:
@@ -441,6 +445,7 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
             runner._notify("task_started", task=spec.id, cycle=1)
         result = (_event_reward_task(session, spec) if spec.kind == "event_reward"
                   else _ore_inventory_task(session, spec) if spec.kind == "ore_inventory"
+                  and not (guarded and desktop is not None)
                   else runner._handler(spec.kind)(session))
         # Unsupported donation remains an explicit capability result, not an empty chat.
         if result.status == "failed" and result.reason == "donation_interaction_not_supported":

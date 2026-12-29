@@ -21,7 +21,7 @@ from .preflight import record
 from .queue_lock import live_guard
 from .reporting import RunStats, TaskResult, summarize_run, write_report
 from .routine_config import GoalConfig
-from .single_round import SingleRunner, PRICE, prepare_queue
+from .single_round import SingleRunner, PRICE, prepare_queue, preset
 from .task_ledger import Allowance, Checkpoint, OfflineAllowance, balance, file_hash, search_ledger
 from .task_plans import Preferences, digest, enabled, issues, packed, searches
 from .task_startup import Startup, SERIAL, account_reference, available, awake, check_maa
@@ -50,6 +50,8 @@ class Job:
         return self.config.stop.max_runs
 
     def queue_config(self, config):
+        if tuple(t.kind for t in enabled(config.routine)) == ("ore_inventory",):
+            return replace(preset(config), routine=config.routine, stop=config.stop)
         prepared = prepare_queue(config)
         return replace(prepared, stop=replace(prepared.stop, max_runs=self.battle_cap))
 
@@ -90,7 +92,11 @@ class Job:
         ai = config.hybrid_ai
         if not config.runtime.dry_run:
             for i, t in enumerate(tasks, 1):
-                if t.kind in ("event", "ore_inventory", "event_reward") or (
+                if t.kind == "ore_inventory" and (
+                        len(tasks) != 1 or self.recovery or self.pref.pause_after or self.pref.farm
+                        or config.routine.maintenance_interval_sec):
+                    raise ConfigError("读取矿石请单独运行，并关闭异常恢复和周期维护，整轮未启动")
+                if t.kind in ("event", "event_reward") or (
                         t.kind == "clan_games" and not t.games_mode):
                     raise ConfigError(f"第 {i} 项依赖旧活动适配，尚未核验 19.32.21，整轮未启动")
                 if t.games_mode in ("accept_one", "continuous") and not self.consent:
@@ -218,7 +224,7 @@ class DesktopRun:
                 session.startup_wait = None
             session.desktop_allowance = self.allowance or OfflineAllowance()
             session.allow_free_overflow = self.job.free_overflow is True
-            if self.pref.free_only:
+            if self.receipt['search_cap'] == 0:
                 def reject(*args):
                     raise FlowError("仅检查库存，本轮禁止搜敌")
                 session.reserve_search = reject
@@ -232,7 +238,7 @@ class DesktopRun:
         identity = executor(task, self.pref)
         session.live_timeline = identity != "hybrid_battle"
         session.recognizer.live_timeline = session.live_timeline
-        if self.pref.free_only:
+        if self.receipt['search_cap'] == 0:
             session.searches_left = 0
         row = dict(task=task.id, executor=identity, searches=session.searches_left,
                    battles_left=self.job.battle_cap - len(self.verified_segments) - stats.battles_completed,
