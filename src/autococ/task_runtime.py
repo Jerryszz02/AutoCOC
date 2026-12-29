@@ -187,6 +187,7 @@ class DesktopRun:
     def new_receipt(self):
         self.step += 1
         self.receipt = dict(snapshot=self.job.snapshot, group=self.group, segment=self.step,
+                            log=self.check.get("desktop_log"),
                             previous=list(self.verified_segments),
                             revision=self.check["revision"], source=self.check["fingerprint"],
                             started=time.time(), steps=[], goals=[], combo=self.job.combo,
@@ -332,6 +333,34 @@ class DesktopRun:
                 self.new_receipt()
 
 
+class ToolsController(DesktopController):
+    """The old read-only tools keep their own live guard and stop event."""
+    @contextmanager
+    def ready(self, seconds):
+        with awake():
+            available(datetime.now(), seconds)
+            check_maa()
+            if self.stop_event.is_set():
+                raise StopRequested()
+            yield
+
+    def _run_picker(self, config_path, output, pages, limit_sec):
+        try:
+            with self.ready(limit_sec):
+                super()._run_picker(config_path, output, pages, limit_sec)
+        except (Exception, StopRequested) as exc:
+            self.events.put(dict(kind="picker_finished", output=str(output),
+                                 result=dict(status="failed", reason=str(exc), output=str(output))))
+
+    def _run_event_check(self, config, adapter_path):
+        try:
+            with self.ready(config.stop.max_duration_sec):
+                super()._run_event_check(config, adapter_path)
+        except (Exception, StopRequested) as exc:
+            self.events.put(dict(kind="event_check_finished", output=str(config.runtime.report_dir),
+                                 result=dict(status="failed", reason=str(exc))))
+
+
 class TaskController(DesktopController):
     def start_job(self, job):
         if self.running:
@@ -351,11 +380,13 @@ class TaskController(DesktopController):
         try:
             config = job.prepare()
             folder.mkdir(parents=True, exist_ok=True)
-            logger.addHandler(logging.FileHandler(folder / f"desktop-{uuid4().hex}.log", encoding="utf8"))
+            name = f"desktop-{uuid4().hex}.log"
+            logger.addHandler(logging.FileHandler(folder / name, encoding="utf8"))
             check = record(config, "desktop")
+            run = DesktopRun(job, {**check, "desktop_log": name}, self.stop_event, self.events.put, started)
+            logger.info("方案 %s 模式 %s", job.snapshot["sha256"], "预演" if config.runtime.dry_run else "实机")
             if not config.runtime.dry_run and check["blockers"]:
                 raise ConfigError("，".join(check["blockers"]))
-            run = DesktopRun(job, check, self.stop_event, self.events.put, started)
             stats = run.run(config, logger)
             report = folder / f"run-{stats.run_id}.json"
         except (Exception, KeyboardInterrupt) as exc:

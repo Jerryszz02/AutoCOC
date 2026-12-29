@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 from uuid import uuid4
-import os
+import math
 
 from .config import load_config
 from .desktop import display_reason, display_status, report_history, report_text
@@ -17,7 +17,7 @@ from .plans import ACCEPT_RISK, NAMES, read_plan, target_text
 from .routine_config import BATTLE_KINDS, RoutineConfig
 from .task_editor import Editor, STYLES, title
 from .task_plans import Library, Preferences, enabled, issues, model_summary, new_task, searches, short_goal
-from .task_runtime import TaskController, executor, freeze, progress_totals
+from .task_runtime import TaskController, ToolsController, executor, freeze, progress_totals
 from .task_widgets import (BG, BLUE, ICONS, INK, LINE, MUTED, PAPER, SOFT, WARN, Card, Scroll,
                            button, clear, divider, font, label, row)
 
@@ -33,6 +33,7 @@ class TaskWindow(Editor):
         root.configure(bg=BG)
         root.option_add("*Font", font())
         self.controller = controller or TaskController()
+        self.tool_app = None
         self.busy = self.closing = self.expanded = self.advanced = self.recovery = False
         self.mode = tk.StringVar(root, value="离线预演")
         self.invalid = set()
@@ -557,12 +558,60 @@ class TaskWindow(Editor):
 
     def legacy_tools(self):
         from .gui import AutoCOCApp
+        if self.tool_app and self.tool_app.root.winfo_exists():
+            self.tool_app.root.lift()
+            return
+        desktop = self
+
+        class DataTools(AutoCOCApp):
+            def _confirm(self, action):
+                if desktop.busy or self.controller.running:
+                    desktop.error("已有任务正在运行，请先停止并等待核验结束")
+                    return False
+                return messagebox.askyesno("仅本次实机读取", action + "需要操作游戏并保存截图。"
+                                           "请确认指定实例空闲且游戏位于主村。是否继续？",
+                                           default="no", parent=self.root)
+
+            def start_picker(self):
+                if self._confirm("配兵和法术分页采集"):
+                    super().start_picker()
+
+            def start_event_check(self):
+                if self._confirm("检查活动进度"):
+                    super().start_event_check()
+
         win = tk.Toplevel(self.root)
-        tools = AutoCOCApp(win, self.path)
+        self.tool_app = tools = DataTools(win, self.path, controller=ToolsController())
         tools.pages.select(1)
         tools.start_button.configure(command=lambda: self.error("请在日常任务窗口开始本轮"))
         tools.single_button.configure(command=lambda: self.error("请载入「打一场」方案"))
         win.title("AutoCOC · 策略与数据工具")
+
+    def view_frame(self, path):
+        try:
+            original = tk.PhotoImage(master=self.root, data=path.read_bytes())
+        except (tk.TclError, OSError) as exc:
+            self.error(exc)
+            return
+        win = self.dialog(path.name, "1000x650")
+        bar = row(win, pady=5, padx=8)
+        label(bar, f"{original.width()} × {original.height()}", color=MUTED)
+        canvas = tk.Canvas(win, bg=BG, highlightthickness=0)
+        h = ttk.Scrollbar(win, orient="horizontal", command=canvas.xview)
+        v = ttk.Scrollbar(win, orient="vertical", command=canvas.yview)
+        canvas.configure(xscrollcommand=h.set, yscrollcommand=v.set)
+        h.pack(side="bottom", fill="x")
+        v.pack(side="right", fill="y")
+        canvas.pack(fill="both", expand=True)
+        def zoom(raw):
+            canvas.delete("all")
+            scale = max(1, math.ceil(original.width()/970), math.ceil(original.height()/570))
+            canvas.image = original if raw else original.subsample(scale)
+            canvas.create_image(0, 0, anchor="nw", image=canvas.image)
+            canvas.configure(scrollregion=canvas.bbox("all"))
+        button(bar, "原始尺寸", lambda: zoom(True), color=BLUE).pack(side="right")
+        button(bar, "缩放查看", lambda: zoom(False), color=BLUE).pack(side="right")
+        zoom(False)
 
     def history(self):
         if not self.library:
@@ -591,8 +640,11 @@ class TaskWindow(Editor):
                 return
             path, data = rows[box.curselection()[0]]
             paths.clear()
-            paths.extend(dict.fromkeys(
-                self.path.parent / p for t in data["task_results"] for p in t.get("evidence", [])))
+            info = data.get("provenance", {}).get("desktop", {})
+            frames = [p for t in data["task_results"] for p in t.get("evidence", [])]
+            frames.extend(info.get("startup", {}).get("home", []))
+            frames.extend(p for g in info.get("goals", []) for p in g.get("evidence", []))
+            paths.extend(dict.fromkeys(self.path.parent / p for p in frames if isinstance(p, str)))
             evidence.set("")
             evidence.configure(values=[p.name for p in paths])
             if paths:
@@ -600,19 +652,38 @@ class TaskWindow(Editor):
             details.configure(state="normal")
             details.delete("1.0", "end")
             details.insert("1.0", report_text(data))
+            if info.get("previous"):
+                details.insert("end", "\n\n本轮已核验的前序子轮\n" +
+                               "\n".join(r["run"] for r in info["previous"]))
             details.configure(state="disabled")
         def open_file(path, extensions):
             file = path.resolve()
             if file.is_file() and file.suffix.lower() in extensions and file.is_relative_to(self.folder):
-                os.startfile(str(file))
+                if file.suffix.lower() == ".json":
+                    self.text_window(file.name, file.read_text("utf8"))
+                else:
+                    self.view_frame(file)
             else:
                 self.error("文件不在当前报告目录内或已不存在")
         button(bar, "原始截图", lambda: open_file(paths[evidence.current()], {".png", ".jpg"})
                if evidence.current() >= 0 else None, color=BLUE).pack(side="left")
         button(bar, "原始报告", lambda: open_file(rows[box.curselection()[0]][0], {".json"})
                if box.curselection() else None, color=BLUE).pack(side="left")
-        button(bar, "日志", lambda: self.text_window("日志", "\n".join(self.logs + errors)),
-               color=BLUE).pack(side="left")
+        def show_log():
+            lines = list(errors)
+            if box.curselection():
+                data = rows[box.curselection()[0]][1]
+                info = data.get("provenance", {}).get("desktop", {})
+                log = (self.folder / (info.get("log") or "")).resolve()
+                if log.parent == self.folder and log.suffix == ".log" and log.is_file():
+                    lines.extend(log.read_text("utf8", errors="replace").splitlines())
+                else:
+                    lines.append("此报告没有关联日志，以下为任务回执。")
+                    lines.extend(t["task"] + "  " + display_reason(t["reason"]) for t in data["task_results"])
+            else:
+                lines.extend(self.logs)
+            self.text_window("日志", "\n".join(lines))
+        button(bar, "日志", show_log, color=BLUE).pack(side="left")
         box.bind("<<ListboxSelect>>", show)
         if rows:
             box.selection_set(0)
@@ -749,14 +820,19 @@ class TaskWindow(Editor):
                 self.event(self.controller.events.get_nowait())
         except Empty:
             pass
-        if self.closing and not self.controller.running:
+        if self.closing and not self.controller.running and not self.tools_running():
             self.root.destroy()
             return
         self.root.after(70, self.poll)
 
+    def tools_running(self):
+        return self.tool_app is not None and self.tool_app.controller.running
+
     def close(self):
-        if self.controller.running:
+        if self.controller.running or self.tools_running():
             self.closing = True
+            if self.tools_running():
+                self.tool_app.close()
             self.stop()
         else:
             self.root.destroy()

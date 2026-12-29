@@ -48,7 +48,8 @@ def window(tmp_path, monkeypatch, tk_host):
     try:
         yield app
     finally:
-        root.destroy()
+        if root.winfo_exists():
+            root.destroy()
         assert not errors
 
 

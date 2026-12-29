@@ -145,3 +145,94 @@ def test_no_device_on_empty_preflight_and_preview(window, device, monkeypatch):
         assert not w.result["provenance"]["desktop"]["holds"]
     assert messages == ["运行前检查"] * 10
     assert not contact.called and not device.calls
+
+
+@pytest.mark.parametrize("stage", ["startup", "search", "return"])
+def test_interruption_preserves_pending_owner_and_never_replays(window, device, monkeypatch, tmp_path, stage):
+    from autococ.single_round import PendingAction
+    from autococ import task_startup
+    w = window
+    only(w, "resources")
+    issued = []
+    states = []
+    def power(value):
+        states.append(value)
+        return 0x80000000
+    if task_startup.sys.platform == "win32":
+        monkeypatch.setattr(task_startup.ctypes.windll.kernel32, "SetThreadExecutionState", power)
+    if stage == "startup":
+        monkeypatch.setattr(task_runtime.Startup, "connect", Mock(side_effect=RuntimeError("interruption")))
+    else:
+        def crash(session):
+            session.reserve_search(1800, 0)
+            with session.device_call("tap"):
+                issued.append("one")
+            if stage == "return":
+                session.observe("returned")
+            raise RuntimeError("interruption")
+        monkeypatch.setattr(combat, "run_battle", crash)
+    result = device.execute()
+    assert result.failures and not result.battles_completed
+    if task_startup.sys.platform == "win32":
+        assert states == [0x80000003, 0x80000000]
+    with run_lock():
+        pending = PendingAction(tmp_path / ".autococ/single-pending.json", "new")
+        if stage == "startup":
+            pending.check()
+            assert not issued
+        else:
+            with pytest.raises(FlowError):
+                pending.check()
+            marker = pending.path.read_bytes()
+    if stage != "startup":
+        with pytest.raises(FlowError):
+            device.execute()
+        assert issued == ["one"] and pending.path.read_bytes() == marker
+
+
+def test_close_waits_for_worker_and_keeps_the_specific_log(window, device, monkeypatch, tk_host):
+    w = window
+    isolate_worker(w, device, monkeypatch)
+    entered = Event()
+
+    def hold(startup):
+        entered.set()
+        startup.stop.wait(8)
+        startup.left()
+
+    monkeypatch.setattr(task_runtime.Startup, "connect", hold)
+    w.primary.invoke()
+    until(w, entered.is_set)
+    w.close()
+    assert device.stop.is_set() and w.closing
+    end = time.monotonic() + 5
+    while w.root.winfo_exists() and time.monotonic() < end:
+        tk_host.update()
+        time.sleep(.015)
+    assert not w.root.winfo_exists() and not w.controller.running
+    assert w.report.is_file() and w.result["cancelled"]
+    info = w.result["provenance"]["desktop"]
+    assert info["snapshot"]["sha256"] in (w.folder / info["log"]).read_text("utf8")
+    with run_lock():
+        pass
+
+
+@pytest.mark.parametrize("role", ["check", "picker"])
+def test_tools_do_not_connect_during_reserved_shift(tmp_path, monkeypatch, role):
+    from autococ.config import load_config
+    from autococ import picker_collection
+    controller = task_runtime.ToolsController()
+    def blocked(*args):
+        raise FlowError("MAA")
+    monkeypatch.setattr(task_runtime, "available", blocked)
+    unexpected = Mock(side_effect=AssertionError("contact"))
+    monkeypatch.setattr(controller, "_event_check_locked", unexpected)
+    monkeypatch.setattr(picker_collection, "collect_picker", unexpected)
+    if role == "check":
+        cfg = tmp_path / "config.toml"
+        cfg.write_text("", "utf8")
+        controller._run_event_check(load_config(cfg), cfg)
+    else:
+        controller._run_picker(tmp_path / "config.toml", tmp_path / "result", 1, 90)
+    assert controller.events.get_nowait()["result"]["reason"] == "MAA"
+    assert not unexpected.called
