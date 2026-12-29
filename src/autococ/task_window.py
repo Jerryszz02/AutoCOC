@@ -18,7 +18,8 @@ from .routine_config import BATTLE_KINDS, RoutineConfig
 from .task_editor import Editor, STYLES, title
 from .task_ledger import cost_summary
 from .task_plans import Library, Preferences, enabled, issues, model_summary, new_task, searches, short_goal
-from .task_runtime import TaskController, ToolsController, executor, freeze, progress_totals
+from .task_runtime import ToolsController, executor, freeze, progress_totals
+from .task_worker import WindowController
 from .task_widgets import (BG, BLUE, ICONS, INK, LINE, MUTED, PAPER, SOFT, WARN, Card, Scroll,
                            button, clear, divider, font, label, row)
 
@@ -33,7 +34,7 @@ class TaskWindow(Editor):
         root.minsize(960, 600)
         root.configure(bg=BG)
         root.option_add("*Font", font())
-        self.controller = controller or TaskController()
+        self.controller = controller or WindowController()
         self.tool_app = None
         self.busy = self.closing = self.expanded = self.advanced = self.recovery = False
         self.mode = tk.StringVar(root, value="离线预演")
@@ -840,7 +841,8 @@ class TaskWindow(Editor):
             pass
         if repaint and self.showing_progress:
             self.progress_view()
-        if self.closing and not self.controller.running and not self.tools_running():
+        # Worker exit can race the last queue read. Consume its final report before destroying Tk.
+        if self.closing and not self.busy and not self.controller.running and not self.tools_running():
             self.root.destroy()
             return
         self.root.after(70, self.poll)
@@ -849,7 +851,7 @@ class TaskWindow(Editor):
         return self.tool_app is not None and self.tool_app.controller.running
 
     def close(self):
-        if self.controller.running or self.tools_running():
+        if self.busy or self.controller.running or self.tools_running():
             self.closing = True
             if self.tools_running():
                 self.tool_app.close()

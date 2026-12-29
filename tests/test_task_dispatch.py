@@ -19,6 +19,8 @@ from test_task_ui import tk_host, window
 
 @pytest.fixture
 def device(offline, window, tmp_path, monkeypatch):
+    # Keep the patched device and pending-action store in the isolated test process.
+    window.controller = task_runtime.TaskController()
     stock = dict(gold=10000, elixir=10400, dark_elixir=10400, gems=4)
     offline.stock = stock
     offline.maintenance = []

@@ -27,12 +27,20 @@ def base(tmp_path):
     return load_config(path)
 
 
-@pytest.fixture(scope="module")
-def tk_host():
-    root = tk.Tk()
-    root.withdraw()
-    yield root
-    root.destroy()
+_TK = pytest.StashKey[tk.Tk]()
+
+
+@pytest.fixture(scope="session")
+def tk_host(request):
+    # Importing this fixture into multiple modules creates separate fixture definitions.
+    # Keep one interpreter per session and still give each test its own Toplevel.
+    stash = request.config.stash
+    if _TK not in stash:
+        host = tk.Tk()
+        host.withdraw()
+        stash[_TK] = host
+        request.session.addfinalizer(host.destroy)
+    return stash[_TK]
 
 
 @pytest.fixture
@@ -318,3 +326,19 @@ def test_read_only_calendar_and_single_paint_per_poll(window, monkeypatch):
     app.poll()
     assert app.progress_note == "9" and app.route["text"] == "9"
     paint.assert_called_once()
+
+
+def test_close_drains_final_message_after_thread_has_exited(window):
+    w = window
+    w.controller.start_job = Mock()
+    w.start()
+    assert w.busy and not w.controller.running
+    w.close()
+    w.poll()
+    assert w.root.winfo_exists() and w.closing
+    w.showing_progress = False
+    w.controller.events.put(dict(kind="finished", summary=dict(
+        stop_reason="cancelled", mode="dry-run", failures=0, cancelled=True, battles_completed=0,
+        battles_won=0, provenance={}, task_results=[]), report=Path("final.json")))
+    w.poll()
+    assert w.report == Path("final.json") and not w.root.winfo_exists()
