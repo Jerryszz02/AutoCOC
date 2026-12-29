@@ -387,6 +387,75 @@ def outer_grass_probe(path, baseline_resolution):
             "grass_fraction": float(coverage[row, col])}}
 
 
+def _grass_ridge_candidates(path):
+    """Small exterior patches beside a continuous diagonal on a decorated map."""
+    import cv2
+    import numpy as np
+
+    image = read_frame(path)
+    if image.shape[:2] != (1440, 2560):
+        return {}
+    tile = image[160:620, 416:1040]
+    blue, green, r = cv2.split(tile.astype(np.float32))
+    red = r - (blue + green) * .5
+    peak = red[5:-5] - np.maximum(red[:-10], red[10:])
+    y, x = np.where((peak > 52) & (red[5:-5] > 55))
+    votes = np.zeros((1440, tile.shape[1]), np.uint8)
+    votes[np.rint(y + 165 + .75 * (x + 416)).astype(int), x] = 1
+    hits = cv2.dilate(votes, np.ones((5, 1), np.uint8))
+    support = cv2.boxFilter(hits, cv2.CV_32F, (121, 1), normalize=False,
+                            borderType=cv2.BORDER_CONSTANT)
+    lines, cols = np.where((support >= 108) & (votes > 0))
+    rows = np.rint(lines - .75 * (cols + 416)).astype(int) - 160
+    valid = ((lines >= 830) & (lines <= 1020) & (rows >= 94) & (rows <= 400)
+             & (cols >= 116) & (cols % 2 == 0) & (rows % 2 == 0))
+    lines, cols, rows = lines[valid], cols[valid], rows[valid]
+    if not cols.size:
+        return {}
+    hue, saturation, value = cv2.split(cv2.cvtColor(tile, cv2.COLOR_BGR2HSV))
+    grass = ((hue >= 30) & (hue <= 61) & (saturation >= 80)
+             & (saturation <= 235) & (value >= 75)).astype(np.uint8)
+    clearance = cv2.distanceTransform(grass, cv2.DIST_L2, 5)
+    coverage = cv2.blur(grass.astype(np.float32), (21, 21))
+    # A plain red stripe across a lawn or roof is insufficient. The inner
+    # ground is tinted red. No other supported ridge may cross the approach.
+    exterior = (grass[rows - 6, cols] > 0) & (red[rows + 6, cols] - red[rows - 6, cols] >= 16)
+    candidates = {}
+    for offset in (56, 64, 72):
+        target = cols - offset
+        valid = (exterior & (lines - .75 * offset >= 824) & (lines - .75 * offset <= 934)
+                 & (coverage[rows, target] >= .97) & (clearance[rows, target] >= 11))
+        for i in np.flatnonzero(valid):
+            x, y, line = int(target[i]), int(rows[i]), int(lines[i])
+            if support[line - offset:line - 6, x:cols[i]].max() >= 70:
+                continue
+            texture = float(value[y - 10:y + 11, x - 10:x + 11].std())
+            if 5 <= texture <= 36:
+                candidates[x + 416, y + 160] = {
+                    "intercept": line, "columns": int(support[line, cols[i]]),
+                    "clearance": float(clearance[y, x]), "texture": texture, "offset": offset,
+                    "grass_fraction": float(coverage[y, x])}
+    return candidates
+
+
+def grass_ridge_probe(previous, current, baseline_resolution):
+    """Require the same clear landing pixel and boundary on both captures."""
+    if previous == current:
+        return None
+    now = _grass_ridge_candidates(current)
+    if not now:
+        return None
+    before = _grass_ridge_candidates(previous)
+    stable = [point for point in now if point in before
+              and abs(before[point]["intercept"] - now[point]["intercept"]) <= 2]
+    if not stable:
+        return None
+    point = max(stable, key=lambda p: min(now[p]["clearance"], before[p]["clearance"]))
+    scaled = scale_point(point, from_resolution=(2560, 1440), to_resolution=baseline_resolution)
+    return {"point": list(scaled), "evidence": {"method": "grass_ridge", **now[point],
+            "previous_frame": str(previous), "previous": before[point]}}
+
+
 def blue_floor_probe(path, baseline_resolution):
     """Nominate one point outside a thin red ridge on a verified isometric floor."""
     import cv2

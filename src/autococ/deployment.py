@@ -795,6 +795,7 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
             terrain = find_line_deployment_edges(current.screenshot_path, first_only=True,
                                                   baseline_resolution=session.config.game.baseline_resolution)
         if getattr(session, "first_edge_only", False) is True and not fast_scan:
+            receipt.pop("ground_probe", None)
             if terrain and not _first_edge_in_field(terrain, session.config.game.baseline_resolution):
                 terrain = []
             if not terrain and scan >= 1:
@@ -809,6 +810,12 @@ def _prepare_two_edge_view(session: GameSession, current: SceneSnapshot, receipt
                     resolution = session.config.game.baseline_resolution
                     probe = (blue_floor_probe(current.screenshot_path, resolution)
                              or outer_grass_probe(current.screenshot_path, resolution))
+                    if (not probe and not current.observations.get("repeated_pixels")
+                            and selected_card_bbox(previous.screenshot_path, troops[0]["bbox"],
+                                                   resolution) is not None):
+                        from .terrain import grass_ridge_probe
+                        require_new_frame(previous, current)
+                        probe = grass_ridge_probe(previous.screenshot_path, current.screenshot_path, resolution)
                     if probe:
                         receipt["ground_probe"] = {**probe, "frame": str(current.screenshot_path)}
         if not terrain and not receipt.get("ground_probe"):

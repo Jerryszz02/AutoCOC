@@ -483,3 +483,36 @@ def test_split_dark_and_weak_gold_need_a_matching_fixed_line(tmp_path, fault):
         assert result[0]["gold"]["line_verification"]["roi_native"] == list(region)
         assert result[0]["dark_elixir"]["value"] == 345001
         provider.recognize_line.assert_called_once_with(path, region)
+
+
+def test_grass_ridge_requires_same_exterior_patch_and_boundary_twice(monkeypatch):
+    import cv2
+    import numpy as np
+    from autococ import terrain
+
+    def frame(*, length=165, offset=0, shift=0, inside=(46, 150, 160)):
+        result = np.zeros((1440, 2560, 3), dtype=np.uint8)
+        y, x = np.indices((380, 500))
+        diff = y + 200 + .75 * (x + 550) - 970 - offset
+        roi = result[200:580, 550:1050]
+        roi[diff > 0] = inside
+        roi[diff <= 0] = (45, 175, 135)
+        roi[(abs(diff) < 1.3) & (x > 245) & (x < 245 + length)] = (34, 52, 232)
+        # Only a small patch is textured. An unrelated red roof is not enough.
+        roi[91:128:4, 233+shift:270+shift] += 25
+        return result
+
+    images = {"prior": frame(), "now": frame(), "short": frame(length=78),
+              "motion": frame(offset=15), "decoration": frame(inside=(45, 175, 135)),
+              "changed": frame(shift=70), "scaled": cv2.resize(frame(), (1280, 720))}
+    images["blocked"] = images["now"].copy()
+    images["blocked"][270:350, 770:840] = (0, 0, 0)
+    monkeypatch.setattr(terrain, "read_frame", images.__getitem__)
+    for name in ("prior", "short", "motion", "decoration", "blocked", "changed", "scaled"):
+        assert terrain.grass_ridge_probe("prior", name, (1280, 720)) is None
+    result = terrain.grass_ridge_probe("prior", "now", (1280, 720))
+    x, y = result["point"]
+    assert 390 <= x <= 415 and 140 < y < 170
+    assert result["evidence"]["method"] == "grass_ridge"
+    assert result["evidence"]["columns"] >= 108
+    assert result["evidence"]["previous_frame"] == "prior"
