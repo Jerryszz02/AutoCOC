@@ -421,6 +421,35 @@ class CapacityTests(unittest.TestCase):
         reader.assert_not_called()
         self.assertFalse(metrics["inventory_reconciled"])
 
+    def test_modern_eight_digit_gold_needs_first_digit_and_two_strong_reads(self):
+        import cv2
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        image[60, 867:1215] = 210
+        # The first digit of a 32M gold cap begins at x=1067 at baseline.
+        image[65:82, 1067:1071] = 255
+        image[65:82, 1105:1115] = 210
+
+        class Digits:
+            def recognize_line_image(self, crop):
+                if crop.shape[1] == 96:
+                    return [OCRText("最大储量：", .99)]
+                intact = crop[6, :8].max() == 255
+                return [OCRText("32 000 000", .96 if intact else .9165)]
+
+        with TemporaryDirectory() as root:
+            path = Path(root) / "sample.png"
+            path.write_bytes(cv2.imencode(".png", image)[1].tobytes())
+            read = lambda provider: read_tooltip_capacity(path, "gold", provider, "19.32.21")
+            result = read(Digits())
+            self.assertIsNotNone(result)
+            self.assertEqual(result["capacity"], 32_000_000)
+            labels = [("最大储量：", .99)] * 2
+            for other in [("32 000 000", .9165), ("2 000 000", .99)]:
+                self.assertIsNone(read(Provider(labels + [("32 000 000", .99), other])))
+            image[60] = 0
+            path.write_bytes(cv2.imencode(".png", image)[1].tobytes())
+            self.assertIsNone(read(Digits()))
+
     def test_real_tooltip_probes_when_available(self):
         # Source frames stay outside Git because the village image contains the account name.
         if not PROBES.is_dir():
