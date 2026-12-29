@@ -36,15 +36,18 @@ def combo_plan() -> RoutineConfig:
 
 
 class ComboRunner(SingleRunner):
-    """Only the explicit CLI mode opts in. A normal 14-battle plan stays unchanged."""
+    """Only explicit acceptance mode opts in. A normal 14-battle plan stays unchanged."""
 
     combo_acceptance = True
 
-    def run_routine(self, routine):
+    def validate_plan(self, routine):
         plan = combo_plan()
         farm = replace(plan.tasks[-1], strategy_file=str(ROOT / "strategies/single_edge.toml"))
         if routine != replace(plan, tasks=(*plan.tasks[:-1], farm)) or self.config.routine != routine:
             raise ConfigError("组合验收只允许预设的单边打法、队列和预算")
+
+    def run_routine(self, routine):
+        self.validate_plan(routine)
         return super().run_routine(routine)
 
 

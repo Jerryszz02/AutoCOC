@@ -266,6 +266,8 @@ class DeepSeekClient:
             if (self._blocked or len(self._seen) >= self.config.max_requests
                     or (len(self._seen) + 1) * RESERVE_CNY > Decimal(str(self.config.max_cost_cny))):
                 raise FlowError("DeepSeek budget exhausted")
+            allowance = getattr(self._session, "desktop_allowance", None)
+            reservation = allowance.reserve(kind) if allowance is not None else None
             self._seen.add(request_id)
             if kind == "battle":
                 self._scouts.add(opponent)
@@ -273,6 +275,8 @@ class DeepSeekClient:
             record = dict(kind=kind, outcome="pending", reserved_cny=float(RESERVE_CNY),
                           window_ms=round((ticket.deadline - started) * 1000))
             record.update(phase="local", transport_started=False, sequence=len(self.records)+1)
+            if reservation is not None:
+                record["reservation"] = reservation
             if ticket.privacy:
                 record.update(public_names=ticket.privacy["public_names"], battle_id=ticket.battle_id,
                               opponent=ticket.opponent)

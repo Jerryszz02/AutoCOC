@@ -17,6 +17,9 @@ def check_advice_budget(session):
         return
     from .deepseek_client import RESERVE_CNY, get_client
     ai = session.config.hybrid_ai
+    allowance = getattr(session, "desktop_allowance", None)
+    if allowance is not None:
+        allowance.check()
     client = get_client(session)
     # Include in-flight and cancelled requests, as the shared client does.
     with client._lock:

@@ -32,7 +32,7 @@ class LiveSession(RoundSession):
         return frame
 
 
-def connect(config, adb, serial, directory, **options):
+def connect(config, adb, serial, directory, *, reference=None, **options):
     reader = _Reader(config)
     options["launch"] = False
     session = LiveSession.connect(config, reader.adb, reader.serial, directory, **options)
@@ -42,7 +42,7 @@ def connect(config, adb, serial, directory, **options):
         session.live_timeline = True
         session.recognizer.live_timeline = session.live_timeline
         session.reader = reader
-        session.reference = reference_home()
+        session.reference = reference if reference is not None else reference_home()
         session.check_device()
         return session
     except BaseException:

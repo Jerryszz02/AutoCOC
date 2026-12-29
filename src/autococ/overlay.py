@@ -170,6 +170,9 @@ class Recovery:
             raise FlowError("Exception advice disabled, unavailable or limited")
         session.check_device()
         reserve(self.directory)
+        allowance = getattr(session, "desktop_allowance", None)
+        if allowance is not None:
+            entry["reservation"] = allowance.reserve("recovery")
         self.seen.add(title)
         entry.update(requested=True, status="unverified")
         started = time.monotonic()

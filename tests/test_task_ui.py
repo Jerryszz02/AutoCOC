@@ -1,0 +1,207 @@
+"""Windows Tk controls and immutable plans. No emulator, live input or network."""
+from dataclasses import replace
+from decimal import Decimal
+import json
+from pathlib import Path
+import tkinter as tk
+from unittest.mock import Mock
+import pytest
+
+from autococ.config import load_config
+from autococ.desktop import RunOptions, save_options, settings_path
+from autococ.errors import ConfigError, FlowError
+from autococ.plans import read_plan, save_library
+from autococ.routine_config import GoalConfig, RoutineConfig, TaskSpec
+from autococ.task_ledger import Allowance
+from autococ.task_plans import Library, Preferences, defaults, enabled, packed, searches
+from autococ.task_window import TaskWindow
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def base(tmp_path):
+    path = tmp_path / "base.toml"
+    path.write_text(f'[adb]\nmanual_serial="127.0.0.1:16416"\n[mumu]\ninstall_dir="{tmp_path.as_posix()}"\ninstance_index=1\n'
+                    '[stop]\nmax_runs=10\n[hybrid_ai]\nstrict_scout_names=true\nbattle_enabled=true\n'
+                    'activity_enabled=true\n', "utf8")
+    return load_config(path)
+
+
+@pytest.fixture(scope="module")
+def tk_host():
+    root = tk.Tk()
+    root.withdraw()
+    yield root
+    root.destroy()
+
+
+@pytest.fixture
+def window(tmp_path, monkeypatch, tk_host):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    cfg = base(tmp_path)
+    root = tk.Toplevel(tk_host)
+    errors = []
+    tk_host.report_callback_exception = lambda kind, exc, tb: errors.append(exc)
+    app = TaskWindow(root, cfg.source_path)
+    root.geometry("1024x640")
+    root.update()
+    try:
+        yield app
+    finally:
+        root.destroy()
+        assert not errors
+
+
+def test_editor_operations_and_snapshot(window, monkeypatch):
+    w = window
+    w.controls["-"].invoke()
+    assert "打 2 场" in w.route["text"] and w.badges[3]["text"] == "打 2 场" and w.count.get() == "2"
+    w.checks[3].invoke()
+    assert "0 次" in w.cost["text"] and [t.kind for t in enabled(w.plan)] == ["collect", "request"]
+    w.checks[3].invoke()
+    w.controls["打满资源"].invoke()
+    assert w.selected.goal.full_resources == ("gold", "elixir")
+    for name in ("金币", "圣水", "黑油"):
+        w.controls[name].invoke()
+    assert w.selected.goal.full_resources == ("dark_elixir",)
+    w.controls["部落竞赛"].invoke()
+    combo = w.controls["竞赛方式"]
+    combo.set("连续接取至目标")
+    combo.event_generate("<<ComboboxSelected>>")
+    assert w.selected.games_mode == "continuous" and w.selected.personal_target is None
+    with pytest.raises(ConfigError, match="同意"):
+        w.snapshot(live=True).prepare()
+    w.controls["指定场数"].invoke()
+    assert w.count.get() == "2" and w.selected.games_mode == ""
+    w.startup_btn.invoke()
+    w.switches["game"].invoke()
+    assert not w.pref.game and w.pref.emulator
+    w.root.update()
+    source, dest = w.grips[:2]
+    source.event_generate("<ButtonPress-1>", x=5, y=5)
+    source.event_generate("<ButtonRelease-1>", x=5, y=dest.winfo_rooty()-source.winfo_rooty()+5)
+    assert w.plan.tasks[0].kind == "request"
+    w.names[0].invoke()
+    assert w.plan.tasks[0].enabled
+    w.names[3].invoke()
+    w.save()
+    monkeypatch.setattr("tkinter.simpledialog.askstring", lambda *a, **k: "独立副本")
+    w.save_as.invoke()
+    w.controls["+"].invoke()
+    assert w.library.plans["独立副本"][0].tasks[3].goal.battles == 2
+    frozen = w.snapshot()
+    w.controls["-"].invoke()
+    assert frozen.config.routine.tasks[3].goal.battles == 3
+    assert frozen.snapshot == packed(frozen.config.routine, frozen.pref)
+    assert w.library.plans["日常方案"][0].tasks[3].goal.battles == 2
+
+
+def test_control_paths_and_guarded_reopen(window):
+    w = window
+    w.controls["更多设置"].invoke()
+    w.controls["本项时长"].delete(0, "end")
+    assert w.primary["state"] == "disabled"
+    w.controls["本项时长"].insert(0, "10.5")
+    assert w.selected.max_duration_sec == 630
+    w.row_action("复制")
+    assert len({t.id for t in w.plan.tasks}) == 6
+    w.controls["-"].invoke()
+    assert w.plan.tasks[3].goal.battles == 3 and w.selected.goal.battles == 2
+    w.mode.set("实机执行")
+    w.save()
+    w.open(w.path)
+    assert w.mode.get() == "离线预演"
+    w.library.path.unlink()
+    w.open(w.path)
+    assert w.library is None and w.primary["state"] == "disabled"
+
+
+@pytest.mark.parametrize("idx", range(10))
+def test_round_trip_baselines(tmp_path, monkeypatch, idx):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    cfg = base(tmp_path)
+    files = ("routine.example.toml", "docs/examples/hybrid-daily.toml",
+             "docs/examples/clan-games-read-only.toml", "routine.event-line.toml",
+             "routine.current-18-647-2.toml")
+    p = defaults()[0].tasks[3]
+    duplicate = RoutineConfig((p, replace(p, id="second", goal=GoalConfig(resource_targets={"gold": 7}),
+                            max_duration_sec=1351)), max_gold=9000, max_searches=5, name="同类不同参数")
+    plans = [*defaults()[1:5], *(read_plan(ROOT / f) for f in files), duplicate]
+    plan = plans[idx]
+    settings = settings_path(cfg.source_path)
+    old = cfg.source_path.with_suffix(".plans.desktop.json")
+    save_library(old, {plan.name: plan})
+    save_options(settings, replace(RunOptions.from_config(cfg), routine=plan, dry_run=False))
+    before = {p: p.read_bytes() for p in (old, settings, cfg.source_path)}
+    library = Library(cfg)
+    loaded, pref = library.plans[library.current]
+    assert loaded == plan and not pref.emulator and library.options.dry_run
+    library.save(loaded, pref)
+    library.save(replace(plan, name="副本"), pref)
+    library.save(replace(plan, name="改名"), pref, rename="副本")
+    reopened = Library(cfg)
+    assert reopened.plans[plan.name] == (plan, pref)
+    assert reopened.plans["改名"] == (replace(plan, name="改名"), pref)
+    assert "副本" not in reopened.plans and reopened.options.dry_run
+    assert all(p.read_bytes() == raw for p, raw in before.items())
+
+
+@pytest.mark.parametrize("fault", ["partial", "missing", "corrupt", "digest", "format"])
+def test_fail_closed_on_storage_fault(tmp_path, monkeypatch, fault):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    lib = Library(base(tmp_path))
+    lib.save(*lib.plans[lib.current])
+    if fault == "partial":
+        lib.marker.unlink()
+    elif fault == "missing":
+        lib.path.unlink()
+    elif fault == "corrupt":
+        lib.path.write_text("{", "utf8")
+    else:
+        payload = json.loads(lib.path.read_bytes())
+        if fault == "format":
+            payload["version"] = 9
+        else:
+            payload["plans"][lib.current]["settings"]["game"] = False
+        lib.path.write_text(json.dumps(payload), "utf8")
+    with pytest.raises((ConfigError, ValueError)):
+        lib.check()
+
+
+def test_conservative_model_holds(tmp_path, monkeypatch):
+    from autococ import task_ledger
+    cfg = base(tmp_path)
+    ai = replace(cfg.hybrid_ai, max_requests=2, max_cost_cny=.10)
+    with pytest.raises(FlowError):
+        Allowance(tmp_path, "short", ai, Decimal(".049"))
+    costs = Allowance(tmp_path, "first", ai, Decimal(".10"))
+    assert [costs.reserve("test"), costs.reserve("retry")] == [1, 2]
+    with pytest.raises(FlowError):
+        costs.reserve("blocked")
+    monkeypatch.setattr(task_ledger, "TOTAL", Decimal(".15"))
+    again = Allowance(tmp_path, "second", ai, Decimal(1))
+    assert again.reserve("third") == 3
+    with pytest.raises(FlowError):
+        Allowance(tmp_path, "new", ai, Decimal(10))
+    (tmp_path / "00002.hold.json").unlink()
+    with pytest.raises(FlowError, match="连续"):
+        Allowance(tmp_path, "new", ai, Decimal(10))
+
+
+@pytest.mark.parametrize("kind", ("collect", "request", "train"))
+def test_zero_paid_actions_when_only_maintenance(window, kind):
+    w = window
+    for i, t in enumerate(w.plan.tasks):
+        if t.enabled != (t.kind == kind):
+            w.checks[i].invoke()
+    assert searches(w.plan, w.pref) == 0
+    assert [t.kind for t in enabled(w.snapshot(live=True).prepare().routine)] == [kind]
+
+
+def test_combo_is_explicit_and_locked(window):
+    w = window
+    w.combo_plan()
+    assert w.snapshot(live=True).prepare().routine.max_searches == 24
+    w.controls["-"].invoke()
+    with pytest.raises(ConfigError):
+        w.snapshot(live=True)

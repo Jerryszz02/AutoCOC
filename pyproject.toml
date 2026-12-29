@@ -20,5 +20,8 @@ autococ = "autococ.cli:main"
 [project.gui-scripts]
 autococ-gui = "autococ.gui:main"
 
+[tool.setuptools.package-data]
+autococ = ["ui/*.png"]
+
 [tool.setuptools.packages.find]
 where = ["src"]

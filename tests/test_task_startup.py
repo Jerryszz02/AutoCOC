@@ -1,0 +1,189 @@
+"""B1/B3. Exercise the production state machine, no real ADB, process or account."""
+from dataclasses import replace
+from datetime import datetime
+from itertools import product
+from pathlib import Path
+from threading import Event
+import time
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+
+import pytest
+
+from autococ import task_startup as boot
+from autococ.config import load_config, MuMuConfig
+from autococ.errors import FlowError, StopRequested
+from autococ.queue_lock import live_guard
+from autococ.task_plans import Preferences
+
+
+class Rig:
+    def __init__(self, monkeypatch, folder, initial, emu=True, game=True):
+        monkeypatch.setattr(Path, "home", lambda: folder)
+        path = folder / "base.toml"
+        path.write_text("", "utf8")
+        config = load_config(path)
+        self.config = replace(config, mumu=MuMuConfig(folder, 1),
+                              runtime=replace(config.runtime, report_dir=folder, dry_run=False))
+        self.status, self.front = initial, boot.PACKAGE if initial == "village" else "com.android.launcher3"
+        self.stop = Event()
+        start = time.monotonic()
+        self.runner = boot.Startup(self.config, Preferences(emu, game), self.stop, lambda event: None, start, start+300)
+        self.runner.wait = self.wait
+        self.runner.command = self.command
+        self.commands, self.frames = [], []
+        self.meta = "versionName=19.32.21\nversionCode=190032022"
+        self.android, self.ready, self.port = True, True, 16416
+        self.scenes = ["village", "village"]
+        self.session = NS(check_device=Mock(), event=Mock(), deadline=start+300, observe=self.observe)
+        self.verify = Mock()
+        monkeypatch.setattr(boot, "verify_instance", self.verify)
+        monkeypatch.setattr(boot, "ADBClient", lambda *a, **kw: self)
+        self.tasks = 0
+
+    def wait(self):
+        if self.status in ("booting", "launching"):
+            self.status = "ready"
+        if not self.ready or not self.android:
+            self.runner.deadline = 0
+        self.runner.left()
+
+    def observe(self, label):
+        scene = self.scenes.pop(0)
+        self.frames.append(scene)
+        return NS(scene=scene, screenshot_path=Path(f"{len(self.frames)}.png"), confidence=1,
+                  observations=dict(village_type="home", buttons=[dict(name="attack"), dict(name="shop")],
+                                    resources=dict(gold=123, elixir=3, dark_elixir=2, gems=1),
+                                    source_resolution=(2560, 1440), ocr=[dict(text=getattr(self, "words", ""))]))
+
+    def command(self, *args):
+        if args == ("control", "-v", "1", "launch"):
+            assert self.status == "off"
+            self.commands.append("emulator")
+            self.status = "launching"
+            return {"error_code": 0}
+        assert args == ("info", "--vmindex", "1")
+        return dict(index=1, error_code=0, is_process_started=self.status != "off",
+                    is_android_started=self.status in ("ready", "village"),
+                    adb_port=self.port, adb_host_ip="127.0.0.1")
+
+    def connect(self, serial, **kwargs):
+        assert serial == boot.SERIAL
+
+    def run(self, args, serial, **kwargs):
+        assert serial == boot.SERIAL
+        if args == ["get-state"]:
+            value = "device" if self.ready else "offline"
+        elif "getprop" in args:
+            value = str(int(self.android))
+        elif "package" in args:
+            value = self.meta
+        elif "window" in args:
+            value = "mTopFocusedDisplayId=0\n Display #0\n mCurrentFocus=Window{abc u0 " + self.front + "/A}"
+        else:
+            assert args == ["shell", "monkey", "-p", boot.PACKAGE, "-c", "android.intent.category.LAUNCHER", "1"]
+            self.commands.append("game")
+            self.front = boot.PACKAGE
+            value = ""
+        return NS(returncode=0, stdout=value)
+
+    def execute(self):
+        self.runner.connect()
+        self.runner.confirm(self.session)
+        self.tasks += 1
+
+
+@pytest.mark.parametrize("initial,emu,game", list(product(("off", "booting", "ready", "village"), (False, True), (False, True))))
+def test_startup_matrix(tmp_path, monkeypatch, initial, emu, game):
+    rig = Rig(monkeypatch, tmp_path, initial, emu, game)
+    can_start = initial == "village" or (game and (initial != "off" or emu))
+    if can_start:
+        rig.execute()
+        assert rig.tasks == 1 and len(set(rig.runner.log["home"])) == 2 and rig.verify.call_count == 1
+    else:
+        with pytest.raises(FlowError):
+            rig.execute()
+        assert not rig.tasks and not rig.frames
+    assert rig.commands.count("emulator") == (initial == "off" and emu)
+    assert rig.commands.count("game") == (can_start and initial != "village")
+
+
+@pytest.mark.parametrize("fault", ["missing", "instance", "timeout", "android", "adb", "port", "install",
+                                   "version", "account", "display", "other", "login", "update",
+                                   "payment", "pending", "lock"])
+def test_b3_no_business_action(tmp_path, monkeypatch, fault):
+    rig = Rig(monkeypatch, tmp_path, "village")
+    runner = rig.runner
+    if fault in ("missing", "timeout"):
+        runner.command = boot.Startup.command.__get__(runner)
+        if fault == "timeout":
+            runner.manager.parent.mkdir()
+            runner.manager.touch()
+            monkeypatch.setattr(boot.subprocess, "run", Mock(side_effect=boot.subprocess.TimeoutExpired("info", 1)))
+    if fault == "instance":
+        runner.command = lambda *a: {"error_code": 1}
+    if fault == "android":
+        rig.android = False
+    if fault == "adb":
+        rig.ready = False
+    if fault == "port":
+        rig.port = 16384
+    if fault == "install":
+        rig.meta = ""
+    if fault == "version":
+        rig.meta = "versionName=wrong"
+    if fault == "account":
+        rig.session.observe = Mock(side_effect=FlowError("账号不符"))
+    if fault == "display":
+        rig.session.check_device.side_effect = FlowError("显示绑定变化")
+    if fault == "other":
+        rig.front = "com.other.app"
+    if fault in ("login", "update", "payment"):
+        rig.scenes = ["unknown"]
+        rig.words = {"login": "登录", "update": "更新", "payment": "支付"}[fault]
+    if fault == "pending":
+        (tmp_path / ".autococ").mkdir()
+        (tmp_path / ".autococ/single-pending.json").touch()
+    def attempt():
+        with live_guard(rig.config):
+            rig.execute()
+    with pytest.raises(FlowError, match=".+"):
+        if fault == "lock":
+            with live_guard(rig.config):
+                attempt()
+        else:
+            attempt()
+    assert not rig.tasks and not rig.commands
+
+
+def test_loading_reused_and_cancel_on_second_frame(tmp_path, monkeypatch):
+    rig = Rig(monkeypatch, tmp_path, "village")
+    rig.scenes.insert(0, "loading")
+    rig.execute()
+    assert not rig.commands and len(rig.frames) == 3
+    rig = Rig(monkeypatch, tmp_path, "village")
+    rig.runner.wait = rig.stop.set
+    with pytest.raises(StopRequested):
+        rig.execute()
+    assert len(rig.frames) == 1 and not rig.tasks
+
+
+@pytest.mark.parametrize("phase", ["正在启动", "核对 ADB", "打开游戏", "确认指定"])
+def test_cancel_at_phase(tmp_path, monkeypatch, phase):
+    rig = Rig(monkeypatch, tmp_path, "off")
+    rig.runner.notify = lambda e: rig.stop.set() if phase in e["text"] else None
+    with pytest.raises(StopRequested):
+        rig.execute()
+    assert not rig.tasks
+
+
+def test_maa_window_and_unknown_device():
+    with pytest.raises(FlowError):
+        boot.available(datetime(2026, 12, 29, 17, 49), 61)
+    with pytest.raises(FlowError):
+        boot.available(datetime(2026, 12, 29, 18, 29), 1)
+    boot.available(datetime(2026, 12, 29, 18, 30), 6600)
+    with pytest.raises(FlowError):
+        boot.state({"error_code": 0, "index": 1})
+    with pytest.raises(FlowError):
+        boot.focused("mCurrentFocus=Window{abc u0 unrelated/A}")

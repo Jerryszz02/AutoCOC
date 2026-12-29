@@ -386,6 +386,9 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                      provenance=capture_run_provenance(config, "daily"))
     from .routine_config import routine_to_dict
     stats.provenance["plan"] = routine_to_dict(routine)
+    desktop = getattr(runner, "desktop_run", None)
+    if desktop is not None:
+        stats.provenance["desktop"] = desktop.receipt
     combo = None
     if getattr(runner, "combo_acceptance", False) is True:
         from .combo import ComboProgress, MIN_BATTLES, SUCCESS, check_window, progress_text
@@ -499,6 +502,9 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
             runner._notify("battle_progress", task_id=task.id, battle_id=battle_id, phase=phase,
                 battle_number=battle_number, battles_completed=stats.battles_completed,
                 battles_won=stats.battles_won,
+                stars=sum(r.metrics.get("stars") or 0 for r in stats.task_results
+                          if r.status == "succeeded" and r.metrics.get("receipt_kind") == "battle"),
+                net=(runner.summary.get("net") or {}) if desktop is not None and guarded else {},
                 resource_gains={key: value["battle_gross"] for key, value in gains.items()}, **data)
 
         # GameSession reports semantic stages, keeping UI updates independent of logging.
@@ -582,6 +588,8 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
             if hybrid:
                 session.pending.check()
             active = task
+            if desktop is not None:
+                desktop.begin(session, task, stats)
             task_started_at = time.monotonic()
             if task.kind not in BATTLE_KINDS:
                 runner._check_stop()
@@ -652,13 +660,14 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                 session.begin_task()
                 last_verified_home = None
                 try:
-                    last_progress = read_progress(session, task)
+                    progress_task = desktop.progress_task(task) if desktop is not None else task
+                    last_progress = read_progress(session, progress_task)
                     if guarded:
                         if last_progress.values != runner.balance:
                             raise FlowError("Inventory changed before goal verification")
-                        if task.goal.battles:
-                            last_progress = replace(last_progress, current=completed, target=task.goal.battles,
-                                                    completed=completed >= task.goal.battles)
+                        if progress_task.goal.battles:
+                            last_progress = replace(last_progress, current=completed, target=progress_task.goal.battles,
+                                                    completed=completed >= progress_task.goal.battles)
                 except CapabilityUnavailable as exc:
                     # The reader has either issued no input or returned from an anchored panel.
                     home = return_to_village(session)
@@ -670,6 +679,8 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                 current_goal = {"current": last_progress.current, "target": last_progress.target,
                                 "completed": last_progress.completed, "values": last_progress.values}
                 session.goal_progress = current_goal
+                if desktop is not None:
+                    desktop.goal(session, task, current_goal, last_progress.evidence)
                 if previous_battle_id and last_progress.evidence:
                     record(TaskResult(task.id, "succeeded", "goal_progress_observed",
                         evidence=list(last_progress.evidence), metrics={"receipt_kind": "goal_progress",
@@ -837,5 +848,7 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
             except Exception as exc:
                 stats.record_task(TaskResult("transport_cleanup", "failed", str(exc)))
                 stats.stop_reason += f"; transport cleanup failed: {exc}"
+        if desktop is not None:
+            desktop.finish(stats, session)
         runner._finish_report(stats)
     return stats

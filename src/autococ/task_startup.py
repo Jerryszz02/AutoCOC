@@ -1,0 +1,249 @@
+"""The only startup authority for the task desktop. Called inside live_guard."""
+from contextlib import contextmanager
+import ctypes
+from datetime import datetime, timedelta
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+from .adb import ADBClient
+from .errors import FlowError, StopRequested
+from .mumu import verify_instance
+from .single_round import PACKAGE, inventory
+from .task_plans import save_json
+
+SERIAL = "127.0.0.1:16416"
+LAUNCHERS = frozenset(("com.android.launcher3", "com.mumu.launcher", "com.netease.launcher",
+                       "com.mumu.launcher3", "com.netease.mumu.launcher"))
+
+
+@contextmanager
+def awake():
+    if sys.platform != "win32":
+        yield
+        return
+    request = ctypes.windll.kernel32.SetThreadExecutionState
+    if not request(0x80000003):
+        raise FlowError("无法临时保持系统和屏幕唤醒")
+    try:
+        yield
+    finally:
+        if not request(0x80000000):
+            raise FlowError("无法释放临时唤醒请求")
+
+
+def available(now, seconds):
+    for day in (now, now + timedelta(days=1)):
+        for hour in (5, 17):
+            start = day.replace(hour=hour, minute=50, second=0, microsecond=0)
+            if now < start + timedelta(minutes=40) and now + timedelta(seconds=seconds) > start:
+                raise FlowError(f"与 MuMu 1 的 MAA 时段冲突，请避开 {start:%H:%M} 至 "
+                                f"{start + timedelta(minutes=40):%H:%M}")
+
+
+def check_maa():
+    if sys.platform == "win32":
+        processes = subprocess.run(["tasklist.exe", "/fo", "csv", "/nh"], timeout=4,
+                                   capture_output=True, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        if re.search(rb'(?im)^"(?:MAA|MaaWpfGui|MaaCore|MeoAssistant|maa-cli)\.exe"', processes.stdout):
+            raise FlowError("检测到 MAA 正在运行，不能确认实例空闲")
+
+
+def account_reference():
+    """Import only a previously verified local HUD. Never enroll the current foreground."""
+    folder = Path.home() / ".autococ"
+    target = folder / "task-home.png"
+    marker = folder / "task-home.json"
+    if not target.exists() and not marker.exists():
+        from .tool_campaign import reference_home
+        from .hybrid_samples_capture import _check_home
+        data = reference_home().read_bytes()
+        _check_home(data, data)
+        with target.open("xb") as stream:
+            stream.write(data)
+        save_json(marker, {"hud": sha256(data).hexdigest()}, exclusive=True)
+    if json.loads(marker.read_bytes()) != {"hud": sha256(target.read_bytes()).hexdigest()}:
+        raise FlowError("指定账号的主村参考已变化")
+    return target
+
+
+def state(info):
+    if (not isinstance(info, dict) or info.get("error_code") != 0
+            or str(info.get("index")) != "1"):
+        raise FlowError("找不到指定的 MuMu 实例 1")
+    running, android = info.get("is_process_started"), info.get("is_android_started")
+    if type(running) is not bool or type(android) is not bool or (android and not running):
+        raise FlowError("MuMu 实例状态不明")
+    if not running:
+        return "off"
+    if not android:
+        return "booting"
+    if f"{info.get('adb_host_ip')}:{info.get('adb_port')}" != SERIAL:
+        raise FlowError("MuMu 1 的 ADB 端口不匹配")
+    return "ready"
+
+
+def focused(text):
+    top = set(re.findall(r"\bmTopFocusedDisplayId=(\d+)", text))
+    if len(top) != 1:
+        raise FlowError("无法核实 Android 前台显示器")
+    target = top.pop()
+    current, matches = None, []
+    for line in text.splitlines():
+        display = re.match(r"^\s*Display(?:: mDisplayId=| #)(\d+)", line)
+        if display:
+            current = display[1]
+        if current == target and "mCurrentFocus=" in line:
+            matches.append(line.strip())
+    if len(matches) != 1:
+        raise FlowError("Android 前台不唯一")
+    name = re.search(r"mCurrentFocus=Window\{\S+ u0 ([A-Za-z0-9._]+)/", matches[0])
+    return name[1] if name else None
+
+
+class Startup:
+    def __init__(self, config, pref, stop, notify, started, end):
+        self.config, self.pref, self.stop, self.notify = config, pref, stop, notify
+        self.started, self.end = started, end
+        self.deadline = min(started + 120, end)
+        self.manager = config.mumu.install_dir / "nx_main/MuMuManager.exe"
+        self.log = dict(emulator_launches=0, game_launches=0, steps=[])
+        self.waiting = "模拟器"
+
+    def left(self, seconds=5):
+        if self.stop.is_set():
+            raise StopRequested()
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise FlowError(self.waiting + "超时")
+        return min(left, seconds)
+
+    def wait(self):
+        self.stop.wait(self.left(1))
+        self.left()
+
+    def step(self, message):
+        self.waiting = message
+        self.log["steps"].append([message, round(time.monotonic() - self.started, 3)])
+        self.notify({"kind": "startup", "text": message})
+
+    def command(self, *args):
+        if not self.manager.is_file():
+            raise FlowError("未找到 MuMuManager")
+        try:
+            result = subprocess.run([str(self.manager), *args], cwd=self.manager.parent,
+                                    timeout=self.left(), check=True, capture_output=True,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return json.loads(result.stdout)
+        except subprocess.TimeoutExpired:
+            raise FlowError("MuMuManager 超时，禁止重复启动") from None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise FlowError("MuMuManager 返回不明") from None
+
+    def connect(self):
+        self.step("查询 MuMu 1")
+        status = state(self.command("info", "--vmindex", "1"))
+        self.log["initial"] = status
+        if status == "off":
+            if not self.pref.emulator:
+                raise FlowError("模拟器未运行，自动启动模拟器已关闭")
+            self.step("正在启动 MuMu 1")
+            self.log["emulator_launches"] += 1
+            reply = self.command("control", "-v", "1", "launch")
+            if not isinstance(reply, dict) or reply.get("error_code") != 0:
+                raise FlowError("模拟器未确认启动，请检查实例 1")
+        if status != "ready":
+            self.step("等待 Android 就绪")
+            while status != "ready":
+                self.wait()
+                status = state(self.command("info", "--vmindex", "1"))
+        self.step("核对 ADB 和实例端口")
+        adb = ADBClient(self.config.adb.adb_path, default_timeout_sec=self.left())
+        def query(*args):
+            return adb.run(["shell", *args], serial=SERIAL, timeout_sec=self.left(), check=False).stdout
+
+        connected = False
+        while True:
+            online = adb.run(["get-state"], serial=SERIAL, timeout_sec=self.left(), check=False)
+            if online.returncode == 0 and online.stdout.strip() == "device":
+                if query("getprop", "sys.boot_completed").strip() == "1":
+                    break
+            elif not connected:
+                adb.connect(SERIAL, timeout_sec=self.left())
+                connected = True
+            self.wait()
+        verify_instance(self.config.mumu.install_dir, 1, SERIAL, timeout_sec=self.left())
+        self.left()
+        ready = time.monotonic()
+        self.log["emulator_sec"] = round(ready - self.started, 3)
+        self.deadline = min(ready + min(90, self.config.game.startup_timeout_sec), self.started + 210, self.end)
+        self.step("核对游戏和前台")
+        meta = query("dumpsys", "package", PACKAGE)
+        versions = re.findall(r"(?m)^\s*versionName=(\S+)", meta)
+        if not versions:
+            raise FlowError("未安装指定游戏或无法读取安装信息")
+        if versions != ["19.32.21"] or re.findall(r"(?m)^\s*versionCode=(\d+)", meta) != ["190032022"]:
+            raise FlowError("仅支持国际服 19.32.21（190032022）")
+        front = focused(query("dumpsys", "window"))
+        self.log["foreground"] = "game" if front == PACKAGE else "launcher" if front in LAUNCHERS else "other"
+        if front in LAUNCHERS:
+            if not self.pref.game:
+                raise FlowError("游戏不在前台，自动启动游戏已关闭")
+            self.step("正在打开游戏")
+            if focused(query("dumpsys", "window")) != front:
+                raise FlowError("启动前桌面发生变化")
+            self.log["game_launches"] += 1
+            adb.run(["shell", "monkey", "-p", PACKAGE, "-c", "android.intent.category.LAUNCHER", "1"],
+                    serial=SERIAL, timeout_sec=self.left(10))
+            while front != PACKAGE:
+                self.wait()
+                front = focused(query("dumpsys", "window"))
+                if front and front not in LAUNCHERS and front != PACKAGE:
+                    raise FlowError("其他应用占用前台")
+        elif front != PACKAGE:
+            raise FlowError("前台不是游戏或已核实的 Android 桌面，禁止抢占")
+        self.left()
+        self.step("确认指定账号和主村")
+        return adb
+
+    def confirm(self, session, expected=None):
+        """Observe only. No recovery, Back, popup click or other input before identity."""
+        first = None
+        session.deadline = min(self.end, session.deadline)
+        session.task_deadline = min(session.deadline, self.deadline)
+        while True:
+            self.left()
+            session.check_device()
+            frame = session.observe("desktop-ready")
+            self.left()
+            if frame.scene == "village":
+                if tuple(frame.observations.get("source_resolution", ())) != (2560, 1440):
+                    raise FlowError("主村画面尺寸不匹配")
+                values = inventory(frame)
+                if expected is not None and values != expected:
+                    raise FlowError("续办库存与已核验的回村记录不符")
+                if first and frame.screenshot_path != first[0] and not frame.observations.get("repeated_pixels"):
+                    if values != first[1]:
+                        raise FlowError("主村库存不稳定")
+                    session.check_device()
+                    self.left()
+                    total = round(time.monotonic() - self.started, 3)
+                    self.log.update(total_sec=total, game_sec=round(total - self.log["emulator_sec"], 3),
+                                    home=[str(first[0]), str(frame.screenshot_path)], verified=True)
+                    session.event("desktop_ready", **self.log)
+                    self.step("主村已确认")
+                    return
+                first = (frame.screenshot_path, values)
+            elif frame.scene in ("unknown", "loading", "starting") and first is None:
+                text = "".join(row.get("text", "") for row in frame.observations.get("ocr", ()))
+                text = text.replace("正在登录", "")
+                for word in ("登录", "更新", "支付", "购买", "切换账号", "重新加载", "重试"):
+                    if word in text:
+                        raise FlowError("启动遇到" + word + "提示，未操作")
+            else:
+                raise FlowError("非主村页面或遮挡，未操作 " + frame.scene)
+            self.wait()

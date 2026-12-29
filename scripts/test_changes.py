@@ -30,10 +30,15 @@ GROUPS = {
     "shared": (("actions", "session", "device", "local_navigation", "battle_timeline", "offline_round"),
                ("daily", "single_round", "combat", "strategy_runtime", "tool_campaign")),
     "ledger": (("tool_campaign", "history_resources", "hybrid_acceptance"), ("single_round", "hybrid_queue")),
+    "task_ui": (("task_ui", "task_startup", "task_dispatch"), ("gui", "custom_plans", "desktop", "mumu",
+                 "device", "session", "single_round", "daily", "hybrid_queue", "combo", "deepseek_client",
+                 "live_timeline", "event_line", "overlay", "clan_games_hybrid", "hybrid_ui")),
     "selection": (("test_changes",), ()),
     "history": (("recheck_daily",), ("history_resources", "tool_campaign")),
 }
 MODULES = {
+    **dict.fromkeys(("task_window", "task_editor", "task_widgets", "task_plans", "task_startup",
+                     "task_runtime", "task_ledger"), "task_ui"),
     "league_menu": "league", "local_navigation": "navigation", "clan_games_navigation": "navigation",
     "daily_replay": "replay", "replay_daily": "replay", "panel_recovery": "popup",
     "battle_timeline": "battle", "timeline_execution": "battle", "simulate_round": "round",
@@ -62,7 +67,7 @@ def select(paths, batch=False):
             cases.add(path)
             reasons["tests"].append(path)
             continue
-        group = MODULES.get(file.stem) if file.suffix == ".py" else None
+        group = "task_ui" if path.startswith("src/autococ/ui/") else (MODULES.get(file.stem) if file.suffix == ".py" else None)
         if not group:
             match = f"tests/test_{file.stem}.py"
             callers = [p for p in (ROOT / "tests").glob("test_*.py")

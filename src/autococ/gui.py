@@ -1169,9 +1169,14 @@ class AutoCOCApp(PlanEditor):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="autococ-gui")
     parser.add_argument("--config", type=Path, default=Path("config.toml"))
+    parser.add_argument("--legacy", action="store_true", help="使用旧界面读取升级前的方案")
     args = parser.parse_args(argv)
     root = tk.Tk()
-    AutoCOCApp(root, args.config)
+    if args.legacy:
+        AutoCOCApp(root, args.config)
+    else:
+        from .task_window import TaskWindow
+        TaskWindow(root, args.config)
     root.mainloop()
     return 0
 
