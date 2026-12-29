@@ -565,3 +565,37 @@ def test_header_reread_requires_clear_idle_card_and_matching_native_digits(case)
         assert reading["count"] == 2
     else:
         assert reading is None
+
+
+@pytest.mark.parametrize("fault", ["", "different", "weak", "wrong_row", "wrong_group", "wrong_raw", "bad_shape"])
+def test_four_digit_yellow_dark_recheck(fault):
+    import numpy as np
+    from unittest.mock import Mock
+    from autococ.ocr import OCRText
+    from autococ.vision import ScreenshotRecognizer
+
+    image = np.zeros((1440, 2560, 3), np.uint8)
+    for x, width in ((12, 24), (51, 23), (76, 12), (93, 28)):
+        if fault == "bad_shape" and x == 12:
+            x = 20
+        image[352:383, 121+x:121+x+width] = [32, 240, 244]
+    seen = []
+    def read(pixels):
+        seen.append(pixels.shape[:2])
+        if pixels.shape[:2] == (48, 128):
+            value = ("9510" if fault != "wrong_raw" else "8510") if pixels.ndim == 3 else (
+                "95-10" if fault == "wrong_group" else "9-510")
+            return [OCRText(value, .999 if pixels.ndim == 3 else .913, None)]
+        assert pixels.shape[:2] == (45, 123)
+        return [OCRText("8510" if fault == "different" and pixels.ndim == 2 else "9510",
+                        .96 if fault == "weak" else .999, None)]
+    reader = Mock()
+    reader.recognize_line_image.side_effect = read
+    recog = ScreenshotRecognizer(provider=reader)
+    result = recog._double_loot(image, "dark_elixir", 128 if fault == "wrong_row" else 170)
+    if fault:
+        assert result is None
+    else:
+        assert result and result["text"] == "9510" and result["confidence"] >= .98
+        assert seen == [(48, 128)] * 2 + [(45, 123)] * 2
+        assert len(result["native_reads"]) == 2

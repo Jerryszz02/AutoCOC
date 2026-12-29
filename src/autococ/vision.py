@@ -1743,6 +1743,7 @@ class ScreenshotRecognizer:
         else:
             mask = cv2.inRange(patch, (191, 191, 191), (255, 255, 255))
         strokes = []
+        bounds = []
         for x, y, w, h, area in sorted(map(tuple, cv2.connectedComponentsWithStats(mask)[2][1:])):
             if h < 20 or area < 90:
                 continue
@@ -1753,6 +1754,7 @@ class ScreenshotRecognizer:
             if not (0 < x and x+w < 255 and (5 if double else 2) <= y <= 14 and 7 <= w <= 34 and 24 <= h <= 36):
                 return None
             strokes.append((int(x), int(w)))
+            bounds.append((int(y), int(y+h)))
         if not 1 <= len(strokes) <= 7 or strokes[0][0]>20:
             return None
         right = sum(strokes[-1])+7
@@ -1762,6 +1764,26 @@ class ScreenshotRecognizer:
             if len(rows) != 1 or not max(.9, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1:
                 return None
             digits = rows[0].text.replace(" ", "")
+            if (double and name == "dark_elixir" and len(strokes) == 4 and reads
+                    and re.fullmatch(r"[1-9]-[0-9]{3}", digits) and reads[0]["confidence"] >= .98
+                    and digits.replace("-", "") == reads[0]["digits"]):
+                # The black/yellow boundary can turn a thousands gap into a dash.
+                # Require the visible 1+3 geometry and two new exact, high-confidence reads.
+                gaps = [b[0] - sum(a) for a, b in zip(strokes, strokes[1:])]
+                y0, y1 = min(t for t, b in bounds), max(b for t, b in bounds)
+                x0 = strokes[0][0] - 7
+                if (not 10 <= gaps[0] <= 22 or any(not 1 <= g <= 8 for g in gaps[1:])
+                        or x0 < 0 or y0 < 7 or y1+7 > patch.shape[0] or y1-y0 > 36):
+                    return None
+                digits = reads[0]["digits"]
+                reads = []
+                for tight in (patch, mask):
+                    again = read(tight[y0-7:y1+7, x0:right].copy())
+                    if (len(again) != 1 or again[0].text.strip() != digits
+                            or not max(.98, self.ocr_config.confidence_threshold) <= again[0].confidence <= 1):
+                        return None
+                    reads.append(dict(digits=digits, confidence=again[0].confidence))
+                break
             if (not re.fullmatch("0|[1-9][0-9]*", digits) or len(digits)!=len(strokes)
                     or reads and reads[0]["digits"]!=digits):
                 return None
