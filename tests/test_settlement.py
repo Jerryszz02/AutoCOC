@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -27,6 +27,32 @@ class EarnedStarShapeTests(unittest.TestCase):
         image = np.zeros((720, 1280, 3), np.uint8)
         image[65:220, 430:845] = crop
         return image
+
+    def test_intersecting_shadow_requires_independent_bright_star(self):
+        # Vertices after approxPolyDP on the interrupted current-client frame.
+        # The wall behind the star joins it only at the low brightness threshold.
+        warped = np.array([(172, 30), (28, 110), (56, 141), (51, 185), (88, 159),
+                           (128, 182), (120, 136), (152, 111), (108, 104), (93, 71),
+                           (110, 84), (122, 51)], np.int32).reshape((-1, 1, 2))
+        clean = np.array([(152, 111), (108, 104), (90, 68), (68, 104), (29, 109),
+                          (56, 140), (50, 182), (88, 159), (127, 182), (120, 136)], np.int32)
+        for value, expected in ((230, 1), (155, None)):
+            image = np.zeros((720, 1280, 3), np.uint8)
+            cv2.fillPoly(image, [clean + (430, 20)], (value,) * 3)
+            approximate = cv2.approxPolyDP
+            first = [warped]
+
+            def outline(*args):
+                return first.pop() if first else approximate(*args)
+
+            with self.subTest(value=value), patch.object(cv2, "approxPolyDP", side_effect=outline):
+                result = recognize_earned_stars(image, client_version="19.32.21", percentage=48)
+                self.assertEqual(result["count"], expected)
+                evidence = result["evidence"]
+                shapes = evidence.get("initial_shapes", evidence["shapes"])
+                self.assertFalse(shapes[0]["verified"])
+                if expected:
+                    self.assertEqual(evidence["brightness_checks"], [175, 195])
 
     def current_two_star_region(self) -> np.ndarray:
         crop = cv2.imdecode(np.fromfile(
