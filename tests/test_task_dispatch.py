@@ -104,7 +104,9 @@ def device(offline, window, tmp_path, monkeypatch):
         job = window.snapshot(live=True, **kwargs)
         dry = window.snapshot(live=False)
         assert job.snapshot == dry.snapshot
-        check = dict(fingerprint="source", revision="revision", model_requests=0)
+        check = dict(fingerprint="source", revision="revision",
+                     model_requests=int(any(t.strategy == "edrag_hybrid" or t.games_mode not in ("", "read_only")
+                                            for t in job.config.routine.tasks if t.enabled)))
         run = DesktopRun(job, check, offline.stop, lambda _: None, time.monotonic())
         return run.run(job.prepare(), None)
 
@@ -249,6 +251,11 @@ def test_r24_r25_gift_child_receipts(window, device, farm, invalid):
     assert device.calls == [("event_line", True, 1)] * (2 if farm and not invalid else 1)
     if farm and not invalid:
         assert stats.provenance["desktop"]["goals"][-1]["progress"]["completed"]
+        previous, = stats.provenance["desktop"]["previous"]
+        assert previous["run"] != stats.run_id and previous["gold"] == PRICE
+        assert previous["net"]["gold"] == 200 and len(previous["events"]) == 64
+        assert task_runtime.progress_totals([previous], 1, 1, 3, {"gold": 200}) == dict(
+            battles=2, wins=1, stars=3, net={"gold": 400})
 
 
 @pytest.mark.parametrize("kind", ["event", "event_reward", "ore_inventory"])
@@ -257,3 +264,47 @@ def test_r20_to_r23_incompatible_adapter_blocks_before_maintenance(window, devic
     with pytest.raises(ConfigError, match="整轮未启动"):
         device.execute()
     assert not device.calls and not device.maintenance
+
+
+@pytest.mark.parametrize("cap", [1, 2, 3])
+def test_open_stock_goal_honors_desktop_battle_limit(window, device, cap):
+    w = window
+    only(w, "resources")
+    w.controls["打满资源"].invoke()
+    w.library.options = replace(w.library.options, max_runs=cap)
+    w.summary()
+    result = device.execute()
+    assert len(device.calls) == min(2, cap)
+    assert result.battles_completed == min(2, cap)
+    assert result.goals_completed == int(cap >= 2)
+    assert ("task_limit_reached" == result.stop_reason) == (cap == 1)
+    assert result.provenance["desktop"]["battle_cap"] == cap
+    assert f"最多搜敌 {2 * cap} 次" in w.cost["text"]
+
+
+def test_preview_uses_actual_executor_and_free_budget(window, monkeypatch):
+    w = window
+    only(w, "resources")
+    shown = []
+    monkeypatch.setattr(w, "text_window", lambda title, text: shown.append(text))
+    choose(w, "进攻方式", "战前固定计划")
+    w.route.invoke()
+    assert "战前固定计划" in shown[-1] and "雷龙清边" not in shown[-1]
+    choose(w, "进攻方式", "单边投放")
+    w.controls["打满资源"].invoke()
+    w.controls["更多设置"].invoke()
+    w.controls["只做免费检查，库存不足也不搜敌"].invoke()
+    w.route.invoke()
+    assert "最多搜敌 0 次" in shown[-1] and "最多 2 次搜敌" not in shown[-1]
+    assert "DeepSeek 关闭" in shown[-1]
+
+
+def test_target_count_above_round_cap_is_visible_before_start(window):
+    w = window
+    w.library.options = replace(w.library.options, max_runs=2)
+    w.mode.set("实机执行")
+    w.summary()
+    assert w.primary["state"] == "disabled" and "整轮场数" in w.cost["text"]
+    w.controls["-"].invoke()
+    assert w.primary["state"] == "normal"
+    assert w.snapshot(live=True).prepare().stop.max_runs == 2

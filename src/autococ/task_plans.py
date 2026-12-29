@@ -132,18 +132,37 @@ def defaults():
     return (sample, morning, noon, evening, template(), gift)
 
 
-def searches(plan, pref):
+def searches(plan, pref, max_runs=None):
     if pref.free_only:
         return 0
     tasks = enabled(plan)
     if pref.farm and any(t.strategy == "event_line" for t in tasks):
-        return pref.rounds
-    maximum = sum(t.max_searches * min(t.max_battles, t.goal.battles or t.max_battles)
-                  for t in tasks if t.kind in BATTLE_KINDS and t.games_mode != "read_only")
+        return min(pref.rounds, max_runs) if max_runs is not None else pref.rounds
+    maximum = 0
+    remaining = max_runs
+    for t in sorted(tasks, key=lambda t: t.max_searches, reverse=True):
+        if t.kind not in BATTLE_KINDS or t.games_mode == "read_only":
+            continue
+        count = min(t.max_battles, t.goal.battles or t.max_battles)
+        if remaining is not None:
+            count = min(count, remaining)
+            remaining -= count
+        maximum += t.max_searches * count
     return min(plan.max_searches, plan.max_gold // PRICE, maximum)
 
 
-def issues(plan, pref):
+def model_summary(plan, pref, ai, recovery):
+    from decimal import Decimal
+    from .deepseek_client import RESERVE_CNY
+    needs = recovery or any(t.games_mode != "read_only" and (t.strategy == "edrag_hybrid" or t.games_mode)
+                            for t in enabled(plan))
+    if not needs or pref.free_only:
+        return "关闭"
+    count = min(ai.max_requests, int(Decimal(str(ai.max_cost_cny)) / RESERVE_CNY))
+    return f"最多 {count} 次 / {count * RESERVE_CNY:.2f} 元"
+
+
+def issues(plan, pref, max_runs=None):
     active = enabled(plan)
     if not active:
         return ["请勾选至少一项任务"]
@@ -162,6 +181,10 @@ def issues(plan, pref):
             problems.append("免费检查禁止指定场数、接取和活动战斗")
         if t.strategy == "event_line" and (pref.pause_after or pref.free_only):
             problems.append("赠兵仅支持独立单场或限额补库")
+    if pref.farm and not any(t.strategy == "event_line" for t in active):
+        problems.append("补库方案需要启用赠兵任务")
+    if max_runs is not None and (pref.rounds if pref.farm else required) > max_runs:
+        problems.append(f"目标超过整轮场数上限 {max_runs} 场，请修改目标或在设置中调整")
     if required > min(plan.max_searches, plan.max_gold // PRICE):
         problems.append(f"至少需搜敌 {required} 次，请检查整轮次数和金币上限")
     return list(dict.fromkeys(problems))

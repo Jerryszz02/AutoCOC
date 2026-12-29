@@ -40,6 +40,16 @@ def balance(key_env):
         connection.close()
 
 
+class OfflineAllowance:
+    """Fail closed if an executor unexpectedly asks to send data in a local-only run."""
+    @staticmethod
+    def check():
+        raise FlowError("本次未启用 DeepSeek，禁止外发")
+
+    def reserve(self, kind):
+        self.check()
+
+
 class Allowance:
     """No recycling, even if preparation or network failed. Access under the device lock."""
     def __init__(self, folder, run, ai, available):

@@ -711,7 +711,7 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                                       evidence=list(last_progress.evidence), metrics=combo.summary()))
                     break
                 if (completed >= task.max_battles or remaining_task <= 0
-                        or hybrid and stats.battles_completed >= config.stop.max_runs
+                        or (hybrid or desktop is not None) and stats.battles_completed >= config.stop.max_runs
                         or guarded and (session.searches_left < 1 or remaining_task < 290)):
                     record(TaskResult(task.id, "limited", "task_limit_reached", evidence=list(last_progress.evidence),
                                       metrics={"completed_battles": completed, "goal_current": last_progress.current,

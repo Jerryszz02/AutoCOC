@@ -13,11 +13,11 @@ import os
 from .config import load_config
 from .desktop import display_reason, display_status, report_history, report_text
 from .errors import AutoCOCError, ConfigError
-from .plans import ACCEPT_RISK, NAMES, preview, read_plan
+from .plans import ACCEPT_RISK, NAMES, read_plan, target_text
 from .routine_config import BATTLE_KINDS, RoutineConfig
-from .task_editor import Editor, title
-from .task_plans import Library, Preferences, enabled, issues, new_task, searches, short_goal
-from .task_runtime import TaskController, executor, freeze
+from .task_editor import Editor, STYLES, title
+from .task_plans import Library, Preferences, enabled, issues, model_summary, new_task, searches, short_goal
+from .task_runtime import TaskController, executor, freeze, progress_totals
 from .task_widgets import (BG, BLUE, ICONS, INK, LINE, MUTED, PAPER, SOFT, WARN, Card, Scroll,
                            button, clear, divider, font, label, row)
 
@@ -360,8 +360,12 @@ class TaskWindow(Editor):
             badge.configure(text=text if len(text) <= 7 else text[:6]+"…")
         if self.busy:
             return
+        cap = self.library.options.max_runs
+        if self.combo:
+            from .combo import MAX_BATTLES
+            cap = MAX_BATTLES
         try:
-            blockers = issues(self.plan, self.pref)
+            blockers = issues(self.plan, self.pref, cap if live else None)
         except ERRORS as exc:
             blockers = [str(exc)]
         if self.empty_stocks:
@@ -369,10 +373,8 @@ class TaskWindow(Editor):
         if self.invalid:
             blockers.insert(0, "请检查 " + "、".join(sorted(self.invalid)))
         active = enabled(self.plan)
-        total = searches(self.plan, self.pref)
-        ai = self.library.base.hybrid_ai
-        amount = f"{ai.max_requests} 次 / {ai.max_cost_cny:g} 元" if self.recovery or any(
-            t.strategy == "edrag_hybrid" or t.games_mode not in ("", "read_only") for t in active) else "关闭"
+        total = searches(self.plan, self.pref, cap)
+        amount = model_summary(self.plan, self.pref, self.library.base.hybrid_ai, self.recovery)
         line = "  →  ".join(short_goal(t) for t in active) or "尚未勾选任务"
         if self.pref.farm:
             line += " · " + (" 或 " if self.pref.any_full else "、").join(NAMES[k] for k in self.pref.farm) + "满仓"
@@ -399,14 +401,35 @@ class TaskWindow(Editor):
         try:
             job = self.job if self.busy else self.snapshot()
             plan = job.config.routine
-            lines = [job.pref.startup(), preview(plan, job.config.hybrid_ai, max_runs=job.config.stop.max_runs)]
-            for t in enabled(plan):
-                if t.kind in BATTLE_KINDS:
-                    lines.append(f"{t.id}  ·  {short_goal(t)}  ·  {executor(t, job.pref)}")
+            total = searches(plan, job.pref, job.battle_cap)
+            model = model_summary(plan, job.pref, job.config.hybrid_ai, job.recovery)
+            lines = [f"{plan.name}   ·   MuMu 1   ·   {job.pref.startup()}",
+                     f"整轮最多 {job.battle_cap} 场，{job.duration/60:g} 分钟。最多搜敌 {total} 次，"
+                     f"{total * 1800:,} 金币。DeepSeek {model}。"]
+            if plan.maintenance_interval_sec:
+                lines.append(f"每 {plan.maintenance_interval_sec / 60:g} 分钟回村执行已勾选的维护项。")
+            for i, t in enumerate(enabled(plan), 1):
+                detail = f"{i:02}   {title(t)}  ·  {target_text(t) if t.kind != 'event' else short_goal(t)}"
+                if t.games_mode in ("accept_one", "continuous"):
+                    detail += f"。最多 {t.max_challenges if t.games_mode == 'continuous' else 1} 条。" + ACCEPT_RISK
+                if t.kind == "event_reward":
+                    detail += "  ·  " + {"shiny": "闪亮矿石", "glowy": "璀璨矿石"}.get(t.free_reward_target, "")
+                if t.kind in BATTLE_KINDS and t.games_mode != "read_only":
+                    name = ("战前固定计划" if t.id in job.pref.fixed else "活动赠兵一字划"
+                            if t.strategy == "event_line" else Path(t.strategy_file).name
+                            if t.strategy_file and Path(t.strategy_file).name != "single_edge.toml"
+                            else STYLES.get(t.strategy, t.strategy))
+                    detail += f"\n      {name}  ·  {executor(t, job.pref)}  ·  每场最多 {min(total, t.max_searches)} 次搜敌"
+                    detail += f"\n      本项上限 {t.max_battles} 场，{t.max_duration_sec / 60:g} 分钟。"
+                    detail += "达标后结束整轮。" if t.stop_on_goal else "达标后继续。"
+                if t.games_mode == "read_only":
+                    detail += "。不接取，不搜敌。"
+                lines.append(detail)
             if job.pref.free_only:
                 lines.append("仅检查，不搜敌，不调用模型。")
             if job.pref.farm:
-                lines.append(f"赠兵补库最多 {job.pref.rounds} 搜，{job.pref.rounds * 1800:,} 金币，"
+                resource_goal = (" 或 " if job.pref.any_full else "、").join(NAMES[k] for k in job.pref.farm)
+                lines.append(f"赠兵补库至{resource_goal}满仓，最多 {job.pref.rounds} 搜，{job.pref.rounds * 1800:,} 金币，"
                              f"{job.pref.seconds/60:g} 分钟")
             if job.pref.pause_after:
                 lines.append(f"在 {job.pref.pause_after} 后暂停，需重开核验。")
@@ -607,7 +630,9 @@ class TaskWindow(Editor):
         self.primary.configure(text="■  停止", bg="#b94236", state="normal")
         self.route.configure(text="正在检查方案")
         self.cost.configure(text="本轮方案已固定，后续编辑用于下一轮。")
-        self.stars = self.done = self.won = self.prior = 0
+        self.stars = self.done = self.won = 0
+        self.previous = []
+        self.segment_net, self.segment_stars = {}, 0
         self.progress_note = "正在准备"
         self.step_notes = []
         self.net = {}
@@ -649,6 +674,10 @@ class TaskWindow(Editor):
         self.route.configure(text="正在停止，等待当前操作安全返回")
         self.primary.configure(text="正在停止", state="disabled")
 
+    def set_totals(self, data, stars, net):
+        totals = progress_totals(self.previous, data["battles_completed"], data["battles_won"], stars, net)
+        self.done, self.won, self.stars, self.net = (totals[k] for k in ("battles", "wins", "stars", "net"))
+
     def event(self, data):
         kind = data["kind"]
         if kind in ("log", "error"):
@@ -663,25 +692,27 @@ class TaskWindow(Editor):
             self.step_notes.append(tasks.get(data["task"], data["task"]) + " · " +
                                    display_status(data["status"]) + "  " + display_reason(data["reason"]))
         elif kind == "farm":
-            self.prior = data["number"]
-            self.progress_note = f"已核验 {self.prior} 个独立子轮"
+            self.previous = data["previous"]
+            self.segment_net = {k: 0 for k in self.net}
+            self.segment_stars = 0
+            self.progress_note = f"已核验 {len(self.previous)} 个独立子轮"
         elif kind == "battle_progress":
-            self.done = self.prior + data["battles_completed"]
-            self.won = data["battles_won"]
+            self.segment_net = data.get("net", self.segment_net)
+            self.segment_stars = data.get("stars", self.segment_stars)
+            self.set_totals(data, self.segment_stars, self.segment_net)
             self.progress_note = data["phase"]
             if data.get("goal_target") is not None:
                 self.progress_note += f"   {data.get('goal_current')} / {data['goal_target']}"
-            self.net = data.get("net", self.net)
-            self.stars = data.get("stars", self.stars)
         elif kind == "finished":
             self.result, self.report = data["summary"], data["report"]
             self.busy = False
             self.modes.configure(state="readonly")
             r = self.result
-            self.done, self.won = self.prior + r["battles_completed"], r["battles_won"]
-            self.net = r["provenance"].get("single_round", {}).get("net") or {}
-            self.stars = sum(t["metrics"].get("stars") or 0 for t in r["task_results"]
-                             if t["status"] == "succeeded" and t["metrics"].get("receipt_kind") == "battle")
+            self.previous = r["provenance"].get("desktop", {}).get("previous", [])
+            net = r["provenance"].get("single_round", {}).get("net")
+            stars = sum(t["metrics"].get("stars") or 0 for t in r["task_results"]
+                        if t["status"] == "succeeded" and t["metrics"].get("receipt_kind") == "battle")
+            self.set_totals(r, stars, net)
             self.progress_note = display_reason(r["stop_reason"])
             if r["mode"] == "live" and self.pending():
                 self.progress_note = ("已保存断点，重开后可继续" if not r["failures"] and not r["cancelled"]

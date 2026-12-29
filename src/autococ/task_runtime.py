@@ -1,6 +1,7 @@
 """Single desktop dispatch path. The worker owns the live lock and every device call."""
 from __future__ import annotations
 
+from contextlib import contextmanager, ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -21,7 +22,7 @@ from .queue_lock import live_guard
 from .reporting import RunStats, TaskResult, summarize_run, write_report
 from .routine_config import GoalConfig
 from .single_round import SingleRunner, PRICE, prepare_queue
-from .task_ledger import Allowance, Checkpoint, balance, file_hash
+from .task_ledger import Allowance, Checkpoint, OfflineAllowance, balance, file_hash
 from .task_plans import Preferences, digest, enabled, issues, packed, searches
 from .task_startup import Startup, SERIAL, account_reference, available, awake, check_maa
 
@@ -40,9 +41,20 @@ class Job:
     def duration(self):
         return self.pref.seconds if self.pref.farm else self.config.routine.max_duration_sec
 
+    @property
+    def battle_cap(self):
+        if self.combo:
+            from .combo import MAX_BATTLES
+            return MAX_BATTLES
+        return self.config.stop.max_runs
+
+    def queue_config(self, config):
+        prepared = prepare_queue(config)
+        return replace(prepared, stop=replace(prepared.stop, max_runs=self.battle_cap))
+
     def check(self):
         plan = self.config.routine
-        blockers = issues(plan, self.pref)
+        blockers = issues(plan, self.pref, self.battle_cap if not self.config.runtime.dry_run else None)
         if blockers:
             raise ConfigError("，".join(blockers))
         tasks = enabled(plan)
@@ -87,13 +99,11 @@ class Job:
                     raise ConfigError("需要在配置中启用严格遮挡")
             if self.pref.free_only and any(t.strategy == "edrag_hybrid" for t in tasks):
                 raise ConfigError("免费检查不能使用模型打法")
-            if sum(t.goal.battles or 0 for t in tasks) > config.stop.max_runs and not self.combo:
-                raise ConfigError("目标超过方案的整轮场数上限")
         if self.pref.free_only or self.combo or not any(t.games_mode != "read_only" and
                 (t.games_mode or t.strategy == "edrag_hybrid") for t in tasks):
             config = replace(config, hybrid_ai=replace(ai, activity_enabled=False, battle_enabled=False))
         if not config.runtime.dry_run:
-            config = prepare_queue(config)
+            config = self.queue_config(config)
             if "single" not in config.profiles:
                 raise ConfigError("所选方案没有可用的实机执行器")
         validate_routine_files(config, config.routine)
@@ -144,6 +154,26 @@ def verify_child(stats, folder, expected):
     return summary["final"]
 
 
+@contextmanager
+def performance_scope():
+    """Use the measured OCR setup when supported. Restore this process on every exit."""
+    from .campaign_cpu import performance_cores
+    from .hybrid_acceptance import Refused
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(performance_cores())
+        except (Refused, OSError):
+            yield False
+        else:
+            yield True
+
+
+def progress_totals(previous, battles, wins, stars, net):
+    return dict(battles=battles + len(previous), wins=wins + sum(r["wins"] for r in previous),
+                stars=stars + sum(r["stars"] for r in previous),
+                net={k: v + sum(p["net"][k] for p in previous) for k, v in (net or {}).items()})
+
+
 class DesktopRun:
     def __init__(self, job, check, stop, notify, start):
         self.job, self.pref, self.check = job, job.pref, check
@@ -151,15 +181,18 @@ class DesktopRun:
         self.group = uuid4().hex
         self.expected = self.allowance = self.reference = None
         self.step = 0
+        self.verified_segments = []
         self.new_receipt()
 
     def new_receipt(self):
         self.step += 1
         self.receipt = dict(snapshot=self.job.snapshot, group=self.group, segment=self.step,
+                            previous=list(self.verified_segments),
                             revision=self.check["revision"], source=self.check["fingerprint"],
                             started=time.time(), steps=[], goals=[], combo=self.job.combo,
                             resume=self.job.resume, external=self.job.recovery,
-                            search_cap=searches(self.job.config.routine, self.pref))
+                            battle_cap=self.job.battle_cap,
+                            search_cap=searches(self.job.config.routine, self.pref, self.job.battle_cap))
 
     def connect(self, config, adb, serial, directory, **kwargs):
         from .live_acceptance import connect
@@ -176,7 +209,7 @@ class DesktopRun:
         session = connect(config, adb, serial, directory, reference=self.reference, **kwargs)
         try:
             startup.confirm(session, self.expected)
-            session.desktop_allowance = self.allowance
+            session.desktop_allowance = self.allowance or OfflineAllowance()
             if self.pref.free_only:
                 def reject(*args):
                     raise FlowError("仅检查库存，本轮禁止搜敌")
@@ -194,6 +227,8 @@ class DesktopRun:
         if self.pref.free_only:
             session.searches_left = 0
         row = dict(task=task.id, executor=identity, searches=session.searches_left,
+                   battles_left=self.job.battle_cap - len(self.verified_segments) - stats.battles_completed,
+                   holds=len(self.allowance.entries) if self.allowance else 0,
                    gold=session.searches_left * PRICE, battles=stats.battles_completed,
                    seconds_left=max(0, int(self.end - time.monotonic())))
         self.receipt["steps"].append(row)
@@ -224,7 +259,8 @@ class DesktopRun:
             runner = FlowRunner(config, None, "dry-run", logger=logger, stop_event=self.stop, progress=self.notify)
             runner.desktop_run = self
             return run_routine(runner, config.routine)
-        with live_guard(config), awake():
+        with live_guard(config), awake(), performance_scope() as optimized:
+            self.receipt["performance_cores"] = optimized
             if self.stop.is_set():
                 raise StopRequested()
             if self.job.combo:
@@ -236,7 +272,7 @@ class DesktopRun:
                 raise FlowError("报告目录有停止标记")
             self.reference = account_reference()
             binding = digest([SERIAL, file_hash(self.reference), self.job.snapshot["sha256"],
-                              file_hash(config.source_path), self.check["fingerprint"]])
+                              file_hash(config.source_path), self.check["fingerprint"], self.job.battle_cap])
             checkpoint = None
             if self.pref.pause_after:
                 first, rest = self.job.split()
@@ -246,7 +282,7 @@ class DesktopRun:
                     self.expected = old["final"]
                     self.end -= old["seconds"]
                 config = replace(config, routine=replace(config.routine, tasks=rest if self.job.resume else first))
-                config = prepare_queue(config)
+                config = self.job.queue_config(config)
             elif (folder / "desktop-resume.json").exists():
                 raise FlowError("存在未续办的任务，请先复核记录")
             if self.check["model_requests"] or self.job.recovery:
@@ -260,7 +296,7 @@ class DesktopRun:
             while True:
                 if self.stop.is_set():
                     raise StopRequested()
-                self.receipt["binding"] = binding
+                self.receipt.update(binding=binding, performance_cores=optimized)
                 runner = cls(config, None, SERIAL, logger=logger, progress=self.notify, stop_event=self.stop,
                              recovery=self.job.recovery)
                 if self.job.combo:
@@ -286,7 +322,13 @@ class DesktopRun:
                         or self.step >= self.pref.rounds or self.end - time.monotonic() < 420
                         or not stats.battles_completed or stats.stop_reason != "task_limit_reached"):
                     return stats
-                self.notify({"kind": "farm", "number": self.step, "run": stats.run_id})
+                summary = stats.provenance["single_round"]
+                self.verified_segments.append(dict(
+                    run=stats.run_id, report=file_hash(folder / f"run-{stats.run_id}.json"),
+                    events=file_hash(folder / stats.run_id / "events.jsonl"), net=summary["net"],
+                    wins=stats.battles_won, stars=summary["stars"], searches=1, gold=PRICE))
+                self.notify({"kind": "farm", "number": self.step, "run": stats.run_id,
+                             "previous": list(self.verified_segments)})
                 self.new_receipt()
 
 
@@ -320,6 +362,8 @@ class TaskController(DesktopController):
             reason = "已停止" if isinstance(exc, KeyboardInterrupt) else str(exc)
             stats = RunStats(profile="desktop", mode="dry-run" if job.config.runtime.dry_run else "live",
                              stop_reason=reason, provenance={"desktop": run.receipt if run else {"snapshot": job.snapshot}})
+            if run is not None:
+                run.finish(stats, None)
             stats.record_task(TaskResult("准备", "cancelled" if isinstance(exc, KeyboardInterrupt) else "failed", reason))
             try:
                 report = write_report(folder, stats).with_suffix(".json")
