@@ -101,6 +101,13 @@ def _open(session, detector, label, end):
         frame = session.observe(label)
         if not _home(frame) or inventory(frame) != session.expected_balance:
             raise FlowError("铁匠铺识别期间主村或库存变化")
+        # Closing Equipment can leave the blacksmith selected on Home. In that
+        # case use a fresh pair of menu proofs instead of touching the map.
+        if detector is _roof and _looks_selected(frame):
+            if _proof(frame, _menu):
+                return []
+            previous = None
+            continue
         item = _proof(frame, detector)
         if (item and previous and item["point"] == previous["point"]
                 and item.get("scale") == previous.get("scale")):

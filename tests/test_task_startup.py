@@ -76,10 +76,15 @@ class Rig:
             value = "device" if self.ready else "offline"
         elif "getprop" in args:
             value = str(int(self.android))
+        elif "resolve-activity" in args:
+            value = getattr(self, "home", "app.lawnchair/.LawnchairLauncher")
+        elif "pm" in args:
+            value = (getattr(self, "apk", "package:/system/priv-app/Lawnchair/Lawnchair.apk")
+                     if "path" in args else getattr(self, "system", "package:app.lawnchair"))
         elif "package" in args:
             value = self.meta
         elif "window" in args:
-            value = "mTopFocusedDisplayId=0\n Display #0\n mCurrentFocus=Window{abc u0 " + self.front + "/A}"
+            value = "mTopFocusedDisplayId=0\n Display #0\n mCurrentFocus=Window{abc u0 " + self.front + "/" + getattr(self, "activity", "A") + "}"
         else:
             assert args == ["shell", "monkey", "-p", boot.PACKAGE, "-c", "android.intent.category.LAUNCHER", "1"]
             self.commands.append("game")
@@ -91,6 +96,34 @@ class Rig:
         self.runner.connect()
         self.runner.confirm(self.session)
         self.tasks += 1
+
+
+@pytest.mark.parametrize("fault", ["settings", "path", "home", "system", "changed", "off", "valid"])
+def test_only_preinstalled_lawnchair_home(tmp_path, monkeypatch, fault):
+    rig = Rig(monkeypatch, tmp_path, "ready", emu=False, game=fault != "off")
+    rig.front = "app.lawnchair"
+    rig.activity = ".Settings" if fault == "settings" else ".LawnchairLauncher"
+    if fault == "path":
+        rig.apk = "package:/data/app/Lawnchair.apk"
+    if fault == "home":
+        rig.home = "other/.Launcher"
+    if fault == "system":
+        rig.system = ""
+    if fault == "changed":
+        original = rig.run
+        def switch(*args, **kw):
+            result = original(*args, **kw)
+            if "window" in args[0]:
+                rig.activity = ".Settings"
+            return result
+        monkeypatch.setattr(rig, "run", switch)
+    if fault == "valid":
+        rig.execute()
+        assert rig.commands == ["game"] and rig.runner.log["foreground"] == "launcher"
+    else:
+        with pytest.raises(FlowError):
+            rig.execute()
+        assert not rig.commands
 
 
 @pytest.mark.parametrize("initial,emu,game", list(product(("off", "booting", "ready", "village"), (False, True), (False, True))))

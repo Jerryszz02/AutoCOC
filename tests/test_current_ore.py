@@ -68,6 +68,21 @@ def test_current_pair_only(monkeypatch, fault):
         session.tap.assert_not_called()
 
 
+def test_already_selected_requires_the_same_complete_menu(monkeypatch):
+    session = Mock(expected_balance={})
+    monkeypatch.setattr(ore, "inventory", lambda _: {})
+    monkeypatch.setattr(ore, "_home", lambda _: True)
+    monkeypatch.setattr(ore, "_looks_selected", lambda _: True)
+    proof = Mock(return_value=None)
+    monkeypatch.setattr(ore, "_proof", proof)
+    with pytest.raises(FlowError):
+        ore._open(session, ore._roof, "map", time.monotonic() + 30)
+    proof.return_value = dict(point=[848, 551])
+    assert ore._open(session, ore._roof, "map", time.monotonic() + 30) == []
+    assert all(call.args[1] is ore._menu for call in proof.call_args_list)
+    session.tap.assert_not_called()
+
+
 def test_version_pinned():
     session = Mock(client_version="19.32.21", client_version_code=1)
     with pytest.raises(FlowError):

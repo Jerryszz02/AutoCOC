@@ -87,7 +87,7 @@ def state(info):
     return "ready"
 
 
-def focused(text):
+def _focused_component(text):
     top = set(re.findall(r"\bmTopFocusedDisplayId=(\d+)", text))
     if len(top) != 1:
         raise FlowError("无法核实 Android 前台显示器")
@@ -101,8 +101,29 @@ def focused(text):
             matches.append(line.strip())
     if len(matches) != 1:
         raise FlowError("Android 前台不唯一")
-    name = re.search(r"mCurrentFocus=Window\{\S+ u0 ([A-Za-z0-9._]+)/", matches[0])
+    name = re.search(r"mCurrentFocus=Window\{\S+ u0 ([A-Za-z0-9._]+/[A-Za-z0-9._$]+)(?=[ }\t])", matches[0])
     return name[1] if name else None
+
+
+def focused(text):
+    component = _focused_component(text)
+    return component.split("/")[0] if component else None
+
+
+def launcher(component, query):
+    """Require the actual preinstalled HOME activity, never its settings page."""
+    if not component:
+        return False
+    if component.split("/")[0] in LAUNCHERS:
+        return True
+    if component not in ("app.lawnchair/.LawnchairLauncher", "app.lawnchair/app.lawnchair.LawnchairLauncher"):
+        return False
+    home = query("cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN",
+                 "-c", "android.intent.category.HOME").strip().splitlines()
+    return (home[-1:] == ["app.lawnchair/.LawnchairLauncher"]
+            and query("pm", "list", "packages", "-s", "app.lawnchair").strip() == "package:app.lawnchair"
+            and query("pm", "path", "app.lawnchair").strip()
+            == "package:/system/priv-app/Lawnchair/Lawnchair.apk")
 
 
 def idle_dialog(frame):
@@ -224,21 +245,25 @@ class Startup:
             raise FlowError("未安装指定游戏或无法读取安装信息")
         if versions != ["19.32.21"] or re.findall(r"(?m)^\s*versionCode=(\d+)", meta) != ["190032022"]:
             raise FlowError("仅支持国际服 19.32.21（190032022）")
-        front = focused(query("dumpsys", "window"))
-        self.log["foreground"] = "game" if front == PACKAGE else "launcher" if front in LAUNCHERS else "other"
-        if front in LAUNCHERS:
+        window = query("dumpsys", "window")
+        front = focused(window)
+        component = _focused_component(window)
+        desktop = launcher(component, query)
+        self.log["foreground"] = "game" if front == PACKAGE else "launcher" if desktop else "other"
+        if desktop:
             if not self.pref.game:
                 raise FlowError("游戏不在前台，自动启动游戏已关闭")
             self.step("正在打开游戏")
-            if focused(query("dumpsys", "window")) != front:
+            if not launcher(component, query) or _focused_component(query("dumpsys", "window")) != component:
                 raise FlowError("启动前桌面发生变化")
             self.log["game_launches"] += 1
             adb.run(["shell", "monkey", "-p", PACKAGE, "-c", "android.intent.category.LAUNCHER", "1"],
                     serial=SERIAL, timeout_sec=self.left(10))
             while front != PACKAGE:
                 self.wait()
-                front = focused(query("dumpsys", "window"))
-                if front and front not in LAUNCHERS and front != PACKAGE:
+                current = query("dumpsys", "window")
+                front = focused(current)
+                if front and front != PACKAGE and _focused_component(current) != component:
                     raise FlowError("其他应用占用前台")
         elif front != PACKAGE:
             raise FlowError("前台不是游戏或已核实的 Android 桌面，禁止抢占")
