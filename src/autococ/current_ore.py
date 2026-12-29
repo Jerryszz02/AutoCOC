@@ -125,6 +125,35 @@ def _open(session, detector, label, end):
     raise FlowError("未连续确认铁匠铺位置" if detector is _roof else "未连续确认装备按钮，禁止点击升级")
 
 
+def _read_pair(session, end):
+    # The initial zoom can already show legible text while the icons and
+    # close button are displaced. No tap or count is based on that frame.
+    time.sleep(min(.65, max(0, end - time.monotonic())))
+    readings = []
+    for _ in range(4):
+        session.check_device()
+        if time.monotonic() >= end:
+            break
+        frame = session.observe("ore-inventory")
+        o = frame.observations
+        if (not readings and frame.scene == "unknown" and o.get("account_in_use") is None
+                and not o.get("ore_inventory") and any(
+                    r.get("text") == "英雄装备" for r in o.get("ocr", ()))):
+            continue
+        if frame.scene != "popup" or not o.get("ore_inventory") or o.get("repeated_pixels"):
+            raise FlowError("未确认完整的英雄装备页面")
+        item = read_ore_inventory_snapshot(frame, client_version=session.client_version)
+        if not item:
+            raise FlowError("三种矿石未全部识别")
+        readings.append(item)
+        if len(readings) == 2:
+            verified = verify_stable_ore_inventory(*readings)
+            if not verified:
+                raise FlowError("两帧矿石库存不一致")
+            return frame, verified
+    raise FlowError("装备页面未稳定，未确认三种矿石")
+
+
 def read(session, *, timeout_sec):
     if ((session.client_version, session.client_version_code) != ("19.32.21", 190032022)
             or tuple(session.config.game.baseline_resolution) != (1280, 720)
@@ -136,17 +165,7 @@ def read(session, *, timeout_sec):
     menu = _open(session, _menu, "ore-equipment", end)
     session.recognizer.read_current_ores = True
     try:
-        readings = []
-        for _ in range(2):
-            session.check_device()
-            frame = session.observe("ore-inventory")
-            item = read_ore_inventory_snapshot(frame, client_version=session.client_version)
-            if not item:
-                raise FlowError("三种矿石未全部识别")
-            readings.append(item)
-        verified = verify_stable_ore_inventory(*readings)
-        if not verified:
-            raise FlowError("两帧矿石库存不一致")
+        frame, verified = _read_pair(session, end)
         session.pending.check()
         session.check_device()
         if time.monotonic() >= end:

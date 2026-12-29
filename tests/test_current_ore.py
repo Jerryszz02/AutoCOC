@@ -83,6 +83,27 @@ def test_already_selected_requires_the_same_complete_menu(monkeypatch):
     session.tap.assert_not_called()
 
 
+@pytest.mark.parametrize("case", ["animation", "forever", "conflict", "other", "interrupted"])
+def test_ignore_only_initial_zoom_and_require_consecutive_complete_readings(monkeypatch, case):
+    zoom = NS(scene="unknown", observations=dict(ocr=[dict(text="英雄装备")]))
+    page = NS(scene="popup", observations=dict(ore_inventory={"ores": True}))
+    session = Mock()
+    session.observe.side_effect = {
+        "animation": [zoom, zoom, page, page], "forever": [zoom] * 4, "interrupted": [page, zoom],
+        "other": [NS(scene="unknown", observations={})], "conflict": [page, page]}[case]
+    monkeypatch.setattr(ore.time, "sleep", lambda _: None)
+    monkeypatch.setattr(ore, "read_ore_inventory_snapshot", Mock(return_value={"valid": True}))
+    verify = Mock(return_value=None if case == "conflict" else {"pair": True})
+    monkeypatch.setattr(ore, "verify_stable_ore_inventory", verify)
+    if case == "animation":
+        assert ore._read_pair(session, time.monotonic() + 10) == (page, {"pair": True})
+        verify.assert_called_once()
+    else:
+        with pytest.raises(FlowError):
+            ore._read_pair(session, time.monotonic() + 10)
+    session.tap.assert_not_called()
+
+
 def test_version_pinned():
     session = Mock(client_version="19.32.21", client_version_code=1)
     with pytest.raises(FlowError):

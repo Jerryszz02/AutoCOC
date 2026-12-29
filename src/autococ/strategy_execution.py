@@ -394,6 +394,7 @@ def _consume(session, frame: SceneSnapshot, card: dict, points: list[list[int]],
         if not isinstance(observed_at, (int, float)) or not math.isfinite(observed_at):
             observed_at = time.monotonic()
         probe = receipt.get("ground_probe") if single else None
+        pair = single and not probe and receipt.get("strategy") == "single_edge" and old == len(points) == 2
         interval = .35 if probe else .12
         for point in points:
             _check(session, deadline)
@@ -408,6 +409,32 @@ def _consume(session, frame: SceneSnapshot, card: dict, points: list[list[int]],
             event["issued_placements"] += 1
             receipt["issued_placements"] += 1
             time.sleep(min(interval, max(0, deadline - time.monotonic())))
+            if pair and event["issued_placements"] == 1:
+                # An Android input acknowledgement does not mean the game accepted
+                # the placement. Before the last unit, recheck the selected stack.
+                time.sleep(min(.35, max(0, deadline - time.monotonic())))
+                for _ in range(3):
+                    frame = _fresh(session, "single-pair-consumption", receipt, deadline,
+                                   purpose="troop_count", slot=card)
+                    observed = _remaining(frame, card, recognizer=session.recognizer)
+                    _check(session, deadline)
+                    if (str(frame.screenshot_path) == before or frame.observations.get("repeated_pixels")
+                            or selected_card_bbox(frame.screenshot_path, original) is None):
+                        raise FlowError("Pair placement selection not verified")
+                    if observed is None or type(observed) is int and observed == old:
+                        continue
+                    if type(observed) is not int or observed != old - 1:
+                        raise FlowError("Pair placement count changed unexpectedly")
+                    observed_at = time.monotonic()
+                    proof = dict(point=list(point), after_count=observed, frame=str(frame.screenshot_path))
+                    event.update(first_placement=proof, after_count=observed, consumed=1,
+                                 after_frame=proof["frame"])
+                    receipt["deployed_units"] += 1
+                    receipt["offensive_actions"] += 1
+                    receipt["verified"] = True
+                    break
+                else:
+                    raise FlowError("Pair placement consumption unconfirmed")
             if probe and not probe.get("confirmed_frame"):
                 time.sleep(min(.35, max(0, deadline - time.monotonic())))
                 for _ in range(3):
@@ -424,7 +451,7 @@ def _consume(session, frame: SceneSnapshot, card: dict, points: list[list[int]],
         if single:
             time.sleep(.35)
         expected = old - event["issued_placements"]
-        last_count = old
+        last_count = old - event["consumed"]
         for attempt in range(3):
             _check(session, deadline)
             if attempt:

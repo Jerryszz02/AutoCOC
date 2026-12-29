@@ -227,6 +227,63 @@ def test_cli_prints_separate_outcome_and_resource_delta(capsys):
     assert "主流程完成" in output and "未支持" in output and "-1,800" in output
 
 
+@pytest.mark.parametrize("case", ["ok", "delayed", "stuck", "wrong", "lost", "repeat", "cancel", "partial"])
+def test_single_pair_requires_first_consumption_before_second_input(monkeypatch, case):
+    from autococ import strategy_execution as execution, battle_vision
+    from autococ.errors import StopRequested
+    import time
+
+    card = dict(unit_id="wizard", bbox=[15, 595, 104, 711], point=[60, 649])
+    frame = SimpleNamespace(screenshot_path=Path("selected"), observations={})
+    points = [[321, 261], [350, 283]]
+    issued, reads = [], []
+
+    def check():
+        if case == "cancel" and reads:
+            raise StopRequested()
+
+    def fresh(session, label, *args, **kwargs):
+        reads.append(label)
+        return SimpleNamespace(screenshot_path=Path(str(len(reads))),
+                               observations={"repeated_pixels": case == "repeat"})
+
+    def remaining(*args, **kwargs):
+        if not issued:
+            return 2
+        if len(issued) == 2:
+            return 1 if case == "partial" else 0
+        if case == "delayed":
+            return [None, 2, 1][len(reads) - 1]
+        return {"stuck": 2, "wrong": 0}.get(case, 1)
+
+    session = SimpleNamespace(single_round=True, recognizer=None, check_deadline=check,
+                              config=SimpleNamespace(runtime=SimpleNamespace(poll_interval_sec=.1)),
+                              tap=lambda f, p, **kw: issued.append(p))
+    monkeypatch.setattr(battle_vision, "selected_card_bbox",
+                        lambda *args: None if case == "lost" and issued else card["bbox"])
+    monkeypatch.setattr(execution, "_fresh", fresh)
+    monkeypatch.setattr(execution, "_remaining", remaining)
+    monkeypatch.setattr(execution.time, "sleep", lambda _: None)
+    receipt = dict(strategy="single_edge", actions=[], issued_placements=0, deployed_units=0,
+                   offensive_actions=0, verified=False)
+
+    def act():
+        execution._consume(session, frame, card, points, receipt, time.monotonic() + 20, kind="troop")
+
+    if case in ("ok", "delayed"):
+        act()
+        assert issued == points and receipt["deployed_units"] == receipt["offensive_actions"] == 2
+        first = receipt["actions"][0]["first_placement"]
+        assert first["point"] == points[0] and first["after_count"] == 1
+        assert first["frame"] == ("3" if case == "delayed" else "1")
+    else:
+        with pytest.raises(StopRequested if case == "cancel" else FlowError):
+            act()
+        assert issued == (points if case == "partial" else points[:1])
+        assert receipt["deployed_units"] == int(case == "partial")
+    assert receipt["issued_placements"] == receipt["attempted_placements"] == len(issued)
+
+
 @pytest.mark.parametrize("confirmed", [True, False])
 def test_single_ground_probe_never_replays_uncertain_placement(monkeypatch, confirmed):
     from autococ import strategy_execution as execution, battle_vision
