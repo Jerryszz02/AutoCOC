@@ -96,7 +96,7 @@ def state(info):
     return "ready"
 
 
-def _focused_component(text):
+def _focus_window(text):
     top = set(re.findall(r"\bmTopFocusedDisplayId=(\d+)", text))
     if len(top) != 1:
         raise FlowError("无法核实 Android 前台显示器")
@@ -110,8 +110,16 @@ def _focused_component(text):
             matches.append(line.strip())
     if len(matches) != 1:
         raise FlowError("Android 前台不唯一")
-    name = re.search(r"mCurrentFocus=Window\{\S+ u0 ([A-Za-z0-9._]+/[A-Za-z0-9._$]+)(?=[ }\t])", matches[0])
+    return target, matches[0]
+
+
+def _component(window):
+    name = re.search(r"mCurrentFocus=Window\{\S+ u0 ([A-Za-z0-9._]+/[A-Za-z0-9._$]+)(?=[ }\t])", window)
     return name[1] if name else None
+
+
+def _focused_component(text):
+    return _component(_focus_window(text)[1])
 
 
 def focused(text):
@@ -210,6 +218,28 @@ class Startup:
         except (OSError, ValueError, subprocess.SubprocessError):
             raise FlowError("MuMuManager 返回不明") from None
 
+    def _wait_for_game(self, query, desktop):
+        """Do not bind the reader to a transient launch window."""
+        target = previous = None
+        stable = 0
+        self.log["foreground_polls"] = 0
+        while stable < 3:
+            self.wait()
+            display, window = _focus_window(query("dumpsys", "window"))
+            self.left()
+            self.log["foreground_polls"] += 1
+            if target is not None and display != target:
+                raise FlowError("游戏启动时前台显示器发生变化")
+            current = _component(window)
+            if window == "mCurrentFocus=null" or (target is None and current == desktop):
+                previous, stable = None, 0
+                continue
+            if not current or current.split("/")[0] != PACKAGE:
+                raise FlowError("其他应用占用前台或无法核实游戏窗口")
+            target = display
+            stable = stable + 1 if window == previous else 1
+            previous = window
+
     def connect(self):
         self.step("查询 MuMu 1")
         status = state(self.command("info", "--vmindex", "1"))
@@ -267,12 +297,7 @@ class Startup:
             self.log["game_launches"] += 1
             adb.run(["shell", "monkey", "-p", PACKAGE, "-c", "android.intent.category.LAUNCHER", "1"],
                     serial=SERIAL, timeout_sec=self.left(10))
-            while front != PACKAGE:
-                self.wait()
-                current = query("dumpsys", "window")
-                front = focused(current)
-                if front and front != PACKAGE and _focused_component(current) != component:
-                    raise FlowError("其他应用占用前台")
+            self._wait_for_game(query, component)
         elif front != PACKAGE:
             raise FlowError("前台不是游戏或已核实的 Android 桌面，禁止抢占")
         self.left()

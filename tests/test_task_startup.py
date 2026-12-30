@@ -142,6 +142,46 @@ def test_startup_matrix(tmp_path, monkeypatch, initial, emu, game):
     assert rig.commands.count("game") == (can_start and initial != "village")
 
 
+@pytest.mark.parametrize("interrupt", ["none", "other", "user", "display", "cancel", "timeout"])
+def test_launch_waits_for_stable_window_before_binding(tmp_path, monkeypatch, interrupt):
+    rig = Rig(monkeypatch, tmp_path, "ready")
+    original = rig.run
+    polls = []
+
+    def query(args, *a, **kw):
+        reply = original(args, *a, **kw)
+        if "window" not in args or not rig.commands:
+            return reply
+        polls.append(len(polls) + 1)
+        if len(polls) == 2:
+            if interrupt == "cancel":
+                rig.stop.set()
+            if interrupt == "timeout":
+                rig.runner.deadline = 0
+            if interrupt == "other":
+                reply.stdout = reply.stdout.replace(boot.PACKAGE, "com.other.app")
+            elif interrupt == "user":
+                reply.stdout = reply.stdout.replace(" u0 ", " u9 ")
+            elif interrupt == "display":
+                reply.stdout = reply.stdout.replace("Id=0", "Id=1").replace("#0", "#1")
+            else:
+                reply.stdout = reply.stdout.split("mCurrentFocus=")[0] + "mCurrentFocus=null"
+        elif len(polls) >= 4:
+            reply.stdout = reply.stdout.replace("{abc ", "{final ")
+        return reply
+
+    monkeypatch.setattr(rig, "run", query)
+    if interrupt == "none":
+        rig.execute()
+        assert len(polls) == 6 and rig.tasks == 1
+        assert rig.runner.log["foreground_polls"] == 6
+    else:
+        with pytest.raises(StopRequested if interrupt == "cancel" else FlowError):
+            rig.execute()
+        assert len(polls) == 2 and not rig.tasks and not rig.frames
+    assert rig.commands == ["game"]
+
+
 @pytest.mark.parametrize("reply", [
     {"errcode": 0, "errmsg": "ok"}, {"error_code": 0}, {"errcode": 0, "error_code": 0, "index": "1"},
 ])
