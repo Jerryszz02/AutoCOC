@@ -25,6 +25,7 @@ class Rig:
         config = load_config(path)
         self.config = replace(config, mumu=MuMuConfig(folder, 1),
                               runtime=replace(config.runtime, report_dir=folder, dry_run=False))
+        self.launch_reply = {"errcode": 0, "errmsg": ""}
         self.status, self.front = initial, boot.PACKAGE if initial == "village" else "com.android.launcher3"
         self.stop = Event()
         start = time.monotonic()
@@ -61,7 +62,7 @@ class Rig:
             assert self.status == "off"
             self.commands.append("emulator")
             self.status = "launching"
-            return {"error_code": 0}
+            return self.launch_reply
         assert args == ("info", "--vmindex", "1")
         return dict(index=1, error_code=0, is_process_started=self.status != "off",
                     is_android_started=self.status in ("ready", "village"),
@@ -139,6 +140,30 @@ def test_startup_matrix(tmp_path, monkeypatch, initial, emu, game):
         assert not rig.tasks and not rig.frames
     assert rig.commands.count("emulator") == (initial == "off" and emu)
     assert rig.commands.count("game") == (can_start and initial != "village")
+
+
+@pytest.mark.parametrize("reply", [
+    {"errcode": 0, "errmsg": "ok"}, {"error_code": 0}, {"errcode": 0, "error_code": 0, "index": "1"},
+])
+def test_launch_ack_still_waits_for_instance(tmp_path, monkeypatch, reply):
+    rig = Rig(monkeypatch, tmp_path, "off")
+    rig.launch_reply = reply
+    rig.execute()
+    assert rig.status == "ready" and rig.commands == ["emulator", "game"]
+    assert rig.runner.log["emulator_ack"] == ("errcode" if "errcode" in reply else "error_code")
+    assert rig.verify.call_count == 1 and rig.frames == ["village", "village"]
+
+
+@pytest.mark.parametrize("reply", [
+    None, [], {}, {"errcode": 1}, {"errcode": "0"}, {"error_code": False}, {"errcode": 0.0},
+    {"errcode": 1, "error_code": 0}, {"errcode": 0, "error_code": 2}, {"errcode": 0, "index": 0},
+])
+def test_bad_control_ack_never_reissues_launch(tmp_path, monkeypatch, reply):
+    rig = Rig(monkeypatch, tmp_path, "off")
+    rig.launch_reply = reply
+    with pytest.raises(FlowError, match="未确认启动"):
+        rig.execute()
+    assert rig.commands == ["emulator"] and not rig.frames and not rig.tasks
 
 
 @pytest.mark.parametrize("fault", ["missing", "instance", "timeout", "android", "adb", "port", "install",

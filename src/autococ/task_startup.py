@@ -71,6 +71,15 @@ def account_reference():
     return target
 
 
+def _launch_ack(reply):
+    """MuMu control uses errcode on Windows. Also accept the info spelling."""
+    if isinstance(reply, dict) and str(reply.get("index", 1)) == "1":
+        keys = [key for key in ("errcode", "error_code") if key in reply]
+        if keys and all(type(reply[key]) is int and reply[key] == 0 for key in keys):
+            return keys[0]
+    raise FlowError("模拟器未确认启动，请检查实例 1")
+
+
 def state(info):
     if (not isinstance(info, dict) or info.get("error_code") != 0
             or str(info.get("index")) != "1"):
@@ -211,8 +220,7 @@ class Startup:
             self.step("正在启动 MuMu 1")
             self.log["emulator_launches"] += 1
             reply = self.command("control", "-v", "1", "launch")
-            if not isinstance(reply, dict) or reply.get("error_code") != 0:
-                raise FlowError("模拟器未确认启动，请检查实例 1")
+            self.log["emulator_ack"] = _launch_ack(reply)
         if status != "ready":
             self.step("等待 Android 就绪")
             while status != "ready":
