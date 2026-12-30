@@ -92,12 +92,6 @@ class Job:
                     raise ConfigError("本轮未明确同意竞赛首次接取和参赛归属")
         needs_battle = not self.pref.free_only and any(t.strategy == "edrag_hybrid" for t in tasks)
         needs_activity = any(t.games_mode in ("current", "accept_one", "continuous") for t in tasks)
-        if not config.runtime.dry_run and needs_battle:
-            if not ai.battle_enabled or not ai.strict_scout_names:
-                raise ConfigError("DeepSeek 实机战斗需在基础配置 [hybrid_ai] 中设置 "
-                                  "battle_enabled = true 和 strict_scout_names = true")
-        if not config.runtime.dry_run and needs_activity and not ai.activity_enabled:
-            raise ConfigError("DeepSeek 竞赛识别需在基础配置 [hybrid_ai] 中设置 activity_enabled = true")
         # Never inherit permission to contact a model for a free or read-only run.
         config = replace(config, hybrid_ai=replace(ai, battle_enabled=needs_battle and ai.battle_enabled,
                                                   activity_enabled=needs_activity and ai.activity_enabled))

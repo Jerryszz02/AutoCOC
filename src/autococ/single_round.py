@@ -254,9 +254,9 @@ def prepare_queue(config, *, free_only=False):
     games = any(t.games_mode in ("current", "accept_one", "continuous") for t in active)
     if not config.runtime.dry_run:
         if planned and not ai.battle_enabled:
-            raise ConfigError("DeepSeek 战前固定计划需要显式启用 hybrid_ai.battle_enabled")
+            raise ConfigError("配置中已关闭 DeepSeek 战斗（hybrid_ai.battle_enabled）")
         if games and not ai.activity_enabled:
-            raise ConfigError("部落竞赛战斗需要显式启用 hybrid_ai.activity_enabled")
+            raise ConfigError("配置中已关闭 DeepSeek 竞赛识别（hybrid_ai.activity_enabled）")
         if planned and not ai.strict_scout_names:
             raise ConfigError("DeepSeek 战前固定计划要求严格遮挡")
     safe = preset(config)

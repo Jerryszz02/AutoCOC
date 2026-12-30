@@ -594,6 +594,56 @@ class CombatTests(unittest.TestCase):
         self.assertEqual(ledger["resources"]["dark_elixir"]["battle_credited"], 0)
         self.assertEqual(ledger["resources"]["dark_elixir"]["battle_overflow"], 10)
 
+    def test_defeat_with_current_free_claim_reconciles_capacity_only_after_verified_return(self):
+        for case, room in (("full", 0), ("partial", 20), ("no_consent", 0), ("stale_receipt", 0),
+                           ("conflicting_loot", 0), ("missing_capacity", 0)):
+            with self.subTest(case=case):
+                session, frames = self._provisional_defeat_session(dark_after=BEFORE["dark_elixir"] + room)
+                session.allow_free_overflow = case != "no_consent"
+                claim = {"client_version": "19.32.21", "button": {"name": "claim_free"}}
+                frames[5].observations.update(battle_reward_claim=claim, buttons=[claim["button"]])
+                evidence = frames[5].observations["settlement"]["evidence"]
+                evidence["layout"] = evidence["bonus"]["layout"] = "defeat_with_claim_three_rows_v1"
+                for row in evidence["loot"].values():
+                    row.update(source="native_digits", digit_count=len(row["text"]), native_reads=[
+                        {"text": row["text"], "confidence": .99, "bbox": [x, 640, 1000, 680]}
+                        for x in (800, 804)])
+                if case == "conflicting_loot":
+                    evidence["loot"]["gold"]["native_reads"][1]["text"] = "121"
+
+                def finish(active, settlement, evidence):
+                    receipt = dict(kind="battle_chest_ui", client_version="19.32.21",
+                                   status="ui_complete_home_verified", returned_home=True,
+                                   overflow_authorized=True, reward_item="dark_elixir", item_quantity=11900,
+                                   overflow_result=dict(item="dark_elixir", amount=11900,
+                                                        overflow_warning=True, sha256="current"),
+                                   input_attempts=[dict(input_returned=True) for _ in range(5)] + [
+                                       dict(input_returned=True, frame_sha256="current", point=[650, 634])])
+                    active.battle_reward_receipt = deepcopy(receipt) if case == "stale_receipt" else receipt
+                    return active.observe("battle-chest-home"), receipt
+
+                proof = {"capacity": BEFORE["dark_elixir"] + room, "resource": "dark_elixir"}
+                with (patch("autococ.timeline_rewards.observe_battle_reward_claim", return_value=claim),
+                      patch("autococ.timeline_rewards.finish", side_effect=finish),
+                      patch("autococ.combat.read_resource_capacity", return_value=(proof, frames[6], [])) as reader):
+                    if case == "missing_capacity":
+                        reader.side_effect = FlowError("No current capacity proof")
+                    result = battle(session)
+                if case not in ("full", "partial"):
+                    self.assertEqual(result.status, "failed")
+                    self.assertFalse(result.metrics["inventory_reconciled"])
+                    if case != "missing_capacity":
+                        reader.assert_not_called()
+                    continue
+                reader.assert_called_once_with(session, frames[6], "dark_elixir")
+                self.assertEqual(result.status, "succeeded", result.reason)
+                self.assertEqual(result.metrics["inventory_reconciliation_method"], "capacity_capped")
+                self.assertEqual(result.metrics["battle_credited_dark_elixir"], min(room, 10))
+                self.assertEqual(result.metrics["overflow_dark_elixir"], max(0, 10-room))
+                self.assertEqual(result.metrics["chest_credited_dark_elixir"], max(0, room-10))
+                self.assertEqual(result.metrics["chest_overflow_dark_elixir"], 11900-max(0, room-10))
+                self.assertEqual(result.metrics["stars"], 0)
+
     def test_current_defeat_capacity_requires_matching_native_reads(self):
         from autococ.combat import _verified_regular_defeat_allows_capacity as allows
         result = regular_defeat_settlement()

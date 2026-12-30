@@ -126,7 +126,9 @@ def defaults():
     noon = replace(sample, tasks=(collect, farm), name="午间补库")
     evening = replace(sample, tasks=(train, replace(battle, max_battles=3)), name="晚间刷资源")
     gift = RoutineConfig((new_task("gift"),), name="活动赠兵一字划", max_searches=1, max_gold=PRICE)
-    return (sample, morning, noon, evening, template(), gift)
+    single = template()
+    single = replace(single, tasks=tuple(replace(t, enabled=t.kind == "resources") for t in single.tasks))
+    return (single, sample, morning, noon, evening, gift)
 
 
 def searches(plan, pref, max_runs=None):
@@ -157,8 +159,6 @@ def model_summary(plan, pref, ai, recovery):
         return "关闭"
     if battle and not ai.battle_enabled:
         return "战斗未启用"
-    if battle and not ai.strict_scout_names:
-        return "严格遮挡未启用"
     if not ai.activity_enabled and any(t.games_mode in ("current", "accept_one", "continuous") for t in active):
         return "竞赛识别未启用"
     if not os.environ.get(ai.api_key_env):
@@ -261,7 +261,7 @@ class Library:
         self.base = base
         self.path = base.source_path.with_suffix(".deepseek.tasks.desktop.json")
         self.marker = base.source_path.with_suffix(".deepseek.migrated.desktop.json")
-        self.options = RunOptions.from_config(base)
+        self.options = replace(RunOptions.from_config(base), dry_run=base.runtime.dry_run)
         self.revision = None
         self.plans = {}
         self.previous_library = base.source_path.with_suffix(".tasks.desktop.json").is_file()
@@ -269,7 +269,7 @@ class Library:
             self.read()
             return
         for plan in defaults():
-            self.plans[plan.name] = (plan, Preferences(emulator=plan.name in ("日常方案", "活动赠兵一字划")))
+            self.plans[plan.name] = (plan, Preferences())
         self.current = next(iter(self.plans))
         if base.routine:
             self.current = base.routine.name
@@ -285,7 +285,7 @@ class Library:
         self.current = doc["current"]
         if self.current not in self.plans or any(k != p.name for k, (p, _) in self.plans.items()):
             raise ConfigError("方案名称不匹配")
-        self.options = replace(self.options, serial=doc["serial"], max_runs=doc["max_runs"], dry_run=True)
+        self.options = replace(self.options, serial=doc["serial"], max_runs=doc["max_runs"])
         self.options.validate()
         self.revision = doc["digest"]
 

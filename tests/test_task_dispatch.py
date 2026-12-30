@@ -164,7 +164,7 @@ def test_r05_r06_r07_r26_stop_even_zero_stars(window, device, count, invalid):
     assert len(device.calls) == (1 if invalid else count)
     assert stats.battles_completed == (0 if invalid else count) and not stats.battles_won
     assert bool(stats.failures) == invalid
-    assert device.maintenance == {1: ["collect", "request", "train"], 2: ["collect", "request"], 3: ["train"]}[count]
+    assert device.maintenance == {1: [], 2: ["collect", "request"], 3: ["train"]}[count]
 
 
 @pytest.mark.parametrize("condition,expected", [("full", 2), ("any", 0), ("dark", 0), ("target", 1)])
@@ -323,6 +323,7 @@ def test_target_count_above_round_cap_is_visible_before_start(window):
 @pytest.mark.parametrize("failed", ["collect", "request", "train"])
 def test_r01_r02_r03_r04_r05_uncertain_maintenance_blocks_later_steps(window, device, failed):
     window.select("打一场")
+    window.plan = replace(window.plan, tasks=tuple(replace(t, enabled=True) for t in window.plan.tasks))
     device.paused = failed
     stats = device.execute()
     order = ["collect", "request", "train"]
