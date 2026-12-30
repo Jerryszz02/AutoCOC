@@ -62,6 +62,31 @@ def test_blacksmith_title_after_reconnect_stays_above_complete_menu(box, confide
     assert not ore._menu(image, dict(ocr=[title, title, *rows]))
 
 
+@pytest.mark.parametrize("case", [
+    "wide", "ascii", "low", "wrong_name", "wrong_level", "partial", "no_icon", "moved",
+    "bad_name_mask", "bad_level_mask", "wrong_menu", "duplicate",
+])
+def test_title_text_and_independent_glyphs_for_reconnect_menu(case):
+    image = np.zeros((720, 1280, 3), np.uint8)
+    glyphs = tile("title")
+    if case != "bad_name_mask":
+        image[467:492, 547:622] = glyphs[:, :75]
+    if case != "bad_level_mask":
+        image[467:492, 648:682] = glyphs[:, 75:]
+    if case != "no_icon":
+        image[527:575, 823:875] = tile("equipment")
+    rows = [dict(text=t, bbox=[x, 582, x + 42, 614], confidence=.999)
+            for t, x in (("信息", 411), ("升级", 550), ("升级", 690), ("装备", 828))]
+    text = {"wrong_name": "英雄殿堂(10级", "wrong_level": "铁匠铺(11级", "partial": "铁匠铺(10",
+            "wide": "铁匠铺（10级"}.get(case, "铁匠铺(10级")
+    row = dict(text=text, bbox=[503, 460, 685 if case == "moved" else 716, 500],
+               confidence=.89 if case == "low" else .927)
+    if case == "wrong_menu":
+        rows.pop(1)
+    rows += [row] * (2 if case == "duplicate" else 1)
+    assert bool(ore._menu(image, dict(ocr=rows))) == (case in ("wide", "ascii"))
+
+
 @pytest.mark.parametrize("fault", ["stale", "changed", "identical", "occluded", "valid"])
 def test_current_pair_only(monkeypatch, fault):
     t = time.monotonic() - (15 if fault == "stale" else 3)

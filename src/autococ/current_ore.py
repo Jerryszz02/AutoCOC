@@ -55,21 +55,42 @@ def _roof(image, observations):
         return candidates[0]
 
 
+def _blacksmith_title(image, rows):
+    titles = [r for r in rows if "铁匠铺" in r["text"]]
+    if len(titles) != 1:
+        return False
+    title = titles[0]["text"]
+    if title in ("铁匠铺（10级", "铁匠铺（10级）"):
+        if _exact(rows, title, (525, 450, 757, 508), .90):
+            return True
+        wide = _exact(rows, title, (500, 456, 720, 502), .95)
+        if wide and wide["bbox"][0] < 525 and wide["bbox"][2] >= 710:
+            return True
+    # OCR can alternate between parentheses on the same reconnect menu.
+    # Also check the lettering and level separately in the original title.
+    if title not in ("铁匠铺（10级", "铁匠铺（10级）", "铁匠铺(10级", "铁匠铺(10级)"):
+        return False
+    label = _exact(rows, title, (500, 456, 720, 502), .90)
+    if not label or label["bbox"][0] > 548 or label["bbox"][2] < 710:
+        return False
+    ref = read_template(_TEMPLATES / "ore_title_19_32_21.png")
+    if ref is None or ref.shape != (25, 109, 3):
+        return False
+    # Binary masks contain only the building name and the digits 10.
+    for region, mask in ((image[467:492, 547:622], ref[:, :75, 0]),
+                         (image[467:492, 648:682], ref[:, 75:, 0])):
+        glyphs = cv2.inRange(region, (100, 191, 203), (255, 255, 255))
+        if cv2.countNonZero(cv2.absdiff(glyphs, mask)) > .005 * mask.size:
+            return False
+    return True
+
+
 def _menu(image, observations):
     # The old Equipment position is now an upgrade. Require both upgrade labels
     # elsewhere, as well as the unique rightmost Equipment label AND icon.
     rows = observations["ocr"]
-    titles = [r for r in rows if "铁匠铺" in r["text"]]
-    if len(titles) != 1 or titles[0]["text"] not in ("铁匠铺（10级", "铁匠铺（10级）"):
-        return None
-    title = titles[0]["text"]
-    if not _exact(rows, title, (525, 450, 757, 508), .90):
-        # After reconnect OCR can include more background to the left of the
-        # title. Its right edge must still end directly above the second upgrade.
-        wide = _exact(rows, title, (500, 456, 720, 502), .95)
-        if not wide or not (wide["bbox"][0] < 525 and wide["bbox"][2] >= 710):
-            return None
-    if (not _exact(rows, "信息", (400, 570, 472, 622), .99)
+    if (not _blacksmith_title(image, rows)
+            or not _exact(rows, "信息", (400, 570, 472, 622), .99)
             or not _exact(rows, "升级", (535, 570, 605, 622), .99)
             or not _exact(rows, "升级", (675, 570, 744, 622), .99)
             or not _exact(rows, "装备", (818, 575, 882, 620), .99)
