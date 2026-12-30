@@ -1,13 +1,11 @@
 """A replay can share computation, but never a prior decision or a live resource."""
-from decimal import Decimal
 import os
-from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
 
-from autococ import images, ocr, terrain, tool_campaign as campaign
+from autococ import images, ocr, terrain
 from autococ.config import OCRConfig
 from autococ.history_resources import current_history, history_resources
 
@@ -83,22 +81,3 @@ def test_history_frame_cache_is_bounded_separate_and_invalidated(tmp_path):
     assert images._frame.cache_info() == before
     assert before.maxsize == 4
     assert images.read_frame(path)[0, 0, 0] == 40
-
-
-def test_history_rechecks_sample_on_every_call_and_releases_on_rejection(tmp_path, monkeypatch):
-    seen = []
-
-    def verify(*args):
-        seen.append(current_history.get())
-        if len(seen) == 2:
-            raise campaign.REFUSED("changed sample")
-
-    monkeypatch.setattr(campaign, "_check_sample", verify)
-    plan = campaign.slice_for("short-1")
-    args = tmp_path, plan, "sample", SimpleNamespace(max_cost_cny=30, max_requests=2), "source", Decimal(".80")
-    assert campaign.check_history(*args) == Decimal(".80") + Decimal(plan["cny"])
-    assert current_history.get() is None
-    with pytest.raises(campaign.REFUSED, match="changed sample"):
-        campaign.check_history(*args)
-    assert current_history.get() is None
-    assert all(seen) and len(seen) == 2 and seen[0] is not seen[1]

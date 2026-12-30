@@ -63,7 +63,8 @@ def confirm_welcome_back(session: GameSession, snapshot: SceneSnapshot) -> bool:
     return True
 
 
-def recover_connection(session: GameSession, *, initial_snapshot: SceneSnapshot | None = None) -> TaskResult:
+def recover_connection(session: GameSession, *, initial_snapshot: SceneSnapshot | None = None,
+                       welcome_handler=None) -> TaskResult:
     started_at, started = datetime.now(), time.monotonic()
     evidence: list[Path] = []
     metrics: dict[str, object] = {
@@ -87,6 +88,7 @@ def recover_connection(session: GameSession, *, initial_snapshot: SceneSnapshot 
         metrics["retry_actions"] = 1
         deadline = min(time.monotonic() + 60, session.deadline, session.task_deadline)
         welcome_confirmed = False
+        loading_seen = False
         while True:
             session.check_deadline()
             if time.monotonic() >= deadline:
@@ -104,7 +106,14 @@ def recover_connection(session: GameSession, *, initial_snapshot: SceneSnapshot 
                 raise FlowError("Connection recovery timed out before village verification")
             if after.scene == "maintenance":
                 raise FlowError("Game interruption: maintenance")
-            if not welcome_confirmed and confirm_welcome_back(session, after):
+            # An old retry dialog may linger for a few frames. Once the loading
+            # screen has appeared, another disconnect must end this attempt.
+            if after.scene in ("starting", "loading"):
+                loading_seen = True
+            if loading_seen and after.scene == "disconnected":
+                raise FlowError("游戏载入过程中再次断线，未重复点击")
+            confirm = welcome_handler if welcome_handler is not None else confirm_welcome_back
+            if not welcome_confirmed and confirm(session, after):
                 welcome_confirmed = True
                 metrics["welcome_confirm_actions"] = 1
                 continue

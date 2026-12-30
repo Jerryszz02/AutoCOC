@@ -7,8 +7,8 @@ from .battle_timeline import require
 from .battle_rewards import observe_battle_reward_claim, record_chest_home
 from .campaign_chest import chest, _ore_result, _potion_result
 from .campaign_recovery import UNSAFE
-from .hybrid_acceptance import Refused
-from .tool_campaign import digest
+from .errors import Refused
+from .account_guard import digest
 
 
 def resource_potion(frame):
@@ -38,6 +38,43 @@ def battle_cake(frame):
     frosting = image[355:395, 590:675]
     _need((frosting.min(axis=2) > 185).mean() >= .75)
     return dict(button=button, item="double_battle_cake", amount=None, temporary_storage=True,
+                inventory_verified=False, sha256=digest(frame.screenshot_path))
+
+
+def dark_overflow(frame, reader):
+    """Recognize the full-storage result. Identification grants no input permission."""
+    import cv2
+    from .campaign_chest import _result_surface
+    from .campaign_recovery import _box_in, _one, _need
+    from .images import read_frame
+
+    rows = frame.observations["ocr"]
+    _need(len(rows) == 4 and frame.scene == "unknown" and not frame.observations.get("buttons"))
+    title = _one(rows, "暗黑重油", (580, 183, 716, 245))
+    notice = _one(rows, "仓库快满了！资源将溢出存储空间。", (451, 548, 826, 596))
+    _need(min(title["confidence"], notice["confidence"]) >= .99)
+    amounts = [r for r in rows if _box_in(r["bbox"], (593, 465, 713, 518))
+               and .90 <= r["confidence"] <= 1 and re.fullmatch(r"11 ?900", r["text"])]
+    _need(len(amounts) == 1)
+    # Only the verified amount row is extra on this known reward page. Reuse
+    # every check on the continue button and the other three labels.
+    simple = dict(frame.observations, ocr=[r for r in rows if r is not amounts[0]])
+    image, button = _result_surface(replace(frame, observations=simple))
+    icon = cv2.cvtColor(image[262:464, 540:753], cv2.COLOR_BGR2HSV)
+    purple = cv2.countNonZero(cv2.inRange(icon, (105, 80, 45), (140, 255, 220)))
+    dark = cv2.countNonZero(cv2.inRange(icon, (0, 0, 0), (180, 255, 50)))
+    _need(6500 <= purple <= 7050 and 9300 <= dark <= 10000)
+    native = read_frame(frame.screenshot_path)
+    _need(native is not None and native.shape == (1440, 2560, 3))
+    patch = native[954:1009, 1210:1400]
+    glyphs = sorted((x, w) for x, y, w, h, a in cv2.connectedComponentsWithStats(
+        (patch.min(axis=2) > 190).astype("uint8"))[2][1:] if a >= 70 and h >= 24)
+    _need(len(glyphs) == 5 and all(11 <= w <= 19 for x, w in glyphs[:2])
+          and all(28 <= w <= 40 for x, w in glyphs[2:]) and 17 <= glyphs[2][0] - sum(glyphs[1]) <= 25)
+    for group, expected in ((patch, "11900"), (patch[:, 6:56], "11"), (patch[:, 60:], "900")):
+        digits = reader.recognize_line_image(group.copy())
+        _need(len(digits) == 1 and .99 <= digits[0].confidence <= 1 and digits[0].text.strip() == expected)
+    return dict(button=button, item="dark_elixir", amount=11900, overflow_warning=True,
                 inventory_verified=False, sha256=digest(frame.screenshot_path))
 
 
@@ -88,7 +125,11 @@ def _chain(session, settlement, evidence, *, reserve, remaining_start=4):
         button = proof["button"]
         point = tuple(button["point"])
         if step != "claim":
-            require(identify(frame) == proof and point in ((640, 390), (650, 634)), "Unbound chest input")
+            checked = identify(frame)
+            if step == "0" and proof.get("overflow_warning"):
+                require(getattr(session, "allow_free_overflow", False) is True, "Missing overflow consent")
+                checked = dark_overflow(frame, session.recognizer.provider)
+            require(checked == proof and point in ((640, 390), (650, 634)), "Unbound chest input")
             frame = replace(frame, scene="battle_reward", confidence=button["confidence"],
                             observations=dict(frame.observations, buttons=[button], battle_reward=proof))
             session.last_snapshot = frame
@@ -135,6 +176,12 @@ def _chain(session, settlement, evidence, *, reserve, remaining_start=4):
                 proof = None
             else:
                 proof = identify(frame)
+                if (not proof and remaining == 0 and frame.scene == "unknown"
+                        and any(r.get("text") == "暗黑重油" for r in frame.observations.get("ocr", ()))):
+                    try:
+                        proof = dark_overflow(frame, session.recognizer.provider)
+                    except (Refused, ValueError):
+                        proof = None
                 if not proof:
                     previous = None
                     continue
@@ -155,6 +202,16 @@ def _chain(session, settlement, evidence, *, reserve, remaining_start=4):
                                           frame=str(frame.screenshot_path), frame_sha256=proof["sha256"]))
         else:
             require(remaining == 0 and proof.get("item"), "Unverified reward")
+            if proof.get("overflow_warning"):
+                receipt.update(status="overflow_review", overflow_result=proof,
+                               overflow_frames=[str(f.screenshot_path) for f in (previous[1], frame)])
+                require(getattr(session, "allow_free_overflow", False) is True,
+                        "免费宝箱显示 11,900 黑油可能溢出，未点击继续，请复核")
+                require(digest(previous[1].screenshot_path) != proof["sha256"]
+                        and previous[1].observations["frame_id"] != frame.observations["frame_id"]
+                        and proof["item"] == "dark_elixir" and proof["amount"] == 11900,
+                        "Unverified overflow result")
+                receipt.update(overflow_authorized=True, status="overflow_pending")
             receipt.update(reward_item=proof["item"], item_quantity=proof["amount"],
                            temporary_storage=proof.get("temporary_storage", False))
         send(frame, proof, str(remaining))

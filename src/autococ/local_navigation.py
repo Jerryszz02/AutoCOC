@@ -9,7 +9,7 @@ from . import campaign_chest, campaign_recovery, clan_games_navigation as games,
 from .clan_games_scene import observed_board, observed_detail, observed_progress
 from .errors import FlowError
 from .home_evidence import home_navigation_verified
-from .hybrid_acceptance import Refused
+from .errors import Refused
 from .hybrid_battle_map import image_at
 from .recovery import welcome_back_point
 from .scene import SceneSnapshot

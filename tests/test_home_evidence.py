@@ -40,7 +40,7 @@ ELIXIR_ROI = (1008, 69, 1240, 111)
 
 
 class HomeEvidenceTests(unittest.TestCase):
-    def _recognize(self, path=PROMO, *, rows=None, version="18.647.2"):
+    def _recognize(self, path=PROMO, *, rows=None, version="19.32.21"):
         provider = Mock()
         provider.recognize.return_value = list(HOME_OCR if rows is None else rows)
         provider.recognize_line.return_value = []
@@ -55,7 +55,7 @@ class HomeEvidenceTests(unittest.TestCase):
             [] if roi != ELIXIR_ROI else
             [OCRText("16109662", .9818, ELIXIR_ROI)] if line is None else line)
         recognizer = ScreenshotRecognizer(provider=provider)
-        recognizer.client_version = "18.647.2"
+        recognizer.client_version = "19.32.21"
         shot = recognizer.recognize(LOW_ELIXIR)
         return shot, provider
 
@@ -66,7 +66,7 @@ class HomeEvidenceTests(unittest.TestCase):
         self.assertEqual(shot.observations["resources"], {
             "gold": 28370645, "elixir": 16093534, "dark_elixir": 470000, "gems": 241})
         self.assertTrue(home_navigation_verified(shot))
-        self.assertEqual(shot.observations["home_hud_proof"]["client_version"], "18.647.2")
+        self.assertEqual(shot.observations["home_hud_proof"]["client_version"], "19.32.21")
         session = Mock()
         session.observe.return_value = shot
         returned = return_to_village(session)
@@ -104,17 +104,17 @@ class HomeEvidenceTests(unittest.TestCase):
             source[590:665, 45:120] = icon
             frame = Path(directory) / "new-home.png"
             self.assertTrue(cv2.imwrite(str(frame), source))
-            evidence = recognize_village_type(frame, client_version="18.647.5")
+            evidence = recognize_village_type(frame, client_version="19.32.21")
             self.assertEqual(evidence["type"], "home")
             self.assertEqual(Path(evidence["template"]).name,
                              "village_home_battle_18_647_5.png")
             other_version = recognize_village_type(frame, client_version="18.647.2")
             self.assertNotEqual(Path(str(other_version.get("template", ""))).name,
                                 "village_home_battle_18_647_5.png")
-            shot = self._recognize(frame, version="18.647.5")
+            shot = self._recognize(frame, version="19.32.21")
             self.assertEqual(shot.scene, "village")
             self.assertTrue(home_navigation_verified(shot))
-            self.assertEqual(shot.observations["home_hud_proof"]["client_version"], "18.647.5")
+            self.assertEqual(shot.observations["home_hud_proof"]["client_version"], "19.32.21")
             observations = deepcopy(shot.observations)
             observations["home_hud_proof"]["client_version"] = "18.647.2"
             self.assertFalse(home_navigation_verified(replace(shot, observations=observations)))
@@ -205,7 +205,9 @@ class HomeEvidenceTests(unittest.TestCase):
             OCRText("今日活动", .99982, (214, 100, 281, 124)),
         ]
         modal = self._recognize(MODAL, rows=modal_rows)
-        self.assertEqual(modal.scene, "popup")
+        self.assertEqual(modal.scene, "unknown")
+        self.assertIsNotNone(modal.observations["event_panel"])
+        self.assertEqual(modal.observations["buttons"], [])
         self.assertFalse(home_navigation_verified(modal))
         for extra, expected in (
             (OCRText("重新载入游戏", .99, (350, 400, 500, 435)), "disconnected"),

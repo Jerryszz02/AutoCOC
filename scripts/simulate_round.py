@@ -6,8 +6,8 @@ from pathlib import Path
 import sys
 import tomllib
 
-from autococ.battle_timeline import Planner, archived_scout, example_reply, example_scout, inspect_visual_input, VERSION
-from autococ.campaign_frames import PROJECT
+from autococ.battle_timeline import Planner, archived_scout, example_reply, example_scout, VERSION
+from autococ.single_round import ROOT
 from autococ.daily_replay import Recording
 from autococ.errors import AutoCOCError
 from autococ.offline_round import simulate, SCENARIOS
@@ -32,9 +32,6 @@ def timeline(args):
                   roster_source="archived_troops" if args.recording else "synthetic", projection="example",
                   request=scout.request(), reply=json.loads(raw), decision=plan.kind,
                   preparation_ms=elapsed, latency_ms=args.latency_ms, deadline_ms=round(scout.deadline*1000))
-    if args.check_visual:
-        frame, _ = recording.snapshot(args.at)
-        report["visual_check"] = inspect_visual_input(scout, frame)
     if plan.kind == "attack":
         outcome = execute(plan, SimDevice.for_scout(clock, scout), started=set())
         report.update(status=outcome.status, counts=outcome.counts(), zero_ms=outcome.zero_ms,
@@ -50,16 +47,15 @@ def main():
     parser.add_argument("--routine", type=Path, help="Local TOML routine to preview")
     parser.add_argument("--timeline", action="store_true", help="Show the request, fixed reply and each receipt")
     parser.add_argument("--recording", type=Path)
-    parser.add_argument("--archive", type=Path, default=PROJECT)
+    parser.add_argument("--archive", type=Path, default=ROOT / "reports")
     parser.add_argument("--first", type=int, help="First sighting of this opponent")
     parser.add_argument("--at", type=int, help="End of a stable pair of scout frames")
-    parser.add_argument("--check-visual", action="store_true", help="Check strict local redaction, save no images")
     parser.add_argument("--reply", type=Path, help="Fixed JSON model double")
     parser.add_argument("--latency-ms", type=int, default=1900)
     args = parser.parse_args()
     if args.timeline and (args.routine or args.scenario != "normal"):
         parser.error("--timeline cannot be mixed with a daily scenario")
-    if (args.check_visual or args.first or args.at) and not args.recording:
+    if (args.first or args.at) and not args.recording:
         parser.error("Scout frame options require a recording")
     if args.recording and (not args.first or not args.at):
         parser.error("--recording requires --first and --at")

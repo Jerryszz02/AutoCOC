@@ -59,11 +59,14 @@ def collect_resources(session: GameSession) -> TaskResult:
         inventory, targets = _inventory(current), _targets(current)
         if not targets and getattr(session, "single_round", False) is True:
             from .single_round import inventory as home_inventory
+            first = current
             before = home_inventory(current)
             current = observe("collect-empty-confirm")
             if home_inventory(current) != before or current.screenshot_path == evidence[0]:
                 raise FlowError("Unstable empty village")
             targets = _targets(current)
+            if not targets and _confirm_full(session, first, current, evidence, metrics):
+                return finish("skipped", "storage_full")
         while True:
             session.check_deadline()
             if not targets:
@@ -79,6 +82,14 @@ def collect_resources(session: GameSession) -> TaskResult:
 
             target = available[0]
             before, before_inventory = current, inventory
+            guard = getattr(session, "collection_guard", None)
+            if guard is not None:
+                # SingleRunner clears this only after all deltas and Home have
+                # been verified. Never start replay after a disconnect mid-tap.
+                if attempted_targets:
+                    guard._check_owner("collect")
+                else:
+                    guard.begin("collect")
             attempted_targets += 1
             session.tap(before, target["point"], reason=f"Collect {target['resource']} bubble: {target['template']}")
             settled_inventory: dict[str, int] | None = None
@@ -172,6 +183,83 @@ def _targets(snapshot: SceneSnapshot) -> list[CollectionTarget]:
         targets.append(CollectionTarget(resource=item["resource"], point=tuple(point), bbox=tuple(box),
                                         confidence=float(confidence), template=item["template"]))
     return targets
+
+
+def _full_bubbles(path: Path) -> dict[str, list[dict]]:
+    """Red bubbles are evidence for a capacity check, never touch targets."""
+    import cv2
+    import numpy as np
+
+    from .images import read_frame, read_template
+
+    source = read_frame(path, cv2.IMREAD_COLOR)
+    if source is None or source.shape != (1440, 2560, 3):
+        raise FlowError("无法核实满仓气泡的主村原图")
+    image = cv2.resize(source, (1280, 720), interpolation=cv2.INTER_AREA)
+    hue, sat, value = cv2.split(cv2.cvtColor(image, cv2.COLOR_BGR2HSV))
+    red = (((hue <= 13) | (hue >= 175)) & (sat > 145) & (value > 135)).astype(np.uint8)
+    contours, _ = cv2.findContours(red[72:498, 115:1180], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    result = {}
+    root = Path(__file__).resolve().parents[2] / "assets" / "templates"
+    for contour in contours:
+        left, top, width, height = cv2.boundingRect(contour)
+        x, y = left + 115, top + 72
+        if (not 27 <= width <= 35 or not width <= height <= width + 5
+                or x + width >= 998 and y <= 274):
+            continue
+        coverage = red[y:y + height, x:x + width].mean()
+        if not .34 <= coverage <= .56:
+            continue
+        # Only the inside of the coin/drop is common to normal and blocked bubbles.
+        crop = image[y:y + height, x:x + width]
+        scales = [cv2.resize(crop, (n, n + 1)) for n in (36, 37, 38)]
+        scores = {}
+        for name in RESOURCES:
+            template = read_template(root / f"collect_{name}.png")
+            if template is None or template.shape != (36, 40, 3):
+                raise FlowError("无法核实资源气泡模板")
+            scores[name] = max(float(cv2.matchTemplate(s, template[11:25, 11:29],
+                                                       cv2.TM_CCOEFF_NORMED)[7:16, 6:14].max()) for s in scales)
+        best, second, _ = sorted(scores, key=scores.get, reverse=True)
+        if scores[best] >= .90 and scores[best] - scores[second] >= .10:
+            result.setdefault(best, []).append(dict(bbox=[x, y, x + width, y + height],
+                                                   confidence=round(scores[best], 5)))
+    return result
+
+
+def _confirm_full(session, first, second, evidence, metrics):
+    """Disambiguate a fresh empty check on the current live village only."""
+    from .resource_capacity import read_resource_capacity
+    from .single_round import inventory
+
+    if (getattr(session, "client_version", None) != "19.32.21"
+            or getattr(session, "client_version_code", None) != 190032022
+            or getattr(session, "live_timeline", False) is not True):
+        return False
+    pair = [_full_bubbles(frame.screenshot_path) for frame in (first, second)]
+    if not any(pair):
+        return False
+    if (pair[0].keys() != pair[1].keys() or not all(
+            any(_overlaps(a["bbox"], b["bbox"]) for a in pair[0][key] for b in pair[1][key])
+            for key in pair[0])):
+        raise FlowError("两帧满仓气泡不一致，未收取")
+    metrics["blocked_bubbles"] = pair
+    capacities = metrics["storage_evidence"] = {}
+    home = second
+    before = inventory(second)
+    for key in RESOURCES:
+        if key not in pair[0]:
+            continue
+        session.check_deadline()
+        proof, home, paths = read_resource_capacity(session, home, key)
+        evidence.extend(paths)
+        capacities[key] = proof
+        capacity = proof["capacity"]
+        if (inventory(home) != before or proof["resource"] != key or type(capacity) is not int
+                or not 0 < capacity <= before[key] or _targets(home)):
+            raise FlowError("满仓气泡与当前仓库读数不一致，未收取")
+    metrics["storage_full_resources"] = sorted(capacities)
+    return True
 
 
 def _storage_full(snapshot: SceneSnapshot, resource: str, inventory: dict[str, int]) -> bool:

@@ -13,18 +13,22 @@ from .single_round import PRICE, read_inventory
 
 def check_advice_budget(session):
     """Do not commit a challenge or pay for a scout with no advice left."""
-    if session.config.battle.strategy != "edrag_hybrid":
-        return
     from .deepseek_client import RESERVE_CNY, get_client
     ai = session.config.hybrid_ai
+    if (session.config.battle.strategy != "edrag_hybrid" or not ai.battle_enabled
+            or not ai.strict_scout_names or getattr(session, "live_timeline", False) is not True):
+        raise FlowError("DeepSeek 战前固定计划未就绪")
+    allowance = getattr(session, "desktop_allowance", None)
+    if allowance is not None:
+        allowance.check()
     client = get_client(session)
     # Include in-flight and cancelled requests, as the shared client does.
     with client._lock:
         if client._blocked or (client._current is not None and not client._current._finished.is_set()):
-            raise FlowError("Hybrid advice blocked or still pending")
+            raise FlowError("DeepSeek advice blocked or still pending")
         required = len(client._seen) + 1
     if required > ai.max_requests or required * RESERVE_CNY > Decimal(str(ai.max_cost_cny)):
-        raise FlowError("Insufficient hybrid battle advice budget")
+        raise FlowError("Insufficient DeepSeek battle advice budget")
 
 
 def games_task(runner, session, task, started, stats, execute_battle):
@@ -60,13 +64,13 @@ def games_task(runner, session, task, started, stats, execute_battle):
 
     def require_budget():
         checkpoint()
-        check_advice_budget(session)
         if (not session.config.hybrid_ai.activity_enabled or task.games_mode == "read_only"
                 or session.searches_left < 1
                 or runner.balance["gold"] < PRICE or len(battle_ids) >= task.max_battles
                 or stats.battles_completed >= session.config.stop.max_runs
                 or deadline - time.monotonic() < session.config.runtime.task_timeout_sec):
             raise FlowError("Insufficient Clan Games battle budget")
+        check_advice_budget(session)
 
     def before_begin(action):
         nonlocal accepted

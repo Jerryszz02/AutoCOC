@@ -88,34 +88,6 @@ def check_scout(rows):
         raise ScoutRedactionError("Missing or sensitive scout evidence")
 
 
-def _battle(frame, directions, zones, *, public_names=False, audit=None, guarded=False):
-    from .hybrid_redaction import private_battle_crop
-
-    bounds = left, top, right, bottom = 100, 110, 1180, 528
-    try:
-        boxes = _text_boxes(frame, recognize=public_names or guarded)
-        if public_names or guarded:
-            from .battle_vision import BattleObserver
-            check_scout(boxes)
-            if (BattleObserver.modal_visible(frame)
-                    or not any(970 <= l and 465 <= t and text in {"下一个", "下个对手"}
-                               for (l, t, _, _), text in boxes)
-                    or not any(l < 230 and 480 <= t and text in {"结束战斗", "投降", "放弃"}
-                               for (l, t, _, _), text in boxes)):
-                raise ScoutRedactionError("Unverified scout HUD")
-        crop = private_battle_crop(frame, boxes, bounds, public_names=public_names, audit=audit)
-    except ValueError:
-        raise ScoutRedactionError("Local scout redaction refused") from None
-    occupied = []
-    for markers, color in ((directions, _YELLOW), (zones, _RED)):
-        for key, point in markers.items():
-            x, y = _coords(point, 2)
-            if not (left <= x < right and top <= y < bottom):
-                raise ValueError("Battle marker outside private crop")
-            _label(crop, key, x-left, y-top, color, occupied)
-    return crop
-
-
 def _activity(frame, roi, candidates, context):
     l, t, r, b = _rect(roi)
     if (r-l)*(b-t) > .8*1280*720:
@@ -162,7 +134,7 @@ def _activity(frame, roi, candidates, context):
 
 
 def render(kind, path, *args, public_names=False, digest=None, audit=None):
-    if kind not in ("activity", "battle") or public_names and kind != "battle":
+    if kind != "activity" or public_names:
         raise ValueError("Invalid crop policy")
     if digest is not None:
         import hashlib
@@ -175,8 +147,7 @@ def render(kind, path, *args, public_names=False, digest=None, audit=None):
     if image is None or image.shape[:2] not in ((1440, 2560), (720, 1280)):
         raise ValueError("Unsupported source resolution")
     frame = cv2.resize(image, (1280, 720), interpolation=cv2.INTER_AREA)
-    crop = (_battle(frame, *args, public_names=public_names, audit=audit, guarded=digest is not None)
-            if kind == "battle" else _activity(frame, *args))
+    crop = _activity(frame, *args)
     ok, png = cv2.imencode(".png", crop)
     if not ok or png.nbytes > 2_000_000:
         raise ValueError("Image encoding failed")

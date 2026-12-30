@@ -4,7 +4,7 @@ import ctypes
 import struct
 import sys
 
-from .hybrid_acceptance import Refused
+from .errors import Refused
 from .ocr import inference_threads
 
 THREADS = 6

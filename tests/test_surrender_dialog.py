@@ -9,7 +9,6 @@ import pytest
 from autococ.errors import FlowError
 from autococ.ocr import OCRText
 from autococ.scene import SceneSnapshot, surrender_dialog_evidence
-from autococ.strategy_execution import _end_battle_confirmation
 from autococ.vision import ScreenshotRecognizer
 
 
@@ -35,7 +34,6 @@ def test_actual_surrender_dialog_overrides_background_hud_and_pale_cloud_check()
     assert {item["name"] for item in frame.observations["buttons"]} == {"cancel", "confirm"}
     assert frame.observations["resource_source"] is None
     assert frame.observations["battle"] is None
-    assert _end_battle_confirmation(frame) == (300, 200, 980, 650)
 
 
 @pytest.mark.parametrize("change", ["body", "title", "cancel", "confidence", "position", "duplicate"])
@@ -61,17 +59,6 @@ def test_incomplete_or_unrelated_confirmation_is_not_surrender(change):
     frame = _recognize(ocr)
     assert frame.scene == "unknown"
     assert frame.observations["buttons"] == []
-    with pytest.raises(FlowError):
-        _end_battle_confirmation(SceneSnapshot("popup", .95, FIXTURE, {
-            "ocr": ocr, "buttons": [{"name": "confirm", "point": [778, 466]}]}))
-
-
-def test_confirmation_must_be_bound_to_observed_dialog_button():
-    frame = _recognize(_ocr())
-    observation = deepcopy(frame.observations)
-    next(item for item in observation["buttons"] if item["name"] == "confirm")["point"] = [400, 250]
-    with pytest.raises(FlowError, match="not bound"):
-        _end_battle_confirmation(replace(frame, observations=observation))
 
 
 def test_disconnect_keeps_priority_over_any_lingering_surrender_text():

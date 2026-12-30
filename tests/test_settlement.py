@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -27,6 +27,32 @@ class EarnedStarShapeTests(unittest.TestCase):
         image = np.zeros((720, 1280, 3), np.uint8)
         image[65:220, 430:845] = crop
         return image
+
+    def test_intersecting_shadow_requires_independent_bright_star(self):
+        # Vertices after approxPolyDP on the interrupted current-client frame.
+        # The wall behind the star joins it only at the low brightness threshold.
+        warped = np.array([(172, 30), (28, 110), (56, 141), (51, 185), (88, 159),
+                           (128, 182), (120, 136), (152, 111), (108, 104), (93, 71),
+                           (110, 84), (122, 51)], np.int32).reshape((-1, 1, 2))
+        clean = np.array([(152, 111), (108, 104), (90, 68), (68, 104), (29, 109),
+                          (56, 140), (50, 182), (88, 159), (127, 182), (120, 136)], np.int32)
+        for value, expected in ((230, 1), (155, None)):
+            image = np.zeros((720, 1280, 3), np.uint8)
+            cv2.fillPoly(image, [clean + (430, 20)], (value,) * 3)
+            approximate = cv2.approxPolyDP
+            first = [warped]
+
+            def outline(*args):
+                return first.pop() if first else approximate(*args)
+
+            with self.subTest(value=value), patch.object(cv2, "approxPolyDP", side_effect=outline):
+                result = recognize_earned_stars(image, client_version="19.32.21", percentage=48)
+                self.assertEqual(result["count"], expected)
+                evidence = result["evidence"]
+                shapes = evidence.get("initial_shapes", evidence["shapes"])
+                self.assertFalse(shapes[0]["verified"])
+                if expected:
+                    self.assertEqual(evidence["brightness_checks"], [175, 195])
 
     def current_two_star_region(self) -> np.ndarray:
         crop = cv2.imdecode(np.fromfile(
@@ -350,41 +376,6 @@ class DefeatSettlementLayoutTests(unittest.TestCase):
                     result = recognizer._settlement_observation(path, texts, (1280, 720))
                     self.assertIsNone(result["evidence"]["layout"])
                     self.assertTrue(all(value is None for value in result["bonus"].values()))
-
-    def test_anonymized_defeat_claim_requires_current_event_amount_and_icon(self):
-        record = json.loads((self.root / "tests/fixtures/battle_rewards/083520-provenance.json")
-                            .read_text(encoding="utf-8"))["fixtures"]["defeat_claim"]
-        path = self.root / "tests/fixtures/battle_rewards" / record["fixture"]
-        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), record["fixture_sha256"])
-        readings = [OCRText(item["text"], item["confidence"], tuple(item["bbox"]))
-                    for item in record["recorded_ocr"]]
-        provider = Mock()
-        provider.recognize_line.side_effect = lambda _path, roi: (
-            [OCRText("70924", .99894, tuple(roi))] if tuple(roi) == (547, 310, 670, 351) else
-            [OCRText("237792", .99999, tuple(roi))] if tuple(roi) == (554, 366, 666, 391) else [])
-        recognizer = ScreenshotRecognizer(provider=provider)
-        recognizer.client_version = "18.647.2"
-        good = recognizer._settlement_observation(path, readings, (1280, 720))
-        self.assertEqual(good["evidence"]["layout"], "defeat_with_claim_three_rows_v1")
-        self.assertEqual(good["event_reward"]["amount"], 267)
-        self.assertEqual(_settlement(SceneSnapshot("settlement", .95, path,
-                                                  {"settlement": good})), good)
-        for name, changed in (
-            ("missing_label", [item for item in readings if item.text != "酸腐圣水"]),
-            ("duplicate_amount", readings + [OCRText("268", .99, (300, 387, 348, 413))]),
-        ):
-            with self.subTest(case=name):
-                result = recognizer._settlement_observation(path, changed, (1280, 720))
-                self.assertIsNone(result["event_reward"])
-                with self.assertRaisesRegex(FlowError, "event reward"):
-                    _settlement(SceneSnapshot("settlement", .95, path, {"settlement": result}))
-        with TemporaryDirectory() as directory:
-            altered = cv2.imread(str(path))
-            altered[388:422, 260:300] = 0
-            modified = Path(directory) / "event-icon-missing.png"
-            self.assertTrue(cv2.imwrite(str(modified), altered))
-            result = recognizer._settlement_observation(modified, readings, (1280, 720))
-            self.assertIsNone(result["event_reward"])
 
 
 class SparseSettlementNumberTests(unittest.TestCase):

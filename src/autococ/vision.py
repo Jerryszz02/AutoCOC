@@ -18,7 +18,6 @@ from .errors import LocatorError, OCRError, SceneError
 from .locator import find_color_feature, find_template, scale_box
 from .ocr import OCRProvider, OCRText, create_ocr_provider, filter_ocr_results
 from .scene import SCENE_ACCOUNT_IN_USE, SCENE_BATTLE, SCENE_BATTLE_REWARD, SCENE_CLAN_CHAT, SCENE_DISCONNECTED, SCENE_ENEMY_VILLAGE, SCENE_MAINTENANCE, SCENE_POPUP, SCENE_REQUEST, SCENE_SEARCH, SCENE_SETTLEMENT, SCENE_STARTING, SCENE_TRAINING, SCENE_UNKNOWN, SCENE_VILLAGE, SceneSnapshot, account_in_use_dialog_evidence, classify_scene_text, surrender_dialog_evidence
-from .model_vision import ModelUnavailable, SceneModel, BuildingModel
 from .home_evidence import CURRENT_ICON_FILES, RESOURCE_NAMES, RESOURCE_ROIS, ocr_sha256
 
 
@@ -30,7 +29,6 @@ BUTTON_LABELS: dict[str, tuple[str, ...]] = {
     "end_battle": ("结束战斗", "投降", "放弃", "end battle", "surrender"),
     "confirm": ("确定", "确认", "是", "okay", "confirm", "yes"),
     "cancel": ("取消", "否", "cancel", "no"),
-    "donate": ("捐赠", "增援", "donate"),
     "request": ("请求增援", "请求援军", "请求部队", "请求", "request"),
     "send": ("发送", "send"),
     "collect": ("收集", "领取", "collect"),
@@ -136,14 +134,10 @@ def recognize_village_type(screenshot_path: str | Path, *, client_version: str |
     for village_type, filename, method in (
         ("home", "village_home_attack.png", cv2.TM_CCOEFF_NORMED),
         ("home", "village_home_attack_stars.png", cv2.TM_CCOEFF_NORMED),
-        ("home", "village_home_battle_18_647_2.png", cv2.TM_SQDIFF_NORMED),
-        ("home", "village_home_battle_checklist_18_647_2.png", cv2.TM_SQDIFF_NORMED),
-        ("home", "village_home_battle_18_647_5.png", cv2.TM_SQDIFF_NORMED),
+        *(("home", name, cv2.TM_SQDIFF_NORMED)
+          for name in sorted(CURRENT_ICON_FILES.get(client_version, ()))),
         ("builder_base", "village_builder_attack.png", cv2.TM_CCOEFF_NORMED),
     ):
-        if (filename.endswith(("_18_647_2.png", "_18_647_5.png"))
-                and filename not in CURRENT_ICON_FILES.get(client_version, ())):
-            continue
         template = read_template(root / filename)
         if template is None or template.shape[0] > region.shape[0] or template.shape[1] > region.shape[1]:
             continue
@@ -315,27 +309,21 @@ class ScreenshotRecognizer:
         baseline_resolution: tuple[int, int] = (1280, 720),
         *,
         provider: OCRProvider | None = None,
-        scene_model: SceneModel | None = None,
-        building_model: BuildingModel | None = None,
     ) -> None:
         self.ocr_config = ocr_config or OCRConfig()
         self.baseline_resolution = baseline_resolution
         self.provider = provider or create_ocr_provider(self.ocr_config)
-        self.scene_model = scene_model
-        self.building_model = building_model
         self.client_version = "unknown"
         self.recognize_announcements = False
         from .battle_vision import BattleObserver
 
         self.battle_observer = BattleObserver(self)
-        self._tracked_buildings: list[dict] = []
 
     def recognize_battle(self, screenshot_path: str | Path, *, purpose: str,
                          slot: dict | None = None, previous: SceneSnapshot | None = None) -> SceneSnapshot:
-        if purpose not in {"troop_count", "mixed_selection_wait", "line_boundary_wait",
-                           "hero", "settlement", "battle_hud"}:
+        if purpose not in {"troop_count", "settlement", "battle_hud"}:
             raise ValueError(f"Unknown battle observation purpose: {purpose}")
-        if purpose in {"troop_count", "mixed_selection_wait"} and slot is None:
+        if purpose == "troop_count" and slot is None:
             raise ValueError("Troop observation requires a known card")
         return self.battle_observer.observe(Path(screenshot_path), purpose=purpose, slot=slot, previous=previous)
 
@@ -363,7 +351,7 @@ class ScreenshotRecognizer:
         event_panel = None
         # The event page remains visible behind an idle-disconnection modal.
         check_event_background = self.client_version == "19.32.21" and scene in {SCENE_UNKNOWN, SCENE_VILLAGE}
-        if ((self.client_version == "18.647.2" or check_event_background) and account_in_use is None
+        if (check_event_background and account_in_use is None
                 and not account_claim_visible and scene != SCENE_DISCONNECTED):
             anchors = {}
             for name, label, roi in (("title", "活动", (590, 25, 690, 90)),
@@ -378,45 +366,16 @@ class ScreenshotRecognizer:
                            and self._in_observed_roi(item, roi)]
                 if len(matches) == 1:
                     anchors[name] = asdict(matches[0])
-            if check_event_background and "title" in anchors and len(anchors) >= 2:
+            if "title" in anchors and len(anchors) >= 2:
                 # Passive veto only. The games navigator independently verifies
                 # the list. Do not expose the legacy panel's close action.
                 event_panel = anchors
                 scene, confidence, reasons = SCENE_UNKNOWN, 0.0, ["event_panel_over_home"]
-            elif len(anchors) == 3:
-                event_panel = anchors
-                scene, confidence, reasons = SCENE_POPUP, .95, ["current_event_panel_title_close_and_section"]
-        hero_detail = self._hero_detail_close(path, texts) if scene in {
-            SCENE_UNKNOWN, SCENE_TRAINING, SCENE_POPUP} else None
-        unit_detail = self._unit_detail_close(path, texts) if hero_detail is None and scene in {
-            SCENE_UNKNOWN, SCENE_TRAINING, SCENE_POPUP} else None
-        spell_detail = None
-        if hero_detail is None and unit_detail is None and scene in {
-                SCENE_UNKNOWN, SCENE_TRAINING, SCENE_POPUP}:
-            spell_detail = (self._lightning_detail_close(path, texts)
-                            or self._totem_detail_close(path, texts))
-        if hero_detail is not None:
-            scene, confidence, reasons = SCENE_POPUP, .95, ["hero_detail_title_stats_and_close"]
-        elif unit_detail is not None:
-            scene, confidence, reasons = SCENE_POPUP, .95, ["unit_detail_title_stats_and_close"]
-        elif spell_detail is not None:
-            scene, confidence, reasons = SCENE_POPUP, .95, [
-                "lightning_detail_title_stats_and_close" if spell_detail["unit_id"] == "lightning_spell"
-                else "totem_detail_title_stats_and_close"]
-        event_reward_track = None
-        if (self.client_version == "18.647.2" and not account_claim_visible
-                and account_in_use is None and hero_detail is None and unit_detail is None
-                and spell_detail is None and scene in {SCENE_UNKNOWN, SCENE_POPUP}):
-            from .event_rewards import observe_reward_track
-            event_reward_track = observe_reward_track(
-                path, [asdict(item) for item in texts], client_version=self.client_version,
-                baseline_resolution=self.baseline_resolution)
-            if event_reward_track is not None:
-                scene, confidence, reasons = SCENE_POPUP, .95, ["current_event_reward_track_verified"]
         ore_inventory = None
-        if (self.client_version == "18.647.2" and not account_claim_visible
-                and account_in_use is None and hero_detail is None and unit_detail is None
-                and spell_detail is None and event_panel is None and event_reward_track is None
+        ore_page = (self.client_version == "19.32.21"
+                    and getattr(self, "read_current_ores", False) is True)
+        if (ore_page and not account_claim_visible
+                and account_in_use is None and event_panel is None
                 and scene in {SCENE_UNKNOWN, SCENE_POPUP}
                 and any(normalize_label(item.text) == "英雄装备" for item in texts)):
             from .ore_inventory import observe_ore_inventory
@@ -429,10 +388,10 @@ class ScreenshotRecognizer:
                 scene, confidence, reasons = SCENE_POPUP, .95, ["current_ore_inventory_verified"]
         battle_reward_claim = None
         battle_reward = None
-        if ((self.client_version == "18.647.2" or self.client_version == "19.32.21"
+        if ((self.client_version == "19.32.21"
              and getattr(self, "live_timeline", False) is True) and not account_claim_visible
                 and account_in_use is None and scene == SCENE_UNKNOWN):
-            from .battle_rewards import observe_battle_reward_claim, observe_battle_chest
+            from .battle_rewards import observe_battle_reward_claim
             current_ocr = [asdict(item) for item in texts]
             if any(normalize_label(item.text) == "领取奖励" for item in texts):
                 battle_reward_claim = observe_battle_reward_claim(
@@ -440,13 +399,6 @@ class ScreenshotRecognizer:
                     baseline_resolution=self.baseline_resolution)
                 if battle_reward_claim is not None:
                     scene, confidence, reasons = SCENE_SETTLEMENT, .95, ["current_battle_chest_claim_settlement"]
-            elif any(normalize_label(item.text) in {"普通", "稀有", "英雄药水", "跳过开箱动画"}
-                     for item in texts):
-                battle_reward = observe_battle_chest(
-                    path, current_ocr, client_version=self.client_version,
-                    baseline_resolution=self.baseline_resolution)
-                if battle_reward is not None:
-                    scene, confidence, reasons = SCENE_BATTLE_REWARD, .95, ["current_battle_chest_page"]
         if (self.client_version == "19.32.21" and scene in {SCENE_UNKNOWN, SCENE_POPUP}
                 and not account_claim_visible and account_in_use is None):
             from .star_bonus import observe_star_bonus
@@ -510,29 +462,6 @@ class ScreenshotRecognizer:
                             current_home_resources = (resources, evidence)
                             scene, confidence, reasons = SCENE_VILLAGE, .9, [
                                 "home_battle_icon", "builder_hud", "four_full_resource_rows"]
-        model_scene_evidence: dict[str, object] | None = None
-        if (self.scene_model is not None and not (check_event_background and event_panel)
-                and not account_claim_visible and battle_reward_claim is None and battle_reward is None):
-            if captured_at is None:
-                model_scene_evidence = {"status": "unavailable", "reason": "capture_time_missing"}
-            else:
-                image = read_frame(path, 1)
-                if image is None:
-                    model_scene_evidence = {"status": "unavailable", "reason": "frame_decode_failed"}
-                else:
-                    try:
-                        prediction = self.scene_model.classify(image, captured_at=captured_at)
-                        model_scene_evidence = {"status": "unknown" if prediction.unknown else "recognized",
-                            "scene": prediction.scene, "confidence": prediction.confidence,
-                            "reason": prediction.reason, "model_sha256": prediction.model_sha256,
-                            "frame_captured_at": prediction.frame_captured_at}
-                        if scene == SCENE_UNKNOWN and not prediction.unknown:
-                            scene, confidence, reasons = prediction.scene, prediction.confidence, ["scene_model"]
-                        elif scene != SCENE_UNKNOWN and not prediction.unknown and scene != prediction.scene:
-                            # Two positive but conflicting classifiers cannot authorize an action.
-                            scene, confidence, reasons = SCENE_UNKNOWN, 0.0, ["scene_model_ocr_conflict"]
-                    except ModelUnavailable as exc:
-                        model_scene_evidence = {"status": "unavailable", "reason": str(exc)}
         surrender_dialog = None
         if scene in {SCENE_BATTLE, SCENE_ENEMY_VILLAGE, SCENE_POPUP, SCENE_UNKNOWN}:
             surrender_dialog = surrender_dialog_evidence([asdict(item) for item in texts])
@@ -596,8 +525,8 @@ class ScreenshotRecognizer:
         )
         buttons = []
         for result in texts:
-            if hero_detail is not None or unit_detail is not None or spell_detail is not None or event_panel is not None:
-                # Background My Army controls and upgrade text are inert under the dialog.
+            if event_panel is not None:
+                # Do not expose controls behind the event panel.
                 continue
             if result.bbox is None:
                 continue
@@ -622,9 +551,7 @@ class ScreenshotRecognizer:
                     continue
                 if scene == SCENE_REQUEST and not self._request_dialog_button(name, result.bbox):
                     continue
-                if scene == SCENE_CLAN_CHAT and (
-                    name != "donate" or result.bbox[2] > self.baseline_resolution[0] * 0.38
-                ):
+                if scene == SCENE_CLAN_CHAT:
                     continue
                 if scene == SCENE_SEARCH and (
                     not regular_search or not (
@@ -650,16 +577,6 @@ class ScreenshotRecognizer:
                 navigation = self._chat_navigation(name, path, resolution)
                 if navigation is not None:
                     buttons.append(navigation)
-        if hero_detail is not None and scene == SCENE_POPUP:
-            buttons.append(hero_detail["button"])
-        if unit_detail is not None and scene == SCENE_POPUP:
-            buttons.append(unit_detail["button"])
-        if spell_detail is not None and scene == SCENE_POPUP:
-            buttons.append(spell_detail["button"])
-        if event_reward_track is not None and scene == SCENE_POPUP:
-            # Claiming is only available through the explicitly enabled reward
-            # executor. General popup navigation can only close this surface.
-            buttons = [event_reward_track["button"]]
         if ore_inventory is not None and scene == SCENE_POPUP:
             # This read-only inventory page exposes no equip or upgrade action.
             buttons = [ore_inventory["button"]]
@@ -690,7 +607,6 @@ class ScreenshotRecognizer:
             "village_type_evidence": None,
             "home_hud_proof": home_hud_proof,
             "event_panel": event_panel,
-            "event_reward_track": event_reward_track,
             "ore_inventory": ore_inventory,
             "battle_reward_claim": battle_reward_claim,
             "battle_reward": battle_reward,
@@ -698,7 +614,6 @@ class ScreenshotRecognizer:
             "resource_evidence": {},
             "collectibles": [],
             "army": None,
-            "army_editor": None,
             "mode": "regular" if regular_search else None,
             "search_cost_gold": None,
             "search_cost_evidence": None,
@@ -709,10 +624,6 @@ class ScreenshotRecognizer:
             "surrender_dialog": surrender_dialog,
             "cloud_cover": cloud_cover,
             "startup_logo": startup_logo,
-            "hero_detail": hero_detail,
-            "unit_detail": unit_detail,
-            "spell_detail": spell_detail,
-            "scene_model": model_scene_evidence,
         }
         if scene == SCENE_VILLAGE:
             village_type = village_type_evidence or recognize_village_type(path, client_version=self.client_version)
@@ -745,25 +656,7 @@ class ScreenshotRecognizer:
             observations["resource_evidence"] = settlement["evidence"]["loot"]
             observations["resource_source"] = "settlement_gained"
         elif scene in {SCENE_ENEMY_VILLAGE, SCENE_BATTLE} and battle_details:
-            resources, evidence = self._enemy_resources(path, texts, resolution, scout=scene == SCENE_ENEMY_VILLAGE)
-            observations["resources"] = resources
-            observations["resource_evidence"] = evidence
-            observations["resource_source"] = "enemy_available" if scene == SCENE_ENEMY_VILLAGE else "enemy_remaining"
             observations["battle"] = self._battle_observation(path, texts, scene)
-            from .building_vision import detect_buildings
-
-            buildings = detect_buildings(path, previous=self._tracked_buildings,
-                                         baseline_resolution=self.baseline_resolution,
-                                         client_version=self.client_version)
-            observations["buildings"] = buildings
-            observations["battle"]["buildings"] = buildings
-            if self.building_model is not None:
-                from .building_vision import detect_model_buildings
-                model_result = detect_model_buildings(path, model=self.building_model,
-                    captured_at=captured_at, baseline_resolution=self.baseline_resolution)
-                observations["model_buildings"] = model_result
-                observations["battle"]["model_buildings"] = model_result
-            self._tracked_buildings = buildings
             if scene == SCENE_ENEMY_VILLAGE:
                 price_roi = (1098, 515, 1250, 560)
                 prices = [item for item in texts if self._in_observed_roi(item, price_roi)
@@ -788,54 +681,6 @@ class ScreenshotRecognizer:
                 observations["search_cost_evidence"] = {**asdict(price), "frame": str(path),
                     "frame_sha256": frame_sha256, "expected_roi_at_1280x720": list(price_roi),
                     "candidate_count": len(prices)}
-        if scene not in {SCENE_ENEMY_VILLAGE, SCENE_BATTLE, SCENE_UNKNOWN}:
-            self._tracked_buildings = []
-        if scene in {SCENE_TRAINING, SCENE_UNKNOWN}:
-            from .army_editor import recognize_army_editor
-
-            observations["army_editor"] = recognize_army_editor(
-                path, self.provider, texts, baseline_resolution=self.baseline_resolution,
-                client_version=self.client_version)
-            editor = observations["army_editor"]
-            if (scene == SCENE_TRAINING and editor.get("surface") == "current"
-                    and isinstance(observations.get("army"), dict)
-                    and observations["army"].get("manifest", {}).get("supported_layout") is True):
-                from .army_manifest import recognize_army_heroes, recognize_army_siege
-                from .army_editor import recognize_hero_loadout
-
-                army = observations["army"]
-                heroes = recognize_army_heroes(
-                    path, army.get("heroes"), baseline_resolution=self.baseline_resolution,
-                    client_version=self.client_version)
-                siege = recognize_army_siege(
-                    path, self.provider, army.get("siege"),
-                    baseline_resolution=self.baseline_resolution,
-                    client_version=self.client_version)
-                army["identity_cards"] = heroes["cards"] + siege["cards"]
-                army["identity_coverage"] = {"hero": heroes["complete"],
-                                             "siege": siege["complete"]}
-                army["heroes_complete"] = heroes["complete"]
-                army["hero_evidence"] = heroes
-                army["siege_evidence"] = siege
-                army["hero_loadout_complete"] = False
-                army["hero_loadout"] = {}
-                if heroes["complete"]:
-                    loadout = recognize_hero_loadout(
-                        path, texts, heroes["cards"],
-                        baseline_resolution=self.baseline_resolution)
-                    army["hero_loadout_evidence"] = loadout
-                    if loadout["complete"]:
-                        army["hero_loadout_complete"] = True
-                        army["hero_loadout"] = loadout["hero_loadout"]
-            if (scene == SCENE_UNKNOWN and editor.get("surface") in {"picker", "current_picker"}
-                    and editor.get("ready") is True
-                    and isinstance(editor.get("capacities"), dict)
-                    and "troop" in editor["capacities"]):
-                # The expanded picker can obscure its title. Its independently
-                # read troop capacity plus the two-row visual picker anchor
-                # establish this training surface without inferring card IDs.
-                scene, confidence = SCENE_TRAINING, .88
-                observations["matched_reasons"] = ["army_picker_visual_and_capacity_anchors"]
         observations["recognition_seconds"] = round(time.monotonic() - started, 3)
         observations["recognition_timings_sec"] = {"decode": decoded - started,
             "ocr": ocr_finished - decoded, "details": time.monotonic() - ocr_finished}
@@ -848,107 +693,10 @@ class ScreenshotRecognizer:
             if candidate(snapshot) is not None:
                 observations["matched_reasons"] = ["bounded_announcement_with_close_icon"]
                 snapshot = SceneSnapshot(SCENE_POPUP, .95, path, observations)
-        self._recover_preparation_timer(snapshot, resolution)
-        self._recover_preparation_heading(snapshot, resolution)
         attach_preparation_countdown(snapshot, self.baseline_resolution)
         observations["recognition_seconds"] = round(time.monotonic() - started, 3)
         observations["recognition_timings_sec"]["details"] = time.monotonic() - ocr_finished
         return snapshot
-
-    def _recover_preparation_timer(self, snapshot: SceneSnapshot,
-                                   resolution: tuple[int, int]) -> None:
-        """Read one intact timer line on this frame if full OCR added a stray dot."""
-        if (self.client_version != "18.647.2" or type(snapshot.confidence) not in (int, float)
-                or not math.isfinite(snapshot.confidence) or snapshot.confidence < .8):
-            return
-        from .battle_vision import preparation_timer_line_recovery_candidate, _preparation_seconds
-
-        candidate = preparation_timer_line_recovery_candidate(snapshot, self.baseline_resolution)
-        if candidate is None:
-            return
-        receipt = {**candidate, "trigger": candidate["reason"], "status": "unproved",
-                   "source": "current_frame_timer_line_roi"}
-        snapshot.observations["preparation_timer_recovery"] = receipt
-        read_line = getattr(self.provider, "recognize_line", None)
-        if not callable(read_line):
-            receipt["reason"] = "line_reader_unavailable"
-            return
-        roi = tuple(candidate["baseline_roi"])
-        native_roi = scale_box(roi, from_resolution=self.baseline_resolution,
-                               to_resolution=resolution)
-        receipt["native_roi"] = list(native_roi)
-        try:
-            reads = read_line(snapshot.screenshot_path, native_roi)
-        except OCRError:
-            receipt["reason"] = "line_reader_failed"
-            return
-        receipt["readings"] = ([asdict(item) for item in reads]
-                               if isinstance(reads, list) and all(isinstance(item, OCRText) for item in reads)
-                               else [])
-        if not isinstance(reads, list) or len(reads) != 1 or not isinstance(reads[0], OCRText):
-            receipt["reason"] = "line_reader_not_unique"
-            return
-        local = self._baseline_result(reads[0], resolution)
-        if (local.text.strip() != candidate["expected_full_text"]
-                or _preparation_seconds(local.text.strip()) is None
-                or not math.isfinite(local.confidence)
-                or not max(.9, self.ocr_config.confidence_threshold) <= local.confidence <= 1
-                or local.bbox is None or any(abs(a - b) > 1 for a, b in zip(local.bbox, roi))):
-            receipt["reason"] = "line_reader_not_exact_strong_timer"
-            return
-        corrected = {**asdict(local), "frame": str(snapshot.screenshot_path),
-                     "source": "current_frame_timer_line_roi"}
-        snapshot.observations["ocr"].append(corrected)
-        receipt.update(status="exact_current_frame_timer", correction=corrected)
-
-    def _recover_preparation_heading(self, snapshot: SceneSnapshot,
-                                     resolution: tuple[int, int]) -> None:
-        """Read one fixed current-frame title crop when full OCR merged a weak heading."""
-        if (self.client_version != "18.647.2" or type(snapshot.confidence) not in (int, float)
-                or not math.isfinite(snapshot.confidence)
-                or snapshot.confidence < .8):
-            return
-        from .battle_vision import preparation_label_line_recovery_candidate
-
-        candidate = preparation_label_line_recovery_candidate(snapshot, self.baseline_resolution)
-        if candidate is None:
-            return
-        receipt = {**candidate, "trigger": candidate["reason"],
-                   "status": "unproved", "source": "current_frame_heading_line_roi"}
-        snapshot.observations["preparation_label_recovery"] = receipt
-        read_line = getattr(self.provider, "recognize_line", None)
-        if not callable(read_line):
-            receipt["reason"] = "line_reader_unavailable"
-            return
-        roi = tuple(candidate["baseline_roi"])
-        native_roi = scale_box(roi, from_resolution=self.baseline_resolution,
-                               to_resolution=resolution)
-        receipt["native_roi"] = list(native_roi)
-        try:
-            reads = read_line(snapshot.screenshot_path, native_roi)
-        except OCRError:
-            receipt["reason"] = "line_reader_failed"
-            return
-        receipt["readings"] = ([asdict(item) for item in reads]
-                               if isinstance(reads, list) and all(isinstance(item, OCRText) for item in reads)
-                               else [])
-        if not isinstance(reads, list) or len(reads) != 1 or not isinstance(reads[0], OCRText):
-            receipt["reason"] = "line_reader_not_unique"
-            return
-        local = self._baseline_result(reads[0], resolution)
-        title = local.text.strip()
-        if (candidate.get("allow_one_trailing_colon") is True and
-                title in {"开战倒计时：", "开战倒计时:"}):
-            title = "开战倒计时"
-        if (title != "开战倒计时" or not math.isfinite(local.confidence)
-                or not max(.9, self.ocr_config.confidence_threshold) <= local.confidence <= 1
-                or local.bbox is None or any(abs(a - b) > 1 for a, b in zip(local.bbox, roi))):
-            receipt["reason"] = "line_reader_not_exact_strong_heading"
-            return
-        corrected = {**asdict(local), "text": title, "frame": str(snapshot.screenshot_path),
-                     "source": "current_frame_heading_line_roi"}
-        snapshot.observations["ocr"].append(corrected)
-        receipt.update(status="exact_current_frame_heading", correction=corrected)
 
     @staticmethod
     def _startup_logo(path: Path) -> dict | None:
@@ -1076,12 +824,12 @@ class ScreenshotRecognizer:
                                   "bbox": list(line_roi), "source": "count_bbox_threshold_line" if count_bbox else "header_threshold_line",
                                   "threshold": 120})
 
-        # A current 18.647.2 exhausted card keeps its x0 header but dims the
+        # An exhausted card keeps its x0 header but dims the
         # glyph. The already verified card geometry locates a narrow header
         # without treating weak full-frame OCR (or an older x1 box) as proof.
         # Only a high-confidence read from this frame and a gray portrait can
         # confirm zero; conflicting confident reads are rejected below.
-        if self.client_version in {"18.647.2", "19.32.21"}:
+        if self.client_version == "19.32.21":
             narrow_reader = getattr(self.provider, "recognize_line_image", None)
             if callable(narrow_reader):
                 color = cv2.resize(read_frame(path), self.baseline_resolution,
@@ -1176,216 +924,6 @@ class ScreenshotRecognizer:
                 "count_bbox": list(count_bbox) if count_bbox is not None else None, "line_roi": list(line_roi),
                 "reason": "explicit_header_count" if count is not None else "header_count_unverified"}
 
-    def _hero_detail_close(self, path: Path, texts: list[OCRText]) -> dict[str, object] | None:
-        """Require the current hero detail title, stat labels and its own close icon."""
-        if self.client_version != "18.647.2":
-            return None
-        titles = [item for item in texts
-                  if item.confidence >= .9
-                  and re.fullmatch(r"\d{1,3}级[\u4e00-\u9fff]{2,8}", normalize_label(item.text))
-                  and self._in_observed_roi(item, (530, 15, 750, 95))]
-        if len(titles) != 1 or not all(
-            any(item.confidence >= .9 and normalize_label(item.text) == label
-                and self._in_observed_roi(item, roi) for item in texts)
-            for label, roi in (("生命值", (650, 110, 830, 180)),
-                               ("每秒伤害值", (900, 110, 1090, 180)))
-        ):
-            return None
-        import cv2
-
-        image = read_frame(path, cv2.IMREAD_COLOR)
-        template = read_template(Path(__file__).resolve().parents[2] /
-                                 "assets/catalogs/hero_detail_close_18_647_2.png")
-        if image is None or template is None:
-            return None
-        image = cv2.resize(image, (1280, 720), interpolation=cv2.INTER_AREA)
-        region = image[15:100, 1080:1170]
-        minimum, _, position, _ = cv2.minMaxLoc(cv2.matchTemplate(region, template, cv2.TM_SQDIFF_NORMED))
-        score = 1.0 - minimum
-        if not math.isfinite(score) or score < .92:
-            return None
-        left, top = position[0] + 1080, position[1] + 15
-        box = scale_box((left, top, left + template.shape[1], top + template.shape[0]),
-                        from_resolution=(1280, 720), to_resolution=self.baseline_resolution)
-        button = {"name": "close_hero_details", "text": "英雄详情关闭图标",
-                  "confidence": round(score, 5), "bbox": list(box),
-                  "point": [(box[0] + box[2]) // 2, (box[1] + box[3]) // 2]}
-        return {"title": asdict(titles[0]), "close_score": round(score, 5), "button": button}
-
-    def _lightning_detail_close(self, path: Path, texts: list[OCRText]) -> dict[str, object] | None:
-        """Recognize only the sampled 18.647.2 lightning detail; expose its X."""
-        if self.client_version != "18.647.2":
-            return None
-        anchors = (
-            ("12级雷电法术", (530, 15, 750, 95)),
-            ("总伤害", (650, 105, 790, 155)),
-            ("680", (650, 140, 790, 190)),
-            ("击晕/瘫痪时间（秒）", (900, 105, 1140, 155)),
-            ("0.1", (900, 140, 1050, 190)),
-        )
-        evidence = []
-        for label, roi in anchors:
-            hits = [item for item in texts if math.isfinite(item.confidence)
-                    and .9 <= item.confidence <= 1
-                    and (item.text.strip() == label if label in {"680", "0.1"}
-                         else normalize_label(item.text) == normalize_label(label))
-                    and self._in_observed_roi(item, roi)]
-            if len(hits) != 1:
-                return None
-            evidence.append(asdict(hits[0]))
-        import cv2
-
-        image = read_frame(path, cv2.IMREAD_COLOR)
-        template = read_template(Path(__file__).resolve().parents[2] /
-                                 "assets/catalogs/hero_detail_close_18_647_2.png")
-        if image is None or template is None:
-            return None
-        image = cv2.resize(image, (1280, 720), interpolation=cv2.INTER_AREA)
-        region = image[15:100, 1080:1170]
-        minimum, _, position, _ = cv2.minMaxLoc(cv2.matchTemplate(region, template, cv2.TM_SQDIFF_NORMED))
-        score = 1.0 - minimum
-        if not math.isfinite(score) or score < .92:
-            return None
-        left, top = position[0] + 1080, position[1] + 15
-        box = scale_box((left, top, left + template.shape[1], top + template.shape[0]),
-                        from_resolution=(1280, 720), to_resolution=self.baseline_resolution)
-        button = {"name": "close_spell_details", "text": "雷电法术详情关闭图标",
-                  "confidence": round(score, 5), "bbox": list(box),
-                  "point": [(box[0] + box[2]) // 2, (box[1] + box[3]) // 2]}
-        return {"unit_id": "lightning_spell", "title": evidence[0],
-                "damage": evidence[2], "stun_seconds": evidence[4],
-                "anchors": evidence, "close_score": round(score, 5), "button": button}
-
-    def _totem_detail_close(self, path: Path, texts: list[OCRText]) -> dict[str, object] | None:
-        """Expose only the sampled level-2 Totem detail's close control."""
-        if self.client_version != "18.647.2":
-            return None
-        anchors = (
-            ("2级图腾法术", (530, 15, 750, 95)),
-            ("击晕/瘫痪时间（秒）", (650, 105, 900, 155)),
-            ("0.2", (650, 140, 770, 190)),
-            ("生命值", (900, 105, 1070, 155)),
-            ("11000", (900, 140, 1080, 190)),
-            ("所需空间", (595, 190, 760, 250)),
-        )
-        evidence = []
-        for label, roi in anchors:
-            def matches_label(item: OCRText) -> bool:
-                if label == "0.2":
-                    return item.text.strip() == label
-                if label == "11000":
-                    # The original and anonymized OCR return these two exact
-                    # spellings; other separators have not been observed here.
-                    return item.text.strip() in {"11 000", "11000"}
-                return normalize_label(item.text) == normalize_label(label)
-
-            hits = [item for item in texts if math.isfinite(item.confidence)
-                    and .9 <= item.confidence <= 1
-                    and matches_label(item)
-                    and self._in_observed_roi(item, roi)]
-            if len(hits) != 1:
-                return None
-            evidence.append(asdict(hits[0]))
-        import cv2
-
-        image = read_frame(path, cv2.IMREAD_COLOR)
-        template = read_template(Path(__file__).resolve().parents[2] /
-                                 "assets/catalogs/hero_detail_close_18_647_2.png")
-        if image is None or template is None:
-            return None
-        image = cv2.resize(image, (1280, 720), interpolation=cv2.INTER_AREA)
-        region = image[15:100, 1080:1170]
-        minimum, _, position, _ = cv2.minMaxLoc(cv2.matchTemplate(region, template, cv2.TM_SQDIFF_NORMED))
-        score = 1.0 - minimum
-        if not math.isfinite(score) or score < .92:
-            return None
-        left, top = position[0] + 1080, position[1] + 15
-        box = scale_box((left, top, left + template.shape[1], top + template.shape[0]),
-                        from_resolution=(1280, 720), to_resolution=self.baseline_resolution)
-        button = {"name": "close_spell_details", "text": "图腾法术详情关闭图标",
-                  "confidence": round(score, 5), "bbox": list(box),
-                  "point": [(box[0] + box[2]) // 2, (box[1] + box[3]) // 2]}
-        return {"unit_id": "totem_spell", "title": evidence[0],
-                "stun_seconds": evidence[2], "hitpoints": evidence[4],
-                "anchors": evidence, "close_score": round(score, 5), "button": button}
-
-    def _unit_detail_close(self, path: Path, texts: list[OCRText]) -> dict[str, object] | None:
-        """Expose only the close icon on a sampled current unit detail dialog."""
-        if self.client_version != "18.647.2":
-            return None
-        anchors = {
-            "4级攻城训练营": (("生命值", (650, 110, 830, 180)),
-                          ("持续时间（秒）", (900, 110, 1110, 180)),
-                          ("皮卡超人数量", (650, 190, 840, 250)),
-                          ("法师数量", (900, 190, 1080, 250))),
-            "2级空中战车": (("生命值", (650, 110, 830, 180)),
-                         ("攻击次数", (900, 110, 1080, 180)),
-                         ("亡灵数量", (650, 190, 840, 250)),
-                         ("气球兵数量", (900, 190, 1080, 250))),
-            "1级部队发射器": (("生命值", (650, 110, 830, 180)),
-                           ("持续时间（秒）", (900, 110, 1110, 180)),
-                           ("攻击次数", (650, 190, 840, 250)),
-                           ("巨人数量", (900, 190, 1080, 250))),
-            "4级烈焰熔炉": (("生命值", (650, 110, 830, 155)),
-                          ("1800", (650, 145, 830, 185)),
-                          ("持续时间（秒）", (900, 110, 1110, 155)),
-                          ("60", (900, 145, 1110, 185)),
-                          ("小火怪数量", (650, 190, 840, 235)),
-                          ("22", (650, 220, 840, 260)),
-                          ("小火怪等级", (900, 190, 1080, 235)),
-                          ("4", (900, 220, 1080, 260)),
-                          ("所需空间", (595, 275, 760, 320)),
-                          ("18", (595, 310, 760, 350))),
-        }
-        titles = [item for item in texts if math.isfinite(item.confidence)
-                  and .9 <= item.confidence <= 1
-                  and normalize_label(item.text) in anchors
-                  and self._in_observed_roi(item, (530, 15, 750, 95))]
-        if len(titles) != 1:
-            return None
-        title = normalize_label(titles[0].text)
-        if title == "4级烈焰熔炉" and titles[0].text.strip() != title:
-            return None
-        for label, roi in anchors[title]:
-            if title == "4级烈焰熔炉" and label in {"1800", "60", "22", "4", "18"}:
-                # Do not turn 180.0 or 1.8 into a verified integer by
-                # punctuation normalization. Conflicting OCR in the same
-                # numeric cell also makes the detail unsafe to act on.
-                reads = [item for item in texts if math.isfinite(item.confidence)
-                         and .9 <= item.confidence <= 1
-                         and re.search(r"[0-9]", item.text)
-                         and self._in_observed_roi(item, roi)]
-                if len(reads) != 1 or reads[0].text.strip() != label:
-                    return None
-                continue
-            hits = [item for item in texts if math.isfinite(item.confidence)
-                    and .9 <= item.confidence <= 1
-                    and normalize_label(item.text) == label
-                    and self._in_observed_roi(item, roi)]
-            if not hits or (title == "4级烈焰熔炉" and len(hits) != 1):
-                return None
-        import cv2
-
-        image = read_frame(path, cv2.IMREAD_COLOR)
-        template = read_template(Path(__file__).resolve().parents[2] /
-                                 "assets/catalogs/hero_detail_close_18_647_2.png")
-        if image is None or template is None:
-            return None
-        image = cv2.resize(image, (1280, 720), interpolation=cv2.INTER_AREA)
-        region = image[15:100, 1080:1170]
-        minimum, _, position, _ = cv2.minMaxLoc(cv2.matchTemplate(region, template, cv2.TM_SQDIFF_NORMED))
-        score = 1.0 - minimum
-        if not math.isfinite(score) or score < .92:
-            return None
-        left, top = position[0] + 1080, position[1] + 15
-        box = scale_box((left, top, left + template.shape[1], top + template.shape[0]),
-                        from_resolution=(1280, 720), to_resolution=self.baseline_resolution)
-        button = {"name": "close_unit_details",
-                  "text": ("烈焰熔炉详情关闭图标" if title == "4级烈焰熔炉" else "攻城器械详情关闭图标"),
-                  "confidence": round(score, 5), "bbox": list(box),
-                  "point": [(box[0] + box[2]) // 2, (box[1] + box[3]) // 2]}
-        return {"title": asdict(titles[0]), "close_score": round(score, 5), "button": button}
-
     def _in_observed_roi(self, item: OCRText, roi: tuple[int, int, int, int]) -> bool:
         if item.bbox is None:
             return False
@@ -1422,490 +960,7 @@ class ScreenshotRecognizer:
                 "panel_coverage": panel_coverage, "input_border_coverage": border_coverage,
                 "input_white_fraction": white_fraction, "coordinate_resolution": [1280, 720]}
 
-    def _enemy_resources(
-        self, path: Path, texts: list[OCRText], resolution: tuple[int, int], *, scout: bool = False,
-    ) -> tuple[dict[str, int | None], dict[str, object]]:
-        import cv2
-        import numpy as np
-
-        native = read_frame(path, cv2.IMREAD_COLOR)
-        image = cv2.resize(native, (1280, 720), interpolation=cv2.INTER_AREA)
-        verify_native = (scout and self.client_version == "19.32.21" and resolution == (2560, 1440)
-                         and native.shape == (1440, 2560, 3))
-        values: dict[str, int | None] = {"gold": None, "elixir": None, "dark_elixir": None, "gems": None}
-        evidence: dict[str, object] = {}
-        # These offsets follow the actual icon crops, including the smaller dark
-        # elixir crop. They locate text relative to the icon, not a fixed row.
-        for name, offsets, center_offset in (
-            ("gold", (29, -3, 193, 23), 12),
-            ("elixir", (29, -3, 193, 23), 12),
-            ("dark_elixir", (26, -6, 190, 20), 9),
-        ):
-            template_path = Path(__file__).resolve().parents[2] / "assets/templates" / f"enemy_{name}.png"
-            if not template_path.is_file():
-                continue
-            template = read_template(template_path)
-            if template is None:
-                continue
-            strip = image[85:220, 20:72]
-            scores = cv2.matchTemplate(strip, template, cv2.TM_CCOEFF_NORMED)
-            # The ground is visible through the corners of the drop's bounding box.
-            # Require the opaque core to agree on position with the full silhouette.
-            if self.client_version == "19.32.21" and name in {"elixir", "dark_elixir"}:
-                _, whole, _, anchor = cv2.minMaxLoc(scores)
-                if .78 <= whole < .9:
-                    h, w = template.shape[:2]
-                    mask = np.zeros((h, w), np.uint8)
-                    cv2.ellipse(mask, (w // 2, h * 3 // 5), (w * 3 // 8, h // 3), 0, 0, 360, 255, -1)
-                    core = cv2.matchTemplate(strip, template, cv2.TM_CCOEFF_NORMED, mask=mask)
-                    core[~np.isfinite(core)] = -1
-                    _, score, _, match = cv2.minMaxLoc(core)
-                    if score >= .97 and math.dist(anchor, match) <= 2:
-                        scores = core
-            _, score, _, location = cv2.minMaxLoc(scores)
-            if not math.isfinite(score) or score < .9:
-                continue
-            x, y = location
-            other_scores = scores.copy()
-            other_scores[max(0, y - 15):y + 16, :] = -1
-            if float(other_scores.max()) >= .9:
-                continue
-            left, top = x + 20, y + 85
-            icon = {"bbox_at_1280x720": (left, top, left + template.shape[1], top + template.shape[0]),
-                    "confidence": float(score), "template": str(template_path)}
-            roi = (left + offsets[0], top + offsets[1], left + offsets[2], top + offsets[3])
-            if (verify_native and any(r.bbox and 45 <= r.bbox[0] <= 80 and 55 <= r.bbox[1] <= 75
-                                      and r.text.replace(" ", "") == "可获得2倍战利品"
-                                      and r.confidence >= .95 for r in texts)):
-                bonus = self._double_loot(native, name, top)
-                if bonus:
-                    values[name] = int(bonus["text"])
-                    evidence[name] = dict(bonus, resource_icon=icon, source="native_scout_amount",
-                                          line_roi_at_1280x720=roi)
-                    continue
-            candidates = []
-            adjacent = []
-            row_items = []
-            for item in texts:
-                if item.bbox is None:
-                    continue
-                box = scale_box(item.bbox, from_resolution=self.baseline_resolution, to_resolution=(1280, 720))
-                l, t, r, b = box
-                if (verify_native and name == "gold" and roi[0]-6 <= l < roi[2]
-                        and (abs((t+b)/2 - (top+center_offset)) <= 7
-                             or 35 <= b-t <= 44 and abs((t+b)/2 - (top+center_offset)) <= 10
-                             and re.fullmatch("[0-9]{3}", item.text))):
-                    row_items.append((item, box))
-                if parse_resource_number(item.text) is None:
-                    continue
-                # Defender levels are smaller and can sit just below the amount.
-                # A center-in-broad-ROI test admits them even at higher confidence.
-                if (math.isfinite(item.confidence) and self.ocr_config.confidence_threshold <= item.confidence <= 1
-                        and roi[0] - 3 <= l < r <= roi[2] and 20 <= b - t <= 34
-                        and abs((t + b) / 2 - (top + center_offset)) <= 4):
-                    candidates.append(item)
-                elif (verify_native and self.ocr_config.confidence_threshold <= item.confidence <= 1
-                      and roi[0]-6 <= l < r <= roi[2] and 20 <= b-t <= 34
-                      and abs((t+b)/2 - (top+center_offset)) <= 6):
-                    adjacent.append(item)
-            source = "full_ocr"
-            # A slightly shifted box may nominate a region, never an amount.
-            # Confirm every such row, even with a high original confidence.
-            if not candidates and adjacent:
-                candidates, source = adjacent, "adjacent_row"
-            if not candidates:
-                read_line = getattr(self.provider, "recognize_line", None)
-                if read_line is not None:
-                    native_roi = scale_box(roi, from_resolution=(1280, 720), to_resolution=resolution)
-                    lines = read_line(path, native_roi)
-                    candidates = [self._baseline_result(item, resolution) for item in
-                                  filter_ocr_results(lines, max(0.9, self.ocr_config.confidence_threshold))
-                                  if math.isfinite(item.confidence) and item.confidence <= 1
-                                  and parse_resource_number(item.text) is not None]
-                    source = "line_roi"
-                    # Background artwork can add letters beyond the last digit.
-                    # Nominate the row only. All three digit strings must agree.
-                    if (verify_native and not candidates and len(lines) == 1
-                            and max(.80, self.ocr_config.confidence_threshold) <= lines[0].confidence < .90
-                            and re.fullmatch(r"[1-9][0-9]{3,8}[^\W\d_]{1,2}", lines[0].text.strip())):
-                        candidates = [self._baseline_result(lines[0], resolution)]
-                        source = "line_with_suffix"
-            # Two complete triplets may nominate a gold row. Only independent
-            # native reads of the groups AND the whole row supply the amount.
-            if (verify_native and name == "gold" and score >= .94 and source == "full_ocr"
-                    and len(candidates) == len(row_items) == 2):
-                split = self._split_scout_gold(native, roi, row_items, triplets=True)
-                if split is not None:
-                    amount, proof = split
-                    values[name] = int(amount.text)
-                    evidence[name] = dict(asdict(amount), source="native_scout_amount",
-                                          resource_icon=icon, line_roi_at_1280x720=roi, **proof)
-                continue
-            if len(candidates) == 1:
-                item = candidates[0]
-                if (source == "full_ocr" and len(row_items) > 1 and re.fullmatch("[1-9][0-9]{2}", item.text)
-                        and any(other is not item and re.fullmatch("[0-9]{3}", other.text)
-                                for other, _ in row_items)):
-                    # A vertically shifted second triplet must not make the
-                    # leading triplet look like a complete, smaller amount.
-                    continue
-                detail = {}
-                cropped = source in {"line_roi", "line_with_suffix"}
-                if not cropped:
-                    box = scale_box(item.bbox, from_resolution=self.baseline_resolution, to_resolution=(1280, 720))
-                    if (verify_native and getattr(self, "live_timeline", False) is True
-                            and source == "full_ocr" and .95 <= item.confidence <= 1
-                            and len(row_items) <= 1 and roi[0]+8 <= box[0] <= roi[0]+19
-                            and re.fullmatch(r"[0-9]{3}(?: ?[0-9]{3})?", item.text)):
-                        # A narrow leading digit can be entirely outside the
-                        # full-OCR box. Require a complete native glyph run,
-                        # two agreeing reads and an exact suffix match.
-                        run = self._icon_run(native, name, top, double=False)
-                        tail = item.text.replace(" ", "")
-                        if (run and run["confidence"] >= .95 and run["text"][1:] == tail
-                                and abs(run["bbox"][2] - box[2]) <= 6):
-                            values[name] = int(run["text"])
-                            evidence[name] = dict(run, original=asdict(item), resource_icon=icon,
-                                                  source="native_scout_amount", line_roi_at_1280x720=roi)
-                            continue
-                        if not run or run["text"] != tail:
-                            continue
-                    if box[0] > roi[0] + 10:
-                        # Never use the tail alone or concatenate fragments.
-                        if len(row_items) == 2 and source == "full_ocr" and score >= .94:
-                            split = self._split_scout_gold(native, roi, row_items)
-                            if split is not None:
-                                amount, proof = split
-                                values[name] = int(amount.text)
-                                evidence[name] = dict(asdict(amount), source="native_scout_amount",
-                                                      resource_icon=icon, line_roi_at_1280x720=roi, **proof)
-                        continue
-                else:
-                    box = (roi[0], roi[1]-2, roi[2], roi[3]+5)
-                broken_group = re.fullmatch(r"[1-9][0-9]{3}-[0-9]{3}", item.text.strip())
-                if verify_native and (source != "full_ocr" or item.confidence < .95 or broken_group):
-                    detail["original"] = dict(asdict(item), source=source)
-                    confirmed = self._confirm_scout_amount(
-                        native, box, item, trim=cropped,
-                        grouped_gold=(name == "gold" and source == "full_ocr" and score >= .94 and len(row_items) == 1))
-                    if (confirmed is not None and source == "line_with_suffix"
-                            and (confirmed[0].confidence < .98
-                                 or confirmed[0].text != re.sub(r"\D", "", item.text))):
-                        confirmed = None
-                    if confirmed is None and source in ("full_ocr", "adjacent_row"):
-                        # Do not outvote a conflicting high-confidence row. When OCR
-                        # merged the icon into the box require an exact digit match.
-                        run = self._icon_run(native, name, top, double=False)
-                        original = re.sub(r"\D", "", item.text)
-                        if run and (run["text"] == original or
-                                    source == "full_ocr" and item.confidence < .9 and score >= .94
-                                    and len(run["text"]) > len(original)):
-                            values[name] = int(run["text"])
-                            evidence[name] = dict(run, **detail, resource_icon=icon, source="native_scout_amount",
-                                                  line_roi_at_1280x720=roi)
-                            continue
-                    if confirmed is None:
-                        # A disputed dark-elixir value must not become a
-                        # missing optional amount and bypass opponent checks.
-                        evidence[name] = dict(detail, source="unverified_scout_amount", resource_icon=icon)
-                        continue
-                    item, reads = confirmed
-                    source = "native_scout_amount"
-                    detail["native_reads"] = reads
-                values[name] = parse_resource_number(item.text)
-                evidence[name] = {**asdict(item), **detail, "source": source, "resource_icon": icon,
-                                  "line_roi_at_1280x720": roi}
-        return values, evidence
-
-    def _digit_groups(self, patch, white, glyphs, *, triplets=False):
-        """Verify two triplets, optionally preceded by a single millions digit."""
-        import cv2
-
-        read = getattr(self.provider, "recognize_line_image", None)
-        if not callable(read) or len(glyphs) != (6 if triplets else 7):
-            return None
-        if (not 4 <= glyphs[0][0] <= 24 or max(y for _, y, _, _ in glyphs)-min(y for _, y, _, _ in glyphs) > 4
-                or any(not (4 <= x and x+w+4 <= patch.shape[1] and 4 <= y and y+h+4 <= patch.shape[0]
-                            and 7 <= w <= 34 and 24 <= h <= 36) for x, y, w, h in glyphs)):
-            return None
-        breaks = (2,) if triplets else (0, 3)
-        for i, (first, second) in enumerate(zip(glyphs, glyphs[1:])):
-            gap = second[0] - first[0] - first[2]
-            if not (12 <= gap <= 22 if i in breaks else 1 <= gap <= 8):
-                return None
-            if i in breaks:
-                y0 = min(first[1], second[1])
-                y1 = max(first[1]+first[3], second[1]+second[3])
-                space = patch[y0:y1, first[0]+first[2]+1:second[0]-1].min(axis=2)
-                if (space > 195).sum() > 2 or (space > 170).sum(axis=1).max() >= 4:
-                    return None
-        reads = []
-        groups = (glyphs[:3], glyphs[3:]) if triplets else (glyphs[:1], glyphs[1:4], glyphs[4:])
-        for group in groups:
-            left = group[0][0] - 4
-            right = group[-1][0]+group[-1][2]+4
-            top = min(y for _, y, _, _ in group)-4
-            bottom = max(y+h for _, y, _, h in group)+4
-            pair = []
-            for view in (patch, white):
-                try:
-                    rows = read(view[top:bottom, left:right].copy())
-                except (OCRError, cv2.error, OSError, ValueError):
-                    return None
-                if (len(rows) != 1 or not max(.98, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1
-                        or not re.fullmatch(r"[1-9]" if len(group) == 1 else r"[0-9]{3}", rows[0].text.strip())):
-                    return None
-                pair.append(dict(digits=rows[0].text.strip(), confidence=rows[0].confidence))
-            if pair[0]["digits"] != pair[1]["digits"]:
-                return None
-            reads.extend(pair)
-        return "".join(item["digits"] for item in reads[::2]), reads
-
-    def _split_scout_gold(self, image, roi, items, *, triplets=False):
-        """Corroborate two high-confidence fragments against all native digits."""
-        import cv2
-        import numpy as np
-
-        (head, a), (tail, b) = sorted(items, key=lambda item: item[1][0])
-        if (not all(max(.98, self.ocr_config.confidence_threshold) <= item.confidence <= 1 for item in (head, tail))
-                or not re.fullmatch("[0-9]{3}", tail.text) or not 20 <= b[3]-b[1] <= 34):
-            return None
-        if triplets:
-            if (not re.fullmatch("[1-9][0-9]{2}", head.text) or not 20 <= a[3]-a[1] <= 34
-                    or not -3 <= b[0]-a[2] <= 10):
-                return None
-        elif not re.fullmatch("[1-9]", head.text) or not 17 <= a[3]-a[1] < 20 or a[2] >= b[0]:
-            return None
-        left, top, right, bottom = roi[0], roi[1]-2, roi[2], roi[3]+5
-        patch = image[2*top:2*bottom, 2*left:2*right]
-        white = (patch.min(axis=2) > 195).astype(np.uint8)*255
-        glyphs = sorted((int(x), int(y), int(w), int(h))
-                        for x, y, w, h, area in cv2.connectedComponentsWithStats(white)[2][1:]
-                        if h >= 20 and area >= 100)
-        if len(glyphs) != (6 if triplets else 7):
-            return None
-        for box, group in ((a, glyphs[:3] if triplets else glyphs[:1]), (b, glyphs[-3:])):
-            if (abs(2*(box[0]-left)-group[0][0]) > 14
-                    or abs(2*(box[2]-left)-group[-1][0]-group[-1][2]) > 14):
-                return None
-        checked = self._complete_grouped_row(patch, white, glyphs, triplets=triplets)
-        if checked is None:
-            return None
-        digits, groups, reads = checked
-        if not digits.startswith(head.text) or digits[-3:] != tail.text:
-            return None
-        bbox = (head.bbox[0], min(head.bbox[1], tail.bbox[1]), tail.bbox[2], max(head.bbox[3], tail.bbox[3]))
-        return (OCRText(digits, min(item["confidence"] for item in reads+groups), bbox),
-                dict(fragments=[asdict(head), asdict(tail)], native_reads=reads, group_reads=groups))
-
-    def _complete_grouped_row(self, patch, white, glyphs, *, triplets=False):
-        """Read every group separately and both tightly cropped full rows."""
-        import cv2
-
-        checked = self._digit_groups(patch, white, glyphs, triplets=triplets)
-        if checked is None:
-            return None
-        digits, groups = checked
-        x0 = glyphs[0][0]-6
-        x1 = glyphs[-1][0]+glyphs[-1][2]+6
-        y0 = min(y for _, y, _, _ in glyphs)-6
-        y1 = max(y+h for _, y, _, h in glyphs)+6
-        if x0 < 0 or y0 < 0 or x1 > patch.shape[1] or y1 > patch.shape[0]:
-            return None
-        pattern = (r"[1-9][0-9]{2}[ ,.，]?[0-9]{3}" if triplets else
-                   r"(?:[1-9][0-9]{6}|[1-9](?:[ ,.，][0-9]{3}){2})")
-        reads = []
-        for view in (patch, white):
-            try:
-                rows = self.provider.recognize_line_image(view[y0:y1, x0:x1].copy())
-            except (OCRError, cv2.error, OSError, ValueError):
-                return None
-            if (len(rows) != 1 or not max(.98, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1
-                    or not re.fullmatch(pattern, rows[0].text.strip())
-                    or re.sub(r"\D", "", rows[0].text) != digits):
-                return None
-            reads.append(dict(digits=digits, confidence=rows[0].confidence))
-        return digits, groups, reads
-
-    def _double_loot(self, native, name, icon_top):
-        return self._icon_run(native, name, icon_top, double=True)
-
-    def _icon_run(self, native, name, icon_top, *, double):
-        """Check the number of isolated glyphs against two independent line reads."""
-        import cv2
-        read = getattr(self.provider, "recognize_line_image", None)
-        top = {"gold": 181, "elixir": 264, "dark_elixir": 342}[name]
-        if not callable(read) or abs(icon_top*2-top)>10:
-            return None
-        patch = native[top:top+48, 121:395]
-        if double:
-            mask = cv2.inRange(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV), (19, 60, 190), (34, 255, 255))
-        else:
-            mask = cv2.inRange(patch, (191, 191, 191), (255, 255, 255))
-        strokes = []
-        for x, y, w, h, area in sorted(map(tuple, cv2.connectedComponentsWithStats(mask)[2][1:])):
-            if h < 20 or area < 90:
-                continue
-            if strokes and x-sum(strokes[-1])>26:
-                if not double:
-                    return None
-                break
-            if not (0 < x and x+w < 255 and (5 if double else 2) <= y <= 14 and 7 <= w <= 34 and 24 <= h <= 36):
-                return None
-            strokes.append((int(x), int(w)))
-        if not 1 <= len(strokes) <= 7 or strokes[0][0]>20:
-            return None
-        right = sum(strokes[-1])+7
-        reads = []
-        for view in (patch, mask):
-            rows = read(view[:, :right])
-            if len(rows) != 1 or not max(.9, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1:
-                return None
-            digits = rows[0].text.replace(" ", "")
-            if (not re.fullmatch("0|[1-9][0-9]*", digits) or len(digits)!=len(strokes)
-                    or reads and reads[0]["digits"]!=digits):
-                return None
-            reads.append(dict(digits=digits, confidence=rows[0].confidence))
-        return dict(text=digits, confidence=min(r["confidence"] for r in reads),
-                    bbox=[61, top//2, (121+right)//2, top//2+24], native_reads=reads,
-                    layout="double_loot_yellow" if double else "regular_loot")
-
-    def _confirm_scout_amount(self, image, box, original, *, trim=False, grouped_gold=False):
-        """Resolve a weak, icon-anchored scout amount before filtering or comparing targets."""
-        import cv2
-        import numpy as np
-
-        read = getattr(self.provider, "recognize_line_image", None)
-        if not callable(read):
-            return None
-        l, t, r, b = (2*n for n in box)
-        patch = image[t:b, l:r]
-        white = (patch.min(axis=2) > 195).astype(np.uint8) * 255
-        glyphs = sorted((int(x), int(y), int(w), int(h))
-                        for x, y, w, h, area in cv2.connectedComponentsWithStats(white)[2][1:]
-                        if h >= 20 and area >= 100)
-        if (not 1 <= len(glyphs) <= 9 or len(glyphs) != len(re.sub(r"\D", "", original.text))
-                or glyphs[0][0] > (24 if trim else 36)
-                or any(not (0 < x and x+w < r-l and 0 < y and y+h < b-t and 7 <= w <= 34 and 24 <= h <= 36)
-                       for x, y, w, h in glyphs)
-                or any(not 0 <= x-a-w <= 25 or abs(y-z) > 5
-                       for (a, z, w, _), (x, y, _, _) in zip(glyphs, glyphs[1:]))):
-            return None
-        if trim:
-            x, _, w, _ = glyphs[-1]
-            patch, white = patch[:, :x+w+12], white[:, :x+w+12]
-        reads = []
-        partial_groups = 0
-        color_dash = False
-        for view in (patch, white):
-            if color_dash:
-                # Bound the independent binary read by the actual glyphs. Full
-                # OCR boxes can vary by a few pixels on successive frames.
-                left = glyphs[0][0]-6
-                right = glyphs[-1][0]+glyphs[-1][2]+6
-                top = min(y for _, y, _, _ in glyphs)-6
-                bottom = max(y+h for _, y, _, h in glyphs)+6
-                if left < 0 or top < 0 or right > view.shape[1] or bottom > view.shape[0]:
-                    return None
-                view = view[top:bottom, left:right].copy()
-            try:
-                rows = read(view)
-            except (OCRError, cv2.error, OSError, ValueError):
-                return None
-            if len(rows) != 1 or not max(.90, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1:
-                return None
-            raw = rows[0].text.strip()
-            if not reads:
-                first_raw = raw
-            if not re.fullmatch(r"(?:0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:[ ,.，][0-9]{3})+)", raw):
-                # A single missing separator in a seven-to-nine digit amount.
-                # Keep only a correctly positioned thousands/millions boundary,
-                # with an independent complete read and the original agreeing.
-                if (not reads and self.client_version == "19.32.21" and not trim
-                        and re.fullmatch(r"[1-9][0-9]{3}-[0-9]{3}", raw)):
-                    color_dash = True
-                elif not re.fullmatch(r"(?:[1-9][0-9]{3,5}[ ,.，][0-9]{3}|[1-9][0-9]{0,2}[ ,.，][0-9]{6})", raw):
-                    return None
-                partial_groups += 1
-            digits = re.sub(r"\D", "", raw)
-            if len(digits) != len(glyphs) or reads and reads[0]["digits"] != digits:
-                return None
-            reads.append(dict(digits=digits, confidence=rows[0].confidence))
-        confidence = min(row["confidence"] for row in reads)
-        if (trim and not partial_groups and .95 <= reads[0]["confidence"] < .98
-                and reads[1]["confidence"] >= .98 and .80 <= original.confidence < .90
-                and re.fullmatch(r"[1-9][0-9]{3,8}[^\W\d_]{1,2}", original.text.strip())
-                and re.sub(r"\D", "", original.text) == digits):
-            # A noisy wide crop may include scenery beyond the digit row.
-            # Both full-row reads must already agree on every digit. Verify
-            # the complete glyph extent in colour and binary at full quality.
-            left = min(x for x, _, _, _ in glyphs) - 6
-            top = min(y for _, y, _, _ in glyphs) - 6
-            right = max(x+w for x, _, w, _ in glyphs) + 6
-            bottom = max(y+h for _, y, _, h in glyphs) + 6
-            if left < 0 or top < 0 or right > patch.shape[1] or bottom > patch.shape[0]:
-                return None
-            for view in (patch, white):
-                try:
-                    rows = read(view[top:bottom, left:right].copy())
-                except (OCRError, cv2.error, OSError, ValueError):
-                    return None
-                if (len(rows) != 1 or not max(.98, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1
-                        or not re.fullmatch(r"(?:[1-9][0-9]*|[1-9][0-9]{0,2}(?:[ ,.，][0-9]{3})+)",
-                                            rows[0].text.strip())
-                        or re.sub(r"\D", "", rows[0].text) != digits):
-                    return None
-                reads.append(dict(digits=digits, confidence=rows[0].confidence, crop="glyphs"))
-            confidence = min(row["confidence"] for row in reads[2:])
-        if color_dash:
-            # A bright background between triplets can look like a dash. A
-            # dashed string never supplies an amount. Require blank glyph gaps,
-            # two clean binary rows and both independent reads of every group.
-            if (partial_groups != 1 or not .90 <= original.confidence <= 1 or reads[1]["confidence"] < .98
-                    or not re.fullmatch(r"[1-9][0-9]{3}[ -][0-9]{3}", original.text.strip())
-                    or not re.fullmatch(r"[1-9](?: [0-9]{3}){2}", raw)
-                    or int(digits) != parse_resource_number(original.text)):
-                return None
-            checked = self._digit_groups(patch, white, glyphs)
-            if checked is None or checked[0] != digits:
-                return None
-            left, right = glyphs[0][0]-4, glyphs[-1][0]+glyphs[-1][2]+4
-            top = min(y for _, y, _, _ in glyphs)-4
-            bottom = max(y+h for _, y, _, h in glyphs)+4
-            strict = (patch[top:bottom, left:right].min(axis=2) > 220).astype(np.uint8)*255
-            try:
-                rows = read(strict)
-            except (OCRError, cv2.error, OSError, ValueError):
-                return None
-            if (len(rows) != 1 or not max(.98, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1
-                    or not re.fullmatch(r"[1-9](?: [0-9]{3}){2}|[1-9][0-9]{6}", rows[0].text.strip())
-                    or rows[0].text.strip().replace(" ", "") != digits):
-                return None
-            reads.append(dict(digits=digits, confidence=rows[0].confidence, crop="strict"))
-            reads.extend(dict(group, crop="triplet" if len(group["digits"]) == 3 else "leading")
-                         for group in checked[1])
-            confidence = min(row["confidence"] for row in reads[1:])
-        elif (grouped_gold and self.client_version == "19.32.21" and not trim and partial_groups == 1
-              and .90 <= original.confidence < .95 and .90 <= reads[0]["confidence"] < .95
-              and reads[1]["confidence"] >= .95 and first_raw == original.text.strip()
-              and re.fullmatch(r"[1-9][0-9]{3} [0-9]{3}", first_raw)
-              and re.fullmatch(r"[1-9](?: [0-9]{3}){2}", raw)):
-            # Both wide reads agree on all seven digits, but the colour crop
-            # lost a space. Neither weak reading can authorize the amount.
-            checked = self._complete_grouped_row(patch, white, glyphs)
-            if checked is None or checked[0] != digits:
-                return None
-            reads.extend(dict(row, crop="group") for row in checked[1])
-            reads.extend(dict(row, crop="glyphs") for row in checked[2])
-            confidence = min(row["confidence"] for row in reads[2:])
-        elif partial_groups and (partial_groups != 1 or confidence < .95 or original.confidence < .90
-                                 or int(digits) != parse_resource_number(original.text)):
-            return None
-        if int(digits) != parse_resource_number(original.text) and (original.confidence >= .90 or confidence < .98):
-            return None
-        return OCRText(digits, confidence, original.bbox), reads
-
-    def _native_amount(self, path, center, right, *, hud=False, double=False):
+    def _native_amount(self, path, center, right, *, hud=False, double=False, bonus=False):
         """Count bright glyphs next to a verified HUD/loot icon before line OCR."""
         import cv2
         import numpy as np
@@ -1940,7 +995,8 @@ class ScreenshotRecognizer:
             if len(rows) != 1 or not max(.9, self.ocr_config.confidence_threshold) <= rows[0].confidence <= 1:
                 continue
             digits = re.sub(r"\s", "", rows[0].text)
-            if len(digits) != len(boxes) or not re.fullmatch("0|[1-9][0-9]*", digits):
+            pattern = r"[+＋](?:0|[1-9][0-9]*)" if bonus else r"0|[1-9][0-9]*"
+            if len(digits) != len(boxes) or not re.fullmatch(pattern, digits):
                 continue
             if readings and readings[0].text != digits:
                 return None
@@ -1948,7 +1004,7 @@ class ScreenshotRecognizer:
             if len(readings) == 2:
                 item = min(readings, key=lambda row: row.confidence)
                 return self._baseline_result(item, (2560, 1440)), {
-                    "digit_count": len(boxes), "native_reads": [asdict(row) for row in readings]}
+                    "digit_count": len(boxes) - int(bonus), "native_reads": [asdict(row) for row in readings]}
         return None
 
     def _settlement_observation(
@@ -2049,31 +1105,10 @@ class ScreenshotRecognizer:
                         line = [self._baseline_result(item, resolution) for item in read_line(path, native_roi)]
                         candidates = [item for item in line if amount(item) is not None]
                         source = "glyph_line_roi"
-                    if (not candidates and name == "gold"
-                            and self.client_version == "18.647.2"
-                            and any(normalize_label(item.text) == "失败" for item in texts)
-                            and any(normalize_label(item.text) == "领取奖励" for item in texts)):
-                        # The first bright gold digit on this claim layout lies
-                        # just outside the tight white-component box. Keep the
-                        # pixel-localized row, but reread its full icon-anchored
-                        # current line rather than repairing the OCR string.
-                        wide_roi = (left - 127, top, left - 4, bottom - 4)
-                        wide_glyph_roi = locate_number_line(image, wide_roi)
-                        if (wide_glyph_roi is not None
-                                and wide_roi[0] <= wide_glyph_roi[0] < wide_glyph_roi[2] <= wide_roi[2]
-                                and wide_roi[1] <= wide_glyph_roi[1] < wide_glyph_roi[3] <= wide_roi[3]):
-                            native_roi = scale_box(wide_roi, from_resolution=(1280, 720), to_resolution=resolution)
-                            wide_line = [self._baseline_result(item, resolution)
-                                         for item in read_line(path, native_roi)]
-                            candidates = [item for item in wide_line if amount(item) is not None]
-                            source = "current_claim_icon_anchored_full_glyph_line_roi"
             if len(candidates) == 1:
                 item = candidates[0]
                 loot[name] = amount(item)
                 evidence["loot"][name] = {**asdict(item), "source": source, "resource_icon": icon}
-                if source == "current_claim_icon_anchored_full_glyph_line_roi":
-                    evidence["loot"][name]["line_roi_at_1280x720"] = wide_roi
-                    evidence["loot"][name]["localized_glyph_roi_at_1280x720"] = wide_glyph_roi
         percentages = [item for item in texts if self._in_observed_roi(item, (570, 95, 715, 145))
                        and re.fullmatch(r"\s*\d{1,3}\s*[%％]\s*", item.text)]
         percentage = None
@@ -2218,24 +1253,6 @@ class ScreenshotRecognizer:
             evidence["bonus"] = {"source": "verified_no_bonus_layout", "layout": layout,
                                  "requires_inventory_reconciliation": True,
                                  "anchors": anchors, "separator_rows": separators}
-        event_reward = None
-        if layout == "defeat_with_claim_three_rows_v1":
-            labels = [item for item in texts if normalize_label(item.text) == "酸腐圣水"
-                      and math.isfinite(item.confidence) and item.confidence >= .95
-                      and self._in_observed_roi(item, (265, 355, 370, 395))]
-            amounts = [item for item in texts if re.fullmatch(r"\d+", item.text.strip())
-                       and math.isfinite(item.confidence) and item.confidence >= .95
-                       and self._in_observed_roi(item, (290, 382, 360, 425))]
-            hsv = cv2.cvtColor(image[388:422, 260:300], cv2.COLOR_BGR2HSV)
-            teal_fraction = float(((hsv[:, :, 0] >= 75) & (hsv[:, :, 0] <= 105)
-                                   & (hsv[:, :, 1] >= 100) & (hsv[:, :, 2] >= 100)).mean())
-            if len(labels) == len(amounts) == 1 and teal_fraction >= .2:
-                event_reward = {"kind": "acid_elixir", "amount": int(amounts[0].text),
-                                "inventory_verified": False, "formal_acceptance": False,
-                                "label": asdict(labels[0]), "number": asdict(amounts[0]),
-                                "teal_icon_fraction": teal_fraction,
-                                "frame": str(path), "frame_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-        evidence["event_reward"] = event_reward
         if {"victory", "received", "losses"} <= anchors.keys() and ({"return", "claim"} & anchors.keys()) and "defeat" not in anchors:
             bonus, bonus_evidence = self._settlement_bonus(path, image, texts, resolution)
             evidence["bonus"] = bonus_evidence
@@ -2248,7 +1265,7 @@ class ScreenshotRecognizer:
         evidence["separator_rows"] = separators
         evidence["layout"] = layout
         return {"loot": loot, "bonus": bonus, "percentage": percentage, "stars": stars,
-                "event_reward": event_reward, "evidence": evidence}
+                "evidence": evidence}
 
     def _settlement_bonus(self, path: Path, image, texts: list[OCRText], resolution: tuple[int, int]) -> tuple[dict, dict]:
         from .settlement import recognize_bonus_icons
@@ -2273,12 +1290,12 @@ class ScreenshotRecognizer:
                 return parse_resource_number(text[1:].strip()) if text.startswith(("+", "＋")) else None
 
             if self.client_version == "19.32.21" and resolution == (2560, 1440):
-                native = self._native_amount(path, top + bottom, 2 * left - 8)
+                native = self._native_amount(path, top + bottom, 2 * left - 8, bonus=True)
                 if native and amount(native[0]) is not None:
                     item, proof = native
-                    loot[name] = amount(item)
-                    evidence["loot"][name] = {**asdict(item), **proof, "source": "native_digits",
-                                              "resource_icon": icon}
+                    values[name] = amount(item)
+                    evidence["resources"][name] = {**asdict(item), **proof, "source": "native_digits",
+                                                   "resource_icon": icon}
                     continue
             candidates = [item for item in texts if amount(item) is not None]
             source = "full_ocr"
@@ -2368,7 +1385,7 @@ class ScreenshotRecognizer:
         local_count_conflicts: set[OCRText] = set()
         threshold = max(.9, self.ocr_config.confidence_threshold)
         line_reader = getattr(self.provider, "recognize_line_image", None)
-        if self.client_version in {"18.647.2", "19.32.21"} and callable(line_reader):
+        if self.client_version == "19.32.21" and callable(line_reader):
             for anchor in texts:
                 if (anchor.bbox is None or type(anchor.confidence) not in (int, float)
                         or not math.isfinite(anchor.confidence)
@@ -2512,7 +1529,7 @@ class ScreenshotRecognizer:
             if bottom is not None:
                 boxes.append((left, top + 595, right, bottom))
 
-        if self.client_version in {"18.647.2", "19.32.21"}:
+        if self.client_version == "19.32.21":
             # A connected blue toolbar can start a card at the preceding
             # card's *right* border. That edge has the wrong direction, yet
             # its wide coloured contour and count still look plausible.
@@ -2600,10 +1617,8 @@ class ScreenshotRecognizer:
 
         from .hero_state import _match
 
-        hero_templates = sorted(
-            path for path in (Path(__file__).resolve().parents[2] / "assets/templates").glob(
-                "battle_hero_pet_*.png")
-            if not path.name.endswith("_18_647_2.png") or self.client_version == "18.647.2")
+        template_dir = Path(__file__).resolve().parents[2] / "assets/templates"
+        hero_templates = sorted(template_dir.glob("battle_hero_pet_[0-9].png"))
 
         # A known pet icon can locate a header obscured by map colors, but the
         # card still needs its own two long side borders and a complete bottom.
@@ -2754,72 +1769,17 @@ class ScreenshotRecognizer:
         # Deployed or used hero cards can lose the coloured header and their
         # pet icon. A versioned, hero-specific face proposes a card, but its
         # own opposing side edges and bottom boundary must also be present.
-        from .hero_state import HERO_PHASE_TEMPLATE_IDS, _health_bar
-        from .unit_catalog import CATALOG_ROOT, recognize_card_identity, template_manifest
+        from .hero_state import HERO_PHASE_TEMPLATE_IDS
+        from .unit_catalog import recognize_card_identity, template_manifest
 
         phase_cards = []
-        catalog = template_manifest(client_version=self.client_version)
-        if self.client_version == catalog["client"]:
-            # Duke's unequipped card can lose the top-left coloured icon, which
-            # splits its contour. Its versioned face only proposes a location;
-            # both long card sides and the closed bottom must confirm it.
-            duke_entries = [entry for entry in catalog["templates"]
-                            if entry.get("unit_id") == "dragon_duke"
-                            and entry.get("surface") == "battle"
-                            and entry.get("client_version") == self.client_version]
-            for entry in duke_entries:
-                relative = entry.get("path")
-                if not isinstance(relative, str):
-                    continue
-                template_path = (CATALOG_ROOT / relative).resolve()
-                if not template_path.is_relative_to(CATALOG_ROOT.resolve()) or not template_path.is_file():
-                    continue
-                portrait = read_template(template_path)
-                if portrait is None:
-                    continue
-                region = image[625:690]
-                score_map = cv2.matchTemplate(region, portrait, cv2.TM_CCOEFF_NORMED)
-                score_map[~np.isfinite(score_map)] = -1
-                _, score, _, point = cv2.minMaxLoc(score_map)
-                anchor_x, anchor_y = point[0], point[1] + 625
-                deployed_variant = entry.get("state") == "deployed"
-                if score < .97 or not 632 <= anchor_y <= 640 or anchor_x < (40 if deployed_variant else 20):
-                    continue
-                # The observed deployed portrait shifts right within the card;
-                # its enclosed HP frame replaces the now incomplete cyan edge.
-                offset = 39 if deployed_variant else 20
-                left_candidates = range(max(3, anchor_x - offset - 4), anchor_x - offset + 4)
-                if not left_candidates:
-                    continue
-                left = max(left_candidates, key=lambda x: edge_direction[x])
-                right = left + 90
-                box = (left, 595, right, 711)
-                if not (80 <= right - left <= 105 and right <= 1277
-                        and edge_direction[left] >= 250
-                        and min(edge_direction[right - 4:right]) <= -150):
-                    continue
-                if deployed_variant:
-                    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-                    colored_sides = [max(float((mask[625:695, start + shift:start + shift + 3] > 0).mean())
-                                         for shift in (-2, -1, 0, 1, 2))
-                                     for start in (left, right - 3)]
-                    bottom_supported = (gray[709:711, left + 8:right - 8].mean()
-                                        - gray[712, left + 8:right - 8].mean() >= 40)
-                    health = _health_bar(hsv, gray, [left + 5, 592])
-                    if min(colored_sides) < .5 or not bottom_supported or health is None:
-                        continue
-                elif not supported_sides(left, right) or colored_bottom(left, right) != 711:
-                    continue
-                identity = recognize_card_identity(image, box, "hero", surface="battle",
-                                                   client_version=self.client_version)
-                if identity["unit_id"] != "dragon_duke" or identity["confidence"] < .97:
-                    continue
-                if not any(min(right, old[2]) > max(left, old[0]) for old in boxes):
-                    boxes.append(box)
+        if (self.client_version == "19.32.21"
+                and template_manifest(client_version=self.client_version)["client"] == self.client_version):
+            # The current catalog names normal troops. Live heroes and spells
+            # are checked separately with their own portraits in live_battle.
             gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
             phases = [(hero_id, phase) for hero_id in HERO_PHASE_TEMPLATE_IDS for phase in ("ready", "used")]
-            folder = Path(__file__).resolve().parents[2] / "assets/templates"
-            paths = [folder / f"hero_{HERO_PHASE_TEMPLATE_IDS[hero]}_{phase}_portrait.png"
+            paths = [template_dir / f"hero_{HERO_PHASE_TEMPLATE_IDS[hero]}_{phase}_portrait.png"
                      for hero, phase in phases]
             portraits = _match_templates(pool, image, paths, (20, 590, 1250, 650))
             for (hero_id, phase), portrait in zip(phases, portraits, strict=True):
@@ -2846,9 +1806,9 @@ class ScreenshotRecognizer:
 
         spent_neighbors = {}
         if self.client_version == "19.32.21":
-            # A cyan map may join the last troop to the siege header while full
-            # OCR misses its count. Require independent edges, a current portrait
-            # and matching native-resolution reads before restoring a missing card.
+            # A cyan map can join the last troop to the siege header. Require
+            # independent edges, a current portrait and two native readings
+            # even when full OCR already found the quantity but lost its box.
             from .unit_catalog import recognize_card_identity
             if scene in {SCENE_ENEMY_VILLAGE, SCENE_BATTLE} and callable(getattr(self.provider, "recognize_line", None)):
                 for x in np.flatnonzero(edge_direction >= 450):
@@ -2861,9 +1821,19 @@ class ScreenshotRecognizer:
                     if (right > 1277 or edge_direction[right - 1] > -450
                             or len(overlaps) > 1
                             or any(b not in (box, (left, 595, right + 1, 711)) for b in overlaps)
-                            or not supported_sides(left, right) or colored_bottom(left, right) != 711
-                            or any(self._in_observed_roi(t, (left, 588, right, 627)) for t in count_texts)):
+                            or not supported_sides(left, right) or colored_bottom(left, right) != 711):
                         continue
+                    present = [t for t in count_texts if self._in_observed_roi(t, (left, 588, right, 627))]
+                    if present:
+                        anchor = present[0]
+                        if (scene != SCENE_BATTLE or overlaps or len(present) != 1
+                                or anchor in local_count_conflicts or not threshold <= anchor.confidence <= 1
+                                or not re.fullmatch(r"[xX×]2", anchor.text.strip())):
+                            continue
+                        x0, y0, x1, y1 = scale_box(anchor.bbox, from_resolution=self.baseline_resolution,
+                                                   to_resolution=(1280, 720))
+                        if not (right - 44 <= x0 < x1 <= right and 588 <= y0 < y1 <= 627):
+                            continue
                     portrait = recognize_card_identity(image, box, "troop", surface="battle",
                                                        client_version=self.client_version)
                     if (not portrait.get("version_verified") or portrait["unit_id"] != "archer"
@@ -2877,8 +1847,11 @@ class ScreenshotRecognizer:
                                and re.fullmatch(r"[xX×]2", line[0].text.strip())
                                for line, roi in zip(lines, native)):
                         continue
-                    count = self._baseline_result(lines[0][0], resolution)
-                    count_texts.append(count)
+                    if present:
+                        count = present[0]
+                    else:
+                        count = self._baseline_result(lines[0][0], resolution)
+                        count_texts.append(count)
                     local_count_proofs[count] = {"source": "bordered_archer_header", "frame": str(path),
                                                  "native_rois": native, "readings": [asdict(v[0]) for v in lines]}
                     if not overlaps:
@@ -3010,25 +1983,8 @@ class ScreenshotRecognizer:
                     score = cv2.minMaxLoc(cv2.matchTemplate(header, candidate, cv2.TM_CCOEFF_NORMED))[1]
                     if score >= .95 and (clan_evidence is None or score > clan_evidence["confidence"]):
                         clan_evidence = {"template": str(badge_path), "confidence": score, "scale": scale}
-            from .unit_catalog import recognize_card_identity
-
             identity = recognize_card_identity(image, box, kind, surface="battle",
                                                client_version=self.client_version)
-            if kind == "unknown":
-                spell_identity = recognize_card_identity(
-                    image, box, "spell", surface="battle",
-                    client_version=self.client_version)
-                # A hero's pet and equipment can change independently of the
-                # hero. A sampled face may establish hero identity even when
-                # the old pet-icon classifier has no matching template.
-                hero_identity = recognize_card_identity(image, box, "hero", surface="battle",
-                                                        client_version=self.client_version)
-                if (spell_identity["unit_id"] is not None
-                        and spell_identity["confidence"] >= .97
-                        and hero_identity["unit_id"] is None):
-                    kind, identity = "spell", spell_identity
-                elif hero_identity["unit_id"] is not None:
-                    kind, identity = "hero", hero_identity
             phases = [candidate for candidate in phase_cards
                       if abs(box[0] - candidate["box"][0]) <= 4
                       and abs(box[2] - candidate["box"][2]) <= 4]
@@ -3171,15 +2127,15 @@ class ScreenshotRecognizer:
         return 0.3 <= cx <= 0.49 if name == "cancel" else 0.52 <= cx <= 0.71
 
     def _chat_navigation(self, name: str, path: Path, resolution: tuple[int, int]) -> dict[str, object] | None:
-        current_request = name == "request_open" and self.client_version == "19.32.21"
+        current_request = name == "request_open"
+        if current_request and self.client_version != "19.32.21":
+            return None
+        # Disabled and free request buttons share a glyph. An actionable button
+        # must also contain green pixels inside the very same bounding box.
         filename, region = {
-            "request_open": ("chat_request.png", (374, 640, 484, 715)),
+            "request_open": ("chat_disabled_19_32_21.png", (374, 640, 484, 715)),
             "chat_latest": ("chat_latest.png", (0, 530, 100, 650)),
         }[name]
-        if current_request:
-            # The two states share the castle-plus glyph at this client's new size.
-            # Match its shape, then require green inside that exact button.
-            filename = "chat_disabled_19_32_21.png"
         template = Path(__file__).resolve().parents[2] / "assets/templates" / filename
         if not template.is_file():
             return None

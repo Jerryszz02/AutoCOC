@@ -1,4 +1,3 @@
-from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,7 +7,7 @@ import pytest
 from autococ.config import load_config
 from autococ.errors import FlowError
 from autococ.single_round import (GOLD_LIMIT, PRICE, ROSTER, TASKS, RoundSession, SingleRunner,
-                                  preset, verified_battle, verify_toolbar)
+                                  preset, template, verify_toolbar)
 
 
 def test_fixed_offline_profile(tmp_path, monkeypatch):
@@ -16,14 +15,15 @@ def test_fixed_offline_profile(tmp_path, monkeypatch):
     config = preset(replace(cfg, runtime=replace(cfg.runtime, dry_run=True, report_dir=tmp_path)))
     assert config.stop.max_runs == 1 and config.stop.max_duration_sec == 900
     assert config.routine is None and config.battle.max_searches * PRICE <= GOLD_LIMIT
-    assert not config.vision_agent.enabled and not config.vision_agent.jev_enabled
+    assert config.battle.strategy == "edrag_hybrid" and not hasattr(config.battle, "strategy_file")
+    assert not hasattr(config.battle, "resource_filter")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only")
     runner = SingleRunner(config, None, "dry-run", recovery=True)
     assert not runner.recovery.enabled
     runner.session_factory = lambda *a, **k: pytest.fail("device opened during simulation")
-    stats = runner.run_profile("single")
-    assert tuple(row.task for row in stats.task_results) == TASKS
-    assert stats.simulated == 6 and stats.battles_completed == 0
+    stats = runner.run_routine(template())
+    assert tuple(row.task for row in stats.task_results) == TASKS[1:]
+    assert stats.simulated == 4 and stats.battles_completed == 0
     assert not stats.provenance["single_round"]["core_complete"]
 
 
@@ -50,46 +50,6 @@ def test_toolbar_requires_identity_even_with_same_count():
     rows[2], rows[3] = rows[3], rows[2]
     with pytest.raises(FlowError):
         verify_toolbar(frame)
-
-
-def test_defeat_can_complete_but_missing_receipts_cannot():
-    deployment = dict(completed=True, verified=True, issued_placements=17, deployed_units=17,
-                      actions=[dict(unit_id=name, before_count=n, consumed=n, issued_placements=n,
-                                    after_count=0, before_frame="a", after_frame="b") for name, n in ROSTER])
-    metrics = dict(deployment=deployment, victory=False, stars=0, inventory_reconciled=True,
-                   rounds_completed=1, returned_home=True, search_cost_gold=PRICE)
-    assert verified_battle(metrics)
-    for key in metrics:
-        broken = deepcopy(metrics)
-        del broken[key]
-        assert not verified_battle(broken)
-    for key in ("consumed", "issued_placements", "after_count", "after_frame"):
-        broken = deepcopy(metrics)
-        broken["deployment"]["actions"][0][key] = None
-        assert not verified_battle(broken)
-
-
-def test_first_stack_verifies_original_outline_without_reselecting(monkeypatch):
-    from autococ import strategy_execution as execution
-    from autococ import battle_vision
-    import time
-    original, selected = [15, 595, 104, 711], [14, 590, 106, 709]
-    card = dict(unit_id="electro_dragon", bbox=selected, point=[60, 649],
-                evidence={"unselected_bbox": original})
-    frame = SimpleNamespace(screenshot_path=Path("border"), observations={})
-    after = SimpleNamespace(screenshot_path=Path("consumed"), observations={})
-    issued = []
-    session = SimpleNamespace(single_round=True, check_deadline=lambda: None,
-                              tap=lambda f, p, **kw: issued.append(p))
-    monkeypatch.setattr(battle_vision, "selected_card_bbox",
-                        lambda path, box: selected if box == original else None)
-    monkeypatch.setattr(execution, "_fresh", lambda *args, **kwargs: after)
-    monkeypatch.setattr(execution, "_remaining", lambda f, *args, **kwargs: 0 if f is after else 10)
-    monkeypatch.setattr(execution.time, "sleep", lambda _: None)
-    receipt = dict(actions=[], issued_placements=0, deployed_units=0, offensive_actions=0, verified=False)
-    points = [[400-i*10, 120+i*8] for i in range(10)]
-    execution._consume(session, frame, card, points, receipt, time.monotonic()+20, kind="troop")
-    assert issued == points and receipt["actions"][0]["consumed"] == 10
 
 
 def test_exact_catalog_surfaces_and_integrity(tmp_path):
@@ -173,87 +133,6 @@ def test_version_mismatch_blocks_launch(tmp_path, monkeypatch):
     with pytest.raises(FlowError, match="before launch"):
         RoundSession.connect(cfg, SimpleNamespace(run=metadata), cfg.adb.manual_serial, tmp_path, launch=True)
     assert calls == [["shell", "dumpsys", "package", cfg.game.package_name]]
-
-
-def test_connection_failure_has_local_report(tmp_path, monkeypatch):
-    import json
-    import logging
-    from pathlib import Path
-    from autococ import cli
-    from autococ.errors import DeviceConnectionError
-    # The simulated device must never consult the operator's real pending action.
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    monkeypatch.setattr(cli, "load_config", lambda _: live_config(tmp_path))
-    monkeypatch.setattr(cli, "setup_logging", lambda *a: logging.getLogger("connection-test"))
-
-    def disconnected(self):
-        raise DeviceConnectionError("offline")
-
-    monkeypatch.setattr(cli.DeviceManager, "connect", disconnected)
-    assert cli.main(["run", "--daily-once"]) == 1
-    report, = tmp_path.glob("run-*.json")
-    stats = json.loads(report.read_text("utf8"))
-    assert stats["profile"] == "single" and stats["failures"] == 1
-    assert not stats["provenance"]["single_round"]["core_complete"]
-    assert "offline" in stats["stop_reason"]
-
-
-def test_desktop_runs_shared_offline_profile(tmp_path):
-    import json
-    from autococ.desktop import DesktopController
-    config = tmp_path / "config.toml"
-    config.write_text("", encoding="utf8")
-    controller = DesktopController()
-    controller.start_single(config, serial="unused", dry_run=True, recovery=True)
-    controller.thread.join(timeout=10)
-    assert not controller.running
-    path, = (tmp_path / "reports").glob("run-*.json")
-    stats = json.loads(path.read_text("utf8"))
-    assert tuple(row["task"] for row in stats["task_results"]) == TASKS
-    assert stats["mode"] == "dry-run" and stats["simulated"] == 6
-    assert stats["provenance"]["single_round"]["recovery_stats"]["requests"] == 0
-
-
-def test_cli_prints_separate_outcome_and_resource_delta(capsys):
-    from autococ.cli import _print_run
-    from autococ.reporting import RunStats, TaskResult
-    summary = dict(core_complete=True, victory=False, stars=0,
-                   core_net=dict(gold=-1800, elixir=80, dark_elixir=10, gems=0))
-    stats = RunStats(profile="single", mode="live", provenance={"single_round": summary})
-    stats.record_task(TaskResult("battle", "succeeded", "verified", evidence=[Path("village.png")]))
-    stats.record_task(TaskResult("donate", "not_supported", "donation_interaction_not_supported"))
-    assert _print_run(stats) == 1
-    output = capsys.readouterr().out
-    assert "主流程完成" in output and "未支持" in output and "-1,800" in output
-
-
-@pytest.mark.parametrize("confirmed", [True, False])
-def test_single_ground_probe_never_replays_uncertain_placement(monkeypatch, confirmed):
-    from autococ import strategy_execution as execution, battle_vision
-    import time
-    card = dict(unit_id="electro_dragon", bbox=[15, 595, 104, 711], point=[60, 649])
-    frame = SimpleNamespace(screenshot_path=Path("selected"), observations={})
-    issued = []
-    session = SimpleNamespace(single_round=True, recognizer=None, check_deadline=lambda: None,
-                              tap=lambda f, p, **kw: issued.append(p))
-    monkeypatch.setattr(battle_vision, "selected_card_bbox", lambda *args: card["bbox"])
-    monkeypatch.setattr(execution, "_fresh", lambda s, label, *args, **kwargs:
-                        SimpleNamespace(screenshot_path=Path(label), observations={}))
-    monkeypatch.setattr(execution, "_remaining", lambda *args, **kwargs: 10 - len(issued) if confirmed else 10)
-    delays = []
-    monkeypatch.setattr(execution.time, "sleep", delays.append)
-    receipt = dict(actions=[], issued_placements=0, deployed_units=0, offensive_actions=0,
-                   verified=False, ground_probe={"point": [236, 170]})
-    points = [[236, 170]] * 10
-    if confirmed:
-        execution._consume(session, frame, card, points, receipt, time.monotonic()+20, kind="troop")
-        assert len(issued) == 10 and receipt["ground_probe"]["remaining"] == 9
-        assert len(delays) >= 10 and min(delays[:10]) >= .35
-        assert receipt["deployed_units"] == 10
-    else:
-        with pytest.raises(FlowError, match="unconfirmed"):
-            execution._consume(session, frame, card, points, receipt, time.monotonic()+20, kind="troop")
-        assert len(issued) == 1 and receipt["deployed_units"] == 0
 
 
 @pytest.mark.parametrize("initial,reads", [(None, 2), (1, 1), (2, 1)])

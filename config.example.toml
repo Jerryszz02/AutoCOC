@@ -1,17 +1,15 @@
 [adb]
 adb_path = "E:\\MuMuPlayer-12.0\\shell\\adb.exe"
-auto_scan_ports = true
-manual_serial = ""
+auto_scan_ports = false
+manual_serial = "127.0.0.1:16416"
 scan_hosts = ["127.0.0.1"]
 scan_ports = [7555, 16384, 16416, 16448, 16512]
 connect_timeout_sec = 5
 
-# Optional native screenshot/touch transport (MuMu >= 6.3.2.0).
-# Omit this section to use ADB. The manager must confirm this instance's
-# ADB endpoint matches the selected serial; no automatic input fallback.
-# [mumu]
-# install_dir = "E:\\MuMuPlayer-12.0"
-# instance_index = 1
+
+[mumu]
+install_dir = "E:\\MuMuPlayer-12.0"
+instance_index = 1
 
 [runtime]
 log_level = "INFO"
@@ -20,9 +18,8 @@ report_dir = "reports"
 step_timeout_sec = 10
 task_timeout_sec = 300
 poll_interval_sec = 1.0
-# 0 uses uncompressed local PNG encoding (MuMu or ADB raw); 1 preserves the old default.
 png_compression_level = 1
-dry_run = false
+dry_run = true
 
 [game]
 package_name = "com.supercell.clashofclans"
@@ -30,8 +27,6 @@ launch_activity = ""
 home_scene = "village"
 baseline_resolution = [1280, 720]
 startup_timeout_sec = 90
-# Omit display_id to find the display where the game is actually running.
-# display_id = 2
 
 [vision]
 template_dir = "assets/templates"
@@ -47,53 +42,19 @@ language = "zh"
 confidence_threshold = 0.75
 roi_padding = 4
 
-# Explicit opt-in. Requires local scene/building models and an accepted layout profile.
-# See docs/VISION_AGENT.md. Credentials belong in TYPESAFE_API_KEY, never this file.
-[vision_agent]
-enabled = false
-model_dir = ""
-layout_profile = ""
-preparation_reserve_sec = 5.0
-mode = "continuous"
-evidence_limit_mb = 256
-jev_enabled = false
-jev_model = "jev-1.13.0"
-jev_timeout_sec = 2.0
-guide_file = ""
-
-[profiles.core-loop]
-enabled_tasks = ["launch", "collect", "request", "donate", "battle"]
-
-[profiles.village-only]
-enabled_tasks = ["launch", "collect", "request", "donate"]
-
-[profiles.battle-only]
-enabled_tasks = ["launch", "battle"]
-
-[profiles.social-only]
-enabled_tasks = ["launch", "request", "donate"]
-
 [battle]
-# two_edge: event troops first, then ordinary troops, split across two edges.
-# edrag_line: troops in bar order on one edge, then heroes at its midpoint; no abilities.
-# Both choose the first opponent and exclude siege/spells. verified keeps resource mode.
-strategy = "two_edge"
-# Implemented objective: observed gold + elixir; dark elixir is reported separately.
-objective = "resources"
-# Attack only when both amounts are readable and their sum reaches this threshold.
-min_expected_resources = 300000
-# Maximum observed candidates, including the first. Never attack below the threshold to exhaust this budget.
-max_searches = 30
+strategy = "edrag_hybrid"
+max_searches = 2
 deploy_timeout_sec = 180
-# Independent wait for settlement after deployment defaults to 240 seconds.
-# Set a positive integer to override it. Session/task deadlines still apply.
-# settlement_timeout_sec = 240
-# Development options below require strategy = "edrag_line"; see docs/STRATEGIES.md.
-# line_execution_mode = "continuous"
-# line_tactics = "two_edge_probed_anchors"
-# line_tactics = "two_edge_furnace_mixed_probes" # Experimental exact 10 electro dragons, 1 dragon, 1 furnace, 1 balloon.
-# post_deployment_hero_skill = "grand_warden" # Empty by default; sampled equipment only.
-# hero_skill_delay_sec = 20 # Integer 0..30 after verified deployment.
+
+[hybrid_ai]
+# 只有明确启用并在桌面确认实机执行，才可发起请求。
+battle_enabled = false
+activity_enabled = false
+strict_scout_names = true
+api_key_env = "DEEPSEEK_API_KEY"
+max_requests = 20
+max_cost_cny = 1.0
 
 [reporting]
 write_markdown = true

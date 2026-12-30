@@ -1,10 +1,9 @@
 """Offline coverage of the optional, process-local campaign scheduling mode."""
-import json
 import struct
 
 import pytest
 
-from autococ import campaign_cpu as cpu, tool_campaign as campaign
+from autococ import campaign_cpu as cpu
 from autococ.ocr import inference_threads
 
 
@@ -38,38 +37,30 @@ def test_unverified_topology_is_rejected(records):
         cpu._performance_mask(records, 0xFFFF)
 
 
-@pytest.mark.parametrize("outcome", ["pass", "error", "stop"])
-def test_command_scope_restores_cpu_and_ocr_on_every_exit(monkeypatch, capsys, outcome):
+@pytest.mark.parametrize("error", [None, cpu.Refused, KeyboardInterrupt])
+def test_worker_restores_cpu_and_ocr_on_every_exit(monkeypatch, error):
     calls = []
+    original = inference_threads.get()
     monkeypatch.setattr(cpu, "_windows_affinity", lambda: (0x1FFF, 0xFFF, calls.append))
 
-    def execute(*args, **kwargs):
-        assert calls == [0xFFF] and inference_threads.get() == 6
-        if outcome == "error":
-            raise campaign.REFUSED("blocked")
-        if outcome == "stop":
-            raise KeyboardInterrupt()
-        return {"passed": True}
+    def run():
+        with cpu.performance_cores():
+            assert calls == [0xFFF] and inference_threads.get() == 6
+            if error:
+                raise error()
 
-    monkeypatch.setattr(campaign, "run", execute)
-    code = campaign.main(["short-1", "--config", "offline", "--performance-cores"])
-    assert calls == [0xFFF, 0x1FFF] and inference_threads.get() == 4
-    if outcome == "pass":
-        assert code == 0
-        assert json.loads(capsys.readouterr().out) == dict(passed=True, performance_cores=True, ocr_threads=6)
+    if error:
+        with pytest.raises(error):
+            run()
     else:
-        assert code == 2
+        run()
+    assert calls == [0xFFF, 0x1FFF] and inference_threads.get() == original
 
 
-def test_schedule_failure_precedes_any_run_and_default_does_not_probe(monkeypatch):
+def test_schedule_failure_precedes_any_run(monkeypatch):
     def unsupported():
         raise cpu.Refused("unsupported")
 
-    calls = []
     monkeypatch.setattr(cpu, "_windows_affinity", unsupported)
-    monkeypatch.setattr(campaign, "run", lambda *a, **kw: calls.append(inference_threads.get()) or {})
-    assert campaign.main(["short-1", "--config", "offline", "--performance-cores"]) == 2
-    assert campaign.main(["readonly", "--config", "offline", "--performance-cores"]) == 2
-    assert not calls
-    assert campaign.main(["short-1", "--config", "offline"]) == 0
-    assert calls == [4]
+    with pytest.raises(cpu.Refused), cpu.performance_cores():
+        pytest.fail("unsupported scope must never start")

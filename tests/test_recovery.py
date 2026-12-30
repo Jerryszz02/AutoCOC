@@ -200,6 +200,23 @@ class RecoveryTests(unittest.TestCase):
         self.assertIsNone(result.metrics["gems_delta"])
         self.assertEqual(len(result.evidence), 5)
 
+    def test_disconnect_after_loading_is_a_new_interruption_not_a_stale_dialog(self) -> None:
+        frames = [frame(0, "disconnected"), frame(1, "disconnected"), frame(2, "starting"),
+                  frame(3, "unknown"), frame(4, "disconnected"), frame(5, "village")]
+        result, session, clock = recover(frames)
+        self.assertEqual(result.status, "failed")
+        self.assertIn("载入过程中再次断线", result.reason)
+        self.assertEqual(result.metrics["last_scene"], "disconnected")
+        self.assertEqual(len(session.taps), 1)
+        self.assertEqual(clock.now, 3)
+        self.assertEqual(result.evidence[-1], frames[4].screenshot_path)
+
+    def test_brief_unknown_between_old_frames_does_not_prove_reload(self) -> None:
+        result, session, _ = recover([frame(0, "disconnected"), frame(1, "unknown"),
+                                      frame(2, "disconnected"), frame(3, "village")])
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual(len(session.taps), 1)
+
     def test_persistent_same_frame_times_out_without_reclicking(self) -> None:
         result, session, clock = recover([frame(0, "disconnected")])
         self.assertEqual(result.status, "failed")

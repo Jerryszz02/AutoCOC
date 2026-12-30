@@ -24,7 +24,7 @@ from autococ.vision import ScreenshotRecognizer
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "hero_equipment_18_647_2"
-VERSION = "18.647.2"
+VERSION = "19.32.21"
 LINE_ROI = (764, 621, 856, 652)
 
 
@@ -49,6 +49,7 @@ class FakeSession:
         self.last_snapshot = current
         self.subsequent = list(subsequent)
         self.client_version = VERSION
+        self.client_version_code = 190032022
         self.deadline = self.task_deadline = time.monotonic() + 30
         self.config = Mock()
         self.config.game.baseline_resolution = (1280, 720)
@@ -195,6 +196,19 @@ class OreInventoryTests(unittest.TestCase):
                 self.assertIsNone(observe_ore_inventory(first_frame, base, client_version=VERSION,
                                                         line_reader=Mock(return_value=readings)))
 
+    def test_current_equipment_surface_never_combines_different_client_versions(self):
+        now = time.monotonic()
+        first = snapshot("first", frame_id="a", observed=now - 1)
+        second = snapshot("second", frame_id="b", observed=now)
+        current = "19.32.21"
+        a = read_ore_inventory_snapshot(first, client_version=current)
+        b = read_ore_inventory_snapshot(second, client_version=current)
+        self.assertIsNotNone(a)
+        self.assertIsNotNone(b)
+        self.assertEqual(verify_stable_ore_inventory(a, b)["client_version"], current)
+        self.assertIsNone(verify_stable_ore_inventory(a, dict(b, client_version="18.647.2")))
+        self.assertIsNone(read_ore_inventory_snapshot(first, client_version="19.32.22"))
+
     def test_version_page_anchors_and_icons_fail_closed(self):
         path = FIXTURES / "first.png"
         base = ocr()
@@ -299,6 +313,7 @@ class OreInventoryTests(unittest.TestCase):
         provider.recognize_line.return_value = [OCRText("77/1000", .99994, LINE_ROI)]
         recognizer = ScreenshotRecognizer(provider=provider)
         recognizer.client_version = VERSION
+        recognizer.read_current_ores = True
         result = recognizer.recognize(frame, battle_details=False)
         self.assertEqual(result.scene, "popup")
         self.assertEqual(result.observations["ore_inventory"]["balances"]["starry"], 77)

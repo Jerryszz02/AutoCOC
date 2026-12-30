@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 
-from autococ.campaign_frames import PROJECT
+from autococ.single_round import ROOT
 from autococ.config import OCRConfig
 from autococ.daily_replay import Recording, replay
 from autococ.errors import AutoCOCError
@@ -16,7 +16,7 @@ from autococ.vision import ScreenshotRecognizer
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="Directory containing events.jsonl")
-    parser.add_argument("--archive", type=Path, default=PROJECT, help="Original project frame archive")
+    parser.add_argument("--archive", type=Path, default=ROOT / "reports", help="Original project frame archive")
     parser.add_argument("--route", choices=sorted(ROUTES.keys() - {"chest"}))
     parser.add_argument("--at", type=int, help="Replay from the input preceding this frame")
     parser.add_argument("--delay-ms", type=int, default=0, help="Inject a change in input timing")

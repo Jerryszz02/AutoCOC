@@ -224,7 +224,19 @@ def _count_silhouettes(image, minimum_value: int) -> dict:
                          polygon_approximation=approximation)
             valid = False
             continue
-        defects = cv2.convexityDefects(polygon, cv2.convexHull(polygon, returnPoints=False))
+        # A shaded building can join the star and create a self-intersecting
+        # approximation. OpenCV requires hull indices in circular contour order.
+        # Never sort them or accept that silhouette. The ordinary brighter-mask
+        # checks may still independently establish a complete star.
+        hull = cv2.convexHull(polygon, returnPoints=False)
+        order = hull.ravel()
+        ascending = int(np.count_nonzero(np.roll(order, -1) > order))
+        if len(order) < 3 or ascending not in (1, len(order) - 1):
+            shape.update(solidity=solidity, polygon_vertices=len(polygon),
+                         polygon_approximation=approximation, invalid_hull_order=True)
+            valid = False
+            continue
+        defects = cv2.convexityDefects(polygon, hull)
         depths = [] if defects is None else [float(item[0][3]) / 256 for item in defects]
         deep_concavities = sum(depth >= min(width, height) * .09 for depth in depths)
         merged_notch = (_split_star_notch(contour, polygon, defects, width, height,

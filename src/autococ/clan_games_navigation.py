@@ -333,8 +333,28 @@ class Navigator:
         self.session.last_snapshot = anchored
         return anchored
 
+    def leave_exhausted(self, prior, listing):
+        """A verified bottom-of-list is enough to leave, never to claim a board read."""
+        for f in (prior, listing):
+            obs = f.observations
+            if (f.scene != "unknown" or not obs.get("event_panel") or obs.get("buttons")
+                    or not obs.get("frame_id") or obs.get("repeated_pixels")
+                    or any(obs.get(k) for k in ("account_in_use", "battle_reward", "surrender_dialog",
+                                               "star_bonus", "cloud_cover", "request_dialog"))
+                    or not safe_event_list(f) or exact(f, "部落竞赛", (185, 85, 820, 640))):
+                raise FlowError("Unverified event list exit")
+        if (prior.screenshot_path == listing.screenshot_path
+                or prior.observations["frame_id"] == listing.observations["frame_id"]
+                or _event_rows(prior) != _event_rows(listing)):
+            raise FlowError("Unstable event list exit")
+        self.session.check_device()
+        self.session.pending.check()
+        self.session.back(self.anchored(listing), reason="Close event list")
+        time.sleep(.65)
+        self.wait("empty-list-home", home)
+
     def find_games(self, listing):
-        previous = None
+        previous = prior = None
         for step in range(5):
             heading = exact(listing, "部落竞赛", (185, 85, 820, 640))
             if heading and (heading[1] < 455 or exact(listing, "打开", (835, heading[1], 1080, 640))):
@@ -351,10 +371,15 @@ class Navigator:
                     point = checked
                 raise FlowError("Clan Games section moved during verification")
             signature = _event_rows(listing)
+            if (signature == previous and not heading
+                    and getattr(self.session, "client_version", None) == "19.32.21"
+                    and getattr(self.session, "desktop_allowance", None) is not None):
+                self.leave_exhausted(prior, listing)
+                raise FlowError("本期活动列表未找到部落竞赛，已回村，未接取")
             if (step == 4 or signature == previous or not safe_event_list(listing)
                     or any(t == "部落竞赛" and y < 455 for t, y in signature)):
                 raise FlowError("No verified Clan Games section in visible events")
-            previous = signature
+            previous, prior = signature, listing
             self.session.swipe_event_list(self.anchored(listing))
             time.sleep(.8)  # Let the scroll coast before checking the fixed bar and card positions.
             listing = self.wait("scroll", event_list)

@@ -63,3 +63,7 @@ class DeploymentError(FlowError):
     def __init__(self, message: str, *, partial_receipt: dict[str, object]) -> None:
         super().__init__(message)
         self.partial_receipt = {**partial_receipt, "completed": False}
+
+
+class Refused(FlowError):
+    """A local safety check stopped the operation before further input."""
