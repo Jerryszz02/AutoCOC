@@ -537,3 +537,118 @@ def test_returning_from_settlement_discards_only_bright_glyph_edges(monkeypatch,
             assert len(seen) == 3
         assert session.last_snapshot is None
     assert session.action_count == 0 and session.pending.path.exists()
+
+
+@pytest.mark.parametrize("case", [
+    "clipped", "actual_spend", "lost_stroke", "wrong_ocr", "other_stock", "changed_again",
+    "low_confidence", "stale", "reused", "no_desktop", "intervening_input", "cancelled",
+    "frozen", "not_pinned", "account_changed", "unsupported_reader", "lost_pending", "extra_pixels",
+])
+def test_battle_balance_clipped_gem_digit_requires_original_pixels_and_two_new_homes(monkeypatch, tmp_path, case):
+    import cv2
+    import numpy as np
+    from autococ import live_acceptance as live, single_round as sr
+    from autococ.reporting import TaskResult
+
+    session = live.LiveSession(Rig(monkeypatch, tmp_path, "village").config, Mock(), Mock(), tmp_path)
+    session.check_device = Mock()
+    session.event = Mock()
+    session.pending = sr.PendingAction(tmp_path / "pending.json", "run")
+    session.reference = tmp_path / "reference"
+    session.client_version, session.client_version_code = "19.32.21", 190032022
+    if case == "not_pinned":
+        session.client_version_code += 1
+    session.searches_left = 2
+    if case != "no_desktop":
+        session.desktop_allowance = object()
+    monkeypatch.setattr(live, "account", Mock())
+    monkeypatch.setattr(sr, "verified_battle", lambda *_: True)
+    monkeypatch.setattr(sr, "home_navigation_verified", lambda f: f.scene == "village")
+    expected = dict(gold=10000, elixir=20000, dark_elixir=500, gems=1234)
+    frames = []
+    for i in range(5):
+        path = tmp_path / f"{i}.png"
+        observed = {**expected}
+        if i == 2 or (case == "changed_again" and i == 4):
+            observed["gems"] = 234
+        if case == "other_stock" and i == 2:
+            observed["gold"] -= 1
+        pixels = np.zeros((1440, 2560, 3), np.uint8)
+        for x in [2318, 2350, 2382, 2415]:
+            pixels[357:386, x:x+11] = 255
+        if i == 2:
+            pixels[360:364, 2317] = 255
+            if case == "actual_spend":
+                pixels[350:395, 2310:2340] = 0
+            if case == "lost_stroke":
+                pixels[361, 2319] = 0
+            if case == "extra_pixels":
+                pixels[360:370, 2317] = 255
+        cv2.imencode(".png", pixels)[1].tofile(str(path))
+        frames.append(NS(scene="village", screenshot_path=path, observations={
+            "resources": observed, "village_type": "home", "frame_id": str(i),
+            "source_resolution": [2560, 1440], "baseline_resolution": [1280, 720],
+            "observed_at_monotonic": time.monotonic() - 6 + i,
+            "ocr": [{"text": str(observed["gems"]), "confidence": .99999,
+                     "bbox": [1164 if i == 2 else 1153, 172, 1221, 200]}],
+        }))
+    if case == "stale":
+        frames[1].observations["observed_at_monotonic"] -= 30
+    if case == "reused":
+        frames[4].observations["frame_id"] = "3"
+    if case == "frozen":
+        frames[3].observations["repeated_pixels"] = True
+    if case == "account_changed":
+        def account(frame, reference):
+            if frame is frames[4]:
+                raise FlowError("account")
+        monkeypatch.setattr(live, "account", account)
+    session.recognizer.provider.recognize_line_image.return_value = [
+        NS(text="234" if case == "wrong_ocr" else "1234", confidence=.93 if case == "low_confidence" else .99997)]
+    if case == "unsupported_reader":
+        session.recognizer.provider = NS()
+    seen = []
+
+    def observe(self, label):
+        if len(seen) == 2 and case == "intervening_input":
+            self._input_attempt_generation += 1
+        if len(seen) == 3 and case == "lost_pending":
+            session.pending.path.write_text('{"run": "other", "action": "battle"}', encoding="utf8")
+        if len(seen) == 3 and case == "cancelled":
+            raise StopRequested()
+        self.last_snapshot = frames[len(seen)]
+        seen.append(label)
+        return self.last_snapshot
+
+    def battle(s):
+        s.pending.begin("battle")
+        s.searches_left -= 1
+        s.observe("battle-return-home")
+        return TaskResult("battle", "succeeded", "verified", evidence=[frames[1].screenshot_path], metrics=dict(
+            search_cost_gold=1800, search_count=1, victory=True, stars=1, inventory_reconciled=True,
+            resources_before=expected, resources_after=expected))
+
+    monkeypatch.setattr(sr.RoundSession, "observe", observe)
+    monkeypatch.setattr(sr.FlowRunner, "_handler", lambda *_: battle)
+    monkeypatch.setattr(sr, "return_to_village", lambda s: s.observe("home-check"))
+    runner = object.__new__(sr.SingleRunner)
+    runner.balance = runner.initial = expected
+    runner.completed, runner.summary, runner.recovery = [], {}, None
+    run = runner._handler("battle")
+    if case == "cancelled":
+        with pytest.raises(StopRequested):
+            run(session)
+    else:
+        result = run(session)
+        assert result.metrics["search_cost_gold"] == 1800
+        if case == "clipped":
+            assert result.status == "succeeded" and len(seen) == 5
+            assert runner.summary["final"] == expected
+            assert result.evidence[-2:] == [f.screenshot_path for f in frames[-2:]]
+            assert session.last_snapshot is frames[-1]
+        else:
+            assert result.status == "failed"
+            if case not in ("changed_again", "reused", "account_changed", "frozen", "lost_pending"):
+                assert len(seen) == 3
+    assert session.action_count == 0 and session.searches_left == 1
+    assert session.pending.path.exists() == (case != "clipped")

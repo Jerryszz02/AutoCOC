@@ -59,6 +59,7 @@ def display_reason(reason: str) -> str:
             "Game interruption: maintenance": "游戏正在维护，已停止操作",
             "Collection requires a recognized village, observed disconnected":
                 "收集时连接中断，库存未核实。请先复核报告，勿重复收取",
+            "Unexplained inventory change after battle": "战斗后库存变化无法解释，已停止并保留待核记录",
             "Unit placement consumption could not be verified": "无法确认实际下兵数量，已停止投放，未补点",
             "Pair placement selection not verified": "首次投放后未确认原兵种仍选中，已停止投放",
             "Pair placement count changed unexpectedly": "首次投放后余兵数异常，已停止投放",

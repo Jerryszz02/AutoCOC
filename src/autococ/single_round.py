@@ -10,7 +10,7 @@ import time
 
 from .config import BattleConfig, ProfileConfig, VisionAgentConfig
 from .device import foreground_package
-from .errors import ConfigError, FlowError
+from .errors import AutoCOCError, ConfigError, FlowError
 from .flow import FlowRunner, return_to_village
 from .home_evidence import home_navigation_verified
 from .routine_config import ResourceFilter, GoalConfig, TaskSpec, RoutineConfig
@@ -418,6 +418,8 @@ class SingleRunner(FlowRunner):
                 if result.status not in {"succeeded", "skipped"} and task != "donate":
                     return replace(result, status="failed")
                 session.boundary = "after_" + task if task != "battle" and not session.pending.action else None
+                settled = getattr(session, "last_snapshot", None)
+                previous_hud = getattr(session, "_last_verified_hud", None)
                 after = return_to_village(session)
                 result.evidence.append(after.screenshot_path)
                 try:
@@ -431,6 +433,13 @@ class SingleRunner(FlowRunner):
                     expected = result.metrics["resources_after"]
                     if result.metrics["resources_before"] != self.balance:
                         raise FlowError("Pre-search inventory changed")
+                    if (current != expected and expected["gems"] == self.initial["gems"]
+                            and hasattr(session, "desktop_allowance") and hasattr(session, "recheck_battle_gems")):
+                        try:
+                            current = session.recheck_battle_gems(settled, previous_hud, after, expected, result.evidence)
+                        except AutoCOCError as exc:
+                            self.summary.update(final=None, net=None)
+                            return replace(result, status="failed", reason=str(exc))
                 elif task == "donate":
                     expected = {k: v - result.metrics.get("donation_cost_" + k, 0) for k, v in self.balance.items()}
                 else:
