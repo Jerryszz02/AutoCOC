@@ -220,7 +220,9 @@ class SceneTests(unittest.TestCase):
         provider.recognize_line.return_value = []
         snapshot = ScreenshotRecognizer(provider=provider).recognize(frame)
         self.assertEqual(snapshot.scene, "battle")
-        self.assertEqual(snapshot.observations["resource_source"], "enemy_remaining")
+        self.assertIsNone(snapshot.observations["resource_source"])
+        self.assertEqual(snapshot.observations["resource_evidence"], {})
+        self.assertEqual(snapshot.observations["resources"], dict.fromkeys(("gold", "elixir", "dark_elixir", "gems")))
         self.assertNotIn("next", {button["name"] for button in snapshot.observations["buttons"]})
         self.assertIn("end_battle", {button["name"] for button in snapshot.observations["buttons"]})
 
@@ -244,12 +246,37 @@ class SceneTests(unittest.TestCase):
         provider.recognize.return_value = []
         for sample_id in ("V03", "V17", "V32"):
             with self.subTest(sample=sample_id):
+                if not paths[sample_id].is_file():
+                    self.skipTest(f"Optional startup-logo frame {sample_id} is absent")
                 snapshot = ScreenshotRecognizer(provider=provider).recognize(paths[sample_id])
                 self.assertEqual(snapshot.scene, "starting")
                 self.assertLess(snapshot.confidence, .8)
                 self.assertEqual(snapshot.observations["buttons"], [])
                 self.assertIsNone(snapshot.observations["resource_source"])
                 self.assertIsNotNone(snapshot.observations["startup_logo"])
+
+    def test_dim_scaled_startup_logo_disables_actions_without_local_recordings(self) -> None:
+        import cv2
+        import numpy as np
+
+        root = Path(__file__).resolve().parents[1]
+        template = cv2.imdecode(np.fromfile(root / "assets/templates/startup_supercell.png", dtype=np.uint8),
+                                cv2.IMREAD_GRAYSCALE)
+        logo = cv2.resize(template, None, fx=1.05, fy=1.05) // 3
+        height, width = logo.shape
+        image = np.zeros((720, 1280), dtype=np.uint8)
+        image[220:220+height, 480:480+width] = logo
+        provider = Mock()
+        provider.recognize.return_value = []
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dim-logo.png"
+            self.assertTrue(cv2.imwrite(str(path), image))
+            snapshot = ScreenshotRecognizer(provider=provider).recognize(path)
+        self.assertEqual(snapshot.scene, "starting")
+        self.assertLess(snapshot.confidence, .8)
+        self.assertEqual(snapshot.observations["buttons"], [])
+        self.assertIsNone(snapshot.observations["resource_source"])
+        self.assertEqual(snapshot.observations["startup_logo"]["scale"], 1.05)
 
     def test_black_screen_partial_or_displaced_logo_and_nonblack_background_remain_unknown(self) -> None:
         import cv2
