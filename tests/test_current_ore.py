@@ -205,7 +205,7 @@ def test_motion_around_roof_vetoes_even_with_visible_roof():
 
 @pytest.mark.parametrize("fault", ["blocked", "new_motion", "stale", "duplicate", "menu", "clear"])
 def test_map_tap_requires_clear_approach_and_final_veto(tmp_path, monkeypatch, fault):
-    from autococ import hybrid_samples_capture
+    from autococ import device_reader
     import cv2
 
     group = 0
@@ -216,7 +216,7 @@ def test_map_tap_requires_clear_approach_and_final_veto(tmp_path, monkeypatch, f
     monkeypatch.setattr(ore, "inventory", lambda _: {})
     monkeypatch.setattr(ore, "_home", lambda _: True)
     monkeypatch.setattr(ore, "_looks_selected", lambda _: False)
-    monkeypatch.setattr(hybrid_samples_capture, "_check_home", Mock())
+    monkeypatch.setattr(device_reader, "_check_home", Mock())
     monkeypatch.setattr(ore, "_roof", Mock(return_value=dict(scale="start", point=[739, 175])))
 
     def observe(label):

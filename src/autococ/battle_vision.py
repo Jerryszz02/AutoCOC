@@ -81,140 +81,6 @@ def _preparation_countdown_candidates(items: list[dict], baseline_resolution: tu
     return anchors, candidates
 
 
-def preparation_timer_line_recovery_candidate(snapshot: SceneSnapshot,
-                                              baseline_resolution: tuple[int, int] = (1280, 720)) -> dict | None:
-    """Locate one damaged full-OCR timer for a fresh line read, never infer its value."""
-    battle = snapshot.observations.get("battle")
-    if (snapshot.scene != "enemy_village" or not isinstance(battle, dict)
-            or battle.get("phase") != "scout"
-            or battle.get("countdown_seconds") is not None
-            or battle.get("countdown_evidence") is not None):
-        return None
-    items = _preparation_countdown_items(snapshot, baseline_resolution, 0)
-    anchors, candidates = _preparation_countdown_candidates(items, baseline_resolution)
-    if len(anchors) != 1 or candidates:
-        return None
-    label, _ = anchors[0]
-    label_box = scale_box(tuple(label["bbox"]), from_resolution=baseline_resolution,
-                          to_resolution=(1280, 720))
-    if (label["text"] != "开战倒计时" or not .9 <= label["confidence"] <= 1
-            or not (575 <= label_box[0] <= 590 and 8 <= label_box[1] <= 16
-                    and 670 <= label_box[2] <= 690 and 35 <= label_box[3] <= 45)):
-        return None
-    # The leading dot is evidence of a damaged full OCR line, not punctuation
-    # to strip. The complete number must be independently read below.
-    malformed = []
-    for item in items:
-        if item is label:
-            continue
-        if item["confidence"] >= .9 and _preparation_seconds(item["text"]) is not None:
-            return None  # A separate strong valid timer must never be overridden.
-        match = re.fullmatch(r"\.(\d{1,2}秒)", item["text"])
-        if match is not None:
-            box = scale_box(tuple(item["bbox"]), from_resolution=baseline_resolution,
-                            to_resolution=(1280, 720))
-            if not _preparation_timer_aligned(box, label_box, (1280, 720)):
-                continue
-            if (not 590 <= box[0] <= 600 or not 29 <= box[1] <= 39
-                    or not 680 <= box[2] <= 700 or not 78 <= box[3] <= 95):
-                return None
-            malformed.append((item, match.group(1)))
-    if len(malformed) != 1 or malformed[0][0]["confidence"] < .9:
-        return None
-    raw, suffix = malformed[0]
-    if _preparation_seconds(suffix) is None:
-        return None
-    roi = scale_box((599, 30, 690, 89), from_resolution=(1280, 720),
-                    to_resolution=baseline_resolution)
-    return {"reason": "one_strong_heading_one_damaged_timer", "frame": str(snapshot.screenshot_path),
-            "raw_label": label, "raw_timer": raw, "expected_full_text": suffix,
-            "baseline_roi": roi}
-
-
-def preparation_countdown_retry_candidate(snapshot: SceneSnapshot,
-                                          baseline_resolution: tuple[int, int] = (1280, 720)) -> dict | None:
-    """Describe one weak timer that may justify observing again, never a usable countdown."""
-    battle = snapshot.observations.get("battle")
-    if (snapshot.scene != "enemy_village" or not isinstance(battle, dict)
-            or "countdown_seconds" in battle or "countdown_evidence" in battle):
-        return None
-    items = _preparation_countdown_items(snapshot, baseline_resolution, 0)
-    anchors, candidates = _preparation_countdown_candidates(items, baseline_resolution)
-    if len(anchors) != 1 or len(candidates) != 1:
-        return None
-    anchor = anchors[0][0]
-    _, timer = candidates[0]
-    if (anchor["confidence"] < .9 or timer is anchor
-            or not 0 <= timer["confidence"] < .9):
-        return None
-    # A separate high-confidence timer anywhere in the valid heading region
-    # is a contradiction, even if it is not adjacent enough to be accepted.
-    if any(item is not anchor and item is not timer and item["confidence"] >= .9
-           and _preparation_seconds(item["text"]) is not None for item in items):
-        return None
-    return {"reason": "unique_weak_timer", "label": anchor, "timer": timer,
-            "frame": str(snapshot.screenshot_path)}
-
-
-def preparation_label_line_recovery_candidate(snapshot: SceneSnapshot,
-                                              baseline_resolution: tuple[int, int] = (1280, 720)) -> dict | None:
-    """Locate one weak merged heading beside a strong timer; grant no countdown."""
-    battle = snapshot.observations.get("battle")
-    if (snapshot.scene != "enemy_village" or not isinstance(battle, dict)
-            or battle.get("phase") != "scout"):
-        return None
-    items = _preparation_countdown_items(snapshot, baseline_resolution, 0)
-    anchors, candidates = _preparation_countdown_candidates(items, baseline_resolution)
-    if not anchors and not candidates and len(items) == 2:
-        # The opponent hero level can touch the 18.647.2 preparation heading.
-        # Full OCR then emits e.g. "20开战倒计时" as one strong item. Only a
-        # separate exact current-frame title crop may repair that heading.
-        headings = [item for item in items if re.fullmatch(r"[1-9]\d?开战倒计时", item["text"])]
-        if len(headings) == 1:
-            label = headings[0]
-            timer = next(item for item in items if item is not label)
-            box = scale_box(tuple(label["bbox"]), from_resolution=baseline_resolution,
-                            to_resolution=(1280, 720))
-            timer_box = scale_box(tuple(timer["bbox"]), from_resolution=baseline_resolution,
-                                  to_resolution=(1280, 720))
-            title_roi = (588, 10, 690, 41)
-            if (label["confidence"] >= .9 and timer["confidence"] >= .9
-                    and _preparation_seconds(timer["text"]) is not None
-                    and 565 <= box[0] <= 575 and 8 <= box[1] <= 16
-                    and 670 <= box[2] <= 690 and 35 <= box[3] <= 45
-                    and 595 <= timer_box[0] <= 610 and 30 <= timer_box[1] <= 42
-                    and 670 <= timer_box[2] <= 690 and 72 <= timer_box[3] <= 90
-                    and _preparation_timer_aligned(timer_box, title_roi, (1280, 720))):
-                return {"reason": "one_level_merged_heading_and_one_strong_timer",
-                        "frame": str(snapshot.screenshot_path), "raw_label": label,
-                        "timer": timer, "baseline_roi": scale_box(
-                            title_roi, from_resolution=(1280, 720),
-                            to_resolution=baseline_resolution),
-                        "allow_one_trailing_colon": True}
-    if len(anchors) != 1 or len(candidates) != 1:
-        return None
-    label, _ = anchors[0]
-    _, timer = candidates[0]
-    if (not .8 <= label["confidence"] < .9 or timer is label
-            or not .9 <= timer["confidence"] <= 1
-            or not label["text"].startswith("开战倒计时")
-            or any(item is not label and item is not timer and item["confidence"] >= .9
-                   and _preparation_seconds(item["text"]) is not None for item in items)):
-        return None
-    # Only the measured 18.647.2 heading location has a fixed crop which keeps
-    # every title glyph while excluding the upgrade arrow and its level digits.
-    box = scale_box(tuple(label["bbox"]), from_resolution=baseline_resolution,
-                    to_resolution=(1280, 720))
-    if not (575 <= box[0] <= 585 and 8 <= box[1] <= 15
-            and 700 <= box[2] <= 720 and 35 <= box[3] <= 45):
-        return None
-    roi = scale_box((578, 8, 674, 39), from_resolution=(1280, 720),
-                    to_resolution=baseline_resolution)
-    return {"reason": "one_weak_merged_heading_and_one_strong_timer",
-            "frame": str(snapshot.screenshot_path), "raw_label": label,
-            "timer": timer, "baseline_roi": roi}
-
-
 def attach_preparation_countdown(snapshot: SceneSnapshot,
                                  baseline_resolution: tuple[int, int] = (1280, 720)) -> None:
     """Use a unique, high-confidence preparation label and adjacent timer only.
@@ -356,55 +222,11 @@ def selected_card_bbox(path, bbox, baseline_resolution=(1280, 720)):
     return None
 
 
-def _selected_count_header(path, image, bbox, *, client_version, baseline_resolution):
-    """Locate a complete current-client quantity inside a closed selected card.
-
-    The right-hand crop is safe only when all white quantity ink in the blue
-    header lies inside it; x10/x100 prefixes cannot be cropped into x1.
-    """
-    left, top, right, bottom = bbox
-    if (client_version != "18.647.2" or
-            not (80 <= right - left <= 105 and 590 <= top <= 605 and
-                 705 <= bottom <= 715)):
-        return None
-    # BattleObserver.cards stores 1280x720 boxes even when public slot
-    # coordinates use a different configured baseline resolution.
-    selected = selected_card_bbox(path, bbox, (1280, 720))
-    if selected is None:
-        return None
-    x0, y0, x1, _y1 = selected
-    roi = (x1 - 38, y0 - 2, x1 - 3, y0 + 31)
-    scan = (x0 + 6, y0 + 3, x1 - 3, y0 + 31)
-    if (not (left <= roi[0] < roi[2] <= right + 3 and
-             top - 10 <= roi[1] < roi[3] <= top + 38) or
-            not (0 <= scan[0] < scan[2] <= 1280 and 0 <= scan[1] < scan[3] <= 720)):
-        return None
-    hsv = cv2.cvtColor(image[scan[1]:scan[3], scan[0]:scan[2]], cv2.COLOR_BGR2HSV)
-    ink = cv2.inRange(hsv, np.array([0, 0, 190]), np.array([180, 95, 255])) > 0
-    ys, xs = np.where(ink)
-    ink_box = ([scan[0] + int(xs.min()), scan[1] + int(ys.min()),
-                scan[0] + int(xs.max()) + 1, scan[1] + int(ys.max()) + 1]
-               if len(xs) else None)
-    covered = (ink_box is not None and len(xs) >= 20 and
-               ink_box[3] - ink_box[1] >= 8 and
-               roi[0] <= ink_box[0] < ink_box[2] <= roi[2] and
-               roi[1] <= ink_box[1] < ink_box[3] <= roi[3])
-    return {"selected_card_bbox": list(scale_box(selected, from_resolution=(1280, 720),
-                                                 to_resolution=baseline_resolution)),
-            "selected_header_roi": list(scale_box(roi, from_resolution=(1280, 720),
-                                                  to_resolution=baseline_resolution)),
-            "selected_header_roi_at_1280x720": list(roi),
-            "header_ink_coverage": {"scan_bbox_at_1280x720": list(scan),
-                                    "ink_bbox_at_1280x720": ink_box,
-                                    "ink_pixels": int(len(xs)), "complete": bool(covered)}}
-
-
 class BattleObserver:
     def __init__(self, recognizer):
         self.recognizer = recognizer
         self.anchors = {}
         self.cards = {}
-        self.last_count_diagnostic = None
 
     def remember(self, snapshot):
         if snapshot.scene not in {"enemy_village", "battle"} or snapshot.confidence < .8:
@@ -497,7 +319,6 @@ class BattleObserver:
         return None
 
     def count(self, path, image, slot):
-        self.last_count_diagnostic = None
         saved = self.cards.get(round(slot["point"][0]))
         if saved is None:
             return None
@@ -545,15 +366,8 @@ class BattleObserver:
                     and max(.9, self.recognizer.ocr_config.confidence_threshold) <= items[0].confidence <= 1
                     and re.fullmatch(r"[xX×]\s*(\d+)", items[0].text.strip()))
 
-        selected = _selected_count_header(
-            path, image, (left, top, right, bottom),
-            client_version=self.recognizer.client_version,
-            baseline_resolution=self.recognizer.baseline_resolution)
-        if selected is not None:
-            diagnostic = {**selected, "count_reads": []}
-            self.last_count_diagnostic = diagnostic
         if len(numeric_evidence) > 1:
-            diagnostic = self.last_count_diagnostic or {"count_reads": []}
+            diagnostic = {"count_reads": []}
             diagnostic["count_reads"].append({
                 "method": "fast_header_line",
                 "roi": list(scale_box(roi, from_resolution=(1280, 720),
@@ -565,54 +379,6 @@ class BattleObserver:
             return {"reason": "strong_count_conflict", "counts": sorted(numeric_evidence),
                     "frame": str(path), "slot_bbox": list(slot["bbox"]),
                     "count_diagnostic": diagnostic}
-        if selected is not None:
-            if selected["header_ink_coverage"]["complete"]:
-                selected_roi = tuple(selected["selected_header_roi_at_1280x720"])
-                a, b, c, d = scale_box(selected_roi, from_resolution=(1280, 720),
-                                       to_resolution=(width, height))
-                selected_crop = source[b:d, a:c]
-                views = (("fast_header_line", roi, reads),
-                         ("fast_header_threshold_line", roi,
-                          reader(cv2.threshold(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY),
-                                               120, 255, cv2.THRESH_BINARY)[1])),
-                         ("fast_selected_header_line", selected_roi, reader(selected_crop)),
-                         ("fast_selected_header_threshold_line", selected_roi,
-                          reader(cv2.threshold(cv2.cvtColor(selected_crop, cv2.COLOR_BGR2GRAY),
-                                               120, 255, cv2.THRESH_BINARY)[1])))
-                proofs = []
-                all_strong = set()
-                for method, proof_roi, results in views:
-                    all_strong.update(strong_counts(results))
-                    diagnostic["count_reads"].append({
-                        "method": method,
-                        "roi": list(scale_box(proof_roi, from_resolution=(1280, 720),
-                                              to_resolution=self.recognizer.baseline_resolution)),
-                        "roi_at_1280x720": list(proof_roi),
-                        "readings": [{"text": item.text, "confidence": item.confidence}
-                                     for item in results]})
-                    match = valid(results)
-                    if match:
-                        proofs.append((results[0].confidence, method, proof_roi,
-                                       results[0], int(match[1])))
-                diagnostic["strong_counts"] = sorted(all_strong)
-                if len(all_strong) > 1:
-                    return {"reason": "strong_count_conflict", "counts": sorted(all_strong),
-                            "frame": str(path), "slot_bbox": list(slot["bbox"]),
-                            "selected_header_evidence": diagnostic}
-                if proofs:
-                    confidence, method, proof_roi, item, count = max(proofs)
-                    baseline_roi = scale_box(proof_roi, from_resolution=(1280, 720),
-                                             to_resolution=self.recognizer.baseline_resolution)
-                    return {"count": count, "confidence": confidence,
-                            "frame": str(path), "slot_bbox": list(slot["bbox"]),
-                            "roi": list(baseline_roi),
-                            "readings": [{**asdict(item), "bbox": list(baseline_roi),
-                                          "source": method}],
-                            "portrait_score": score, "portrait_scale": scale,
-                            "portrait_source": "current_frame_saved_battle_portrait",
-                            "selected_header_evidence": diagnostic}
-                return None
-
         match = valid(reads)
         method = "fast_header_line"
         if not match:
@@ -622,7 +388,7 @@ class BattleObserver:
             if len(numeric_evidence) > 1:
                 baseline_roi = scale_box(roi, from_resolution=(1280, 720),
                                          to_resolution=self.recognizer.baseline_resolution)
-                diagnostic = dict(self.last_count_diagnostic or {})
+                diagnostic = {}
                 diagnostic.update({"strong_counts": sorted(numeric_evidence),
                                    "count_reads": [
                                        {"method": name, "roi": list(baseline_roi),
@@ -645,9 +411,7 @@ class BattleObserver:
                 "frame": str(path), "slot_bbox": list(slot["bbox"]), "roi": list(baseline_roi),
                 "readings": [{**asdict(reads[0]), "bbox": list(baseline_roi), "source": method}],
                 "portrait_score": score, "portrait_scale": scale,
-                "portrait_source": "current_frame_saved_battle_portrait",
-                **({"selected_header_evidence": self.last_count_diagnostic}
-                   if selected is not None else {})}
+                "portrait_source": "current_frame_saved_battle_portrait"}
 
     @staticmethod
     def modal_visible(image):
@@ -670,15 +434,12 @@ class BattleObserver:
 
         cloud = measure_cloud_cover(path)
         modal = self.modal_visible(image)
-        guarded = (None if cloud["obscured"] or modal or
-                   purpose == "line_boundary_wait" and self.recognizer.client_version != "18.647.2"
+        guarded = (None if cloud["obscured"] or modal
                    else self.guard(image, timer_text=True) if purpose == "battle_hud" and
                    getattr(self.recognizer, "live_timeline", False) is True else self.guard(image))
         guarded_at = time.monotonic()
         reading = None
-        self.last_count_diagnostic = None
-        selection_wait = purpose == "mixed_selection_wait"
-        if guarded is not None and purpose in {"troop_count", "mixed_selection_wait"} and slot is not None:
+        if guarded is not None and purpose == "troop_count" and slot is not None:
             reading = self.count(path, image, slot)
         count_at = time.monotonic()
         timings = {"prepare": decoded - started, "guard": guarded_at - decoded,
@@ -696,51 +457,8 @@ class BattleObserver:
                 "deployment_count_reads": [reading], "buttons": [], "ocr": [],
                 "battle": {"slots": []}, "matched_reasons": ["strong_count_conflict"],
             })
-        if selection_wait and reading is not None and (
-                not isinstance(reading, dict) or type(reading.get("count")) is not int or
-                reading["count"] < 0 or
-                type(reading.get("confidence")) not in (int, float) or
-                not math.isfinite(reading["confidence"]) or reading["confidence"] < .9 or
-                not isinstance(reading.get("readings"), list) or not reading["readings"]):
-            return SceneSnapshot("unknown", 0.0, path, {
-                "recognition_scope": purpose, "fast_fallback": False,
-                "recognition_seconds": time.monotonic() - started,
-                "recognition_timings_sec": timings,
-                "source_resolution": [width, height],
-                "baseline_resolution": list(self.recognizer.baseline_resolution),
-                "buttons": [], "ocr": [], "battle": {"slots": []},
-                "matched_reasons": ["mixed_selection_invalid_count"],
-            })
-        if selection_wait and (guarded is None or slot is None):
-            return SceneSnapshot("unknown", 0.0, path, {
-                "recognition_scope": purpose, "fast_fallback": False,
-                "recognition_seconds": time.monotonic() - started,
-                "recognition_timings_sec": timings,
-                "source_resolution": [width, height],
-                "baseline_resolution": list(self.recognizer.baseline_resolution),
-                "cloud_cover": cloud, "modal_visible": modal,
-                "buttons": [], "ocr": [], "battle": {"slots": []},
-                "matched_reasons": ["mixed_selection_guard_unverified"],
-            })
-        if purpose == "line_boundary_wait" and (
-                guarded is None or guarded[0] != "enemy_village"):
-            # A boundary miss is retryable only after the current preview HUD
-            # has been proved. Never turn an ambiguous frame into a no-line
-            # decision by falling back to full OCR or reusing an older scene.
-            return SceneSnapshot("unknown", 0.0, path, {
-                "recognition_scope": purpose, "fast_fallback": False,
-                "recognition_seconds": time.monotonic() - started,
-                "recognition_timings_sec": timings,
-                "source_resolution": [width, height],
-                "baseline_resolution": list(self.recognizer.baseline_resolution),
-                "cloud_cover": cloud, "modal_visible": modal,
-                "buttons": [], "ocr": [], "battle": {"slots": []},
-                "matched_reasons": ["line_boundary_hud_unverified"],
-            })
         if guarded is None or (purpose == "troop_count" and reading is None):
             snapshot = self.recognizer.recognize(path)
-            if self.last_count_diagnostic is not None:
-                snapshot.observations["deployment_count_diagnostic"] = self.last_count_diagnostic
             if modal and snapshot.scene in {"battle", "enemy_village"}:
                 snapshot = SceneSnapshot("unknown", 0.0, path,
                                          {**snapshot.observations, "buttons": [], "modal_visible": True})
@@ -760,13 +478,7 @@ class BattleObserver:
             "buttons": [], "ocr": [], "battle": {"slots": []},
             "matched_reasons": ["two_current_hud_anchors"],
         })
-        if selection_wait and reading is None:
-            # This frame proves only the scene guard. It is not a count, a
-            # selected card, or permission to issue any input.
-            snapshot.observations["deployment_count_pending"] = {
-                "frame": str(path), "slot_bbox": list(slot["bbox"]),
-                "purpose": purpose, "reason": "current_frame_count_unavailable"}
-            return snapshot
+
         if reading is not None:
             snapshot.observations["deployment_count_reads"] = [reading]
             snapshot.observations["ocr"] = reading["readings"]

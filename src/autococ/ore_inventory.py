@@ -1,4 +1,4 @@
-"""Read the three ores on the verified 18.647.2 and 19.32.21 equipment pages.
+"""Read the three ores on the verified 19.32.21 equipment page.
 
 This module does not navigate to the blacksmith or establish a reward delta.
 Recognition is read-only; the optional close helper acts only on a current,
@@ -23,8 +23,7 @@ from .errors import FlowError
 from .home_evidence import home_navigation_verified
 
 
-CLIENT_VERSION = "18.647.2"
-EQUIPMENT_VERSIONS = (CLIENT_VERSION, "19.32.21")
+CLIENT_VERSION = "19.32.21"
 BASELINE = (1280, 720)
 _TEMPLATES = Path(__file__).resolve().parents[2] / "assets" / "templates"
 _ANCHORS = {
@@ -70,7 +69,7 @@ def _visual_evidence(image: np.ndarray, name: str, roi: tuple[int, int, int, int
     score = float(cv2.matchTemplate(crop, template, cv2.TM_CCOEFF_NORMED)[0, 0])
     # Normalized correlation alone is invariant to global dimming: a modal
     # overlay can leave all four icon shapes and stale OCR visible behind it.
-    # Both saved 18.647.2 samples have 0.0 MAD/mean delta for these exact ROIs;
+    # Both saved equipment samples have 0.0 MAD/mean delta for these exact ROIs;
     # the reproduced 65% brightness overlay has 29-43 on each ROI.
     mad = float(np.mean(np.abs(crop.astype(np.float32) - template.astype(np.float32))))
     mean_delta = abs(float(np.mean(crop)) - float(np.mean(template)))
@@ -184,7 +183,7 @@ def observe_ore_inventory(frame_path: str | Path, ocr: list[dict], *,
     None means the surface or a number is ambiguous. No value is inferred from
     another frame or from the event reward amount.
     """
-    if (client_version not in EQUIPMENT_VERSIONS or
+    if (client_version != CLIENT_VERSION or
             not isinstance(baseline_resolution, (list, tuple)) or tuple(baseline_resolution) != BASELINE):
         return None
     if not isinstance(ocr, list) or any(not isinstance(item, dict) for item in ocr):
@@ -305,7 +304,7 @@ def verify_stable_ore_inventory(first: dict, second: dict, *, max_gap_sec: float
             or not 0 < max_gap_sec <= 30):
         return None
     if any(item.get("surface") != "hero_equipment_ore_inventory" or
-           item.get("client_version") not in EQUIPMENT_VERSIONS or
+           item.get("client_version") != CLIENT_VERSION or
            item.get("client_version") != first.get("client_version") or
            not isinstance(item.get("frame"), str) or not item["frame"] or
            not isinstance(item.get("frame_sha256"), str) or
@@ -349,8 +348,8 @@ def close_ore_inventory(session, snapshot, *, timeout_sec: float = 15) -> dict:
     if type(timeout_sec) not in (int, float) or not 0 < timeout_sec <= 30:
         raise ValueError("Invalid ore-inventory close timeout")
     end = min(time.monotonic() + timeout_sec, session.deadline, session.task_deadline)
-    if (session.client_version not in EQUIPMENT_VERSIONS or
-            (session.client_version == "19.32.21" and getattr(session, "client_version_code", None) != 190032022) or
+    if (session.client_version != CLIENT_VERSION or
+            getattr(session, "client_version_code", None) != 190032022 or
             tuple(session.config.game.baseline_resolution) != BASELINE):
         raise FlowError("Unsupported hero-equipment page version")
     session.check_deadline()

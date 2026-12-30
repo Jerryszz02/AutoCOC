@@ -1,4 +1,4 @@
-"""Desktop plans. Preserve CLI routines verbatim and bind UI-only choices to each copy."""
+"""Desktop plans. Store a validated routine with its desktop settings and checksum."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
@@ -6,13 +6,12 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import shutil
 from uuid import uuid4
 
-from .desktop import load_options, settings_path
+from .desktop import RunOptions
 from .errors import ConfigError
-from .plans import load_library, NAMES, target_text
-from .routine_config import (BATTLE_KINDS, GoalConfig, ResourceFilter, RoutineConfig, TaskSpec,
+from .plans import NAMES, target_text
+from .routine_config import (BATTLE_KINDS, GoalConfig, RoutineConfig, TaskSpec,
                              routine_from_dict, routine_to_dict)
 from .single_round import PRICE, template
 
@@ -44,7 +43,6 @@ def save_json(path, payload, *, exclusive=False):
 class Preferences:
     emulator: bool = True
     game: bool = True
-    fixed: tuple[str, ...] = ()
     # The inner event_line plan always remains one search / one battle.
     farm: tuple[str, ...] = ()
     any_full: bool = False
@@ -56,11 +54,9 @@ class Preferences:
     def validate(self, plan):
         if not all(type(v) is bool for v in (self.emulator, self.game, self.any_full, self.free_only)):
             raise ConfigError("无效的启动或执行开关")
-        if not all(isinstance(v, tuple) and len(v) == len(set(v)) for v in (self.fixed, self.farm)):
-            raise ConfigError("重复或无效的任务设置")
-        permitted = {t.id for t in plan.tasks if t.kind == "resources" and t.strategy == "edrag_hybrid"}
-        if set(self.fixed) - permitted or set(self.farm) - NAMES.keys():
-            raise ConfigError("固定计划或赠兵目标与任务不匹配")
+        if (not isinstance(self.farm, tuple) or len(set(self.farm)) != len(self.farm)
+                or set(self.farm) - NAMES.keys()):
+            raise ConfigError("重复或无效的赠兵补库设置")
         if self.pause_after and not any(t.id == self.pause_after and t.kind in ("collect", "request", "train")
                                         for t in plan.tasks):
             raise ConfigError("续办位置不匹配")
@@ -76,7 +72,7 @@ class Preferences:
 
 
 def enabled(plan):
-    return tuple(t for t in plan.tasks if t.enabled and t.kind != "donate")
+    return tuple(t for t in plan.tasks if t.enabled)
 
 
 def goal_key(t):
@@ -99,32 +95,31 @@ def short_goal(t):
         return target_text(t).split(" · ")[0] if t.games_mode != "continuous" else (
             f"竞赛 {t.personal_target} 分" if t.personal_target else "竞赛个人满分")
     if t.kind == "event":
-        if t.event_track:
-            return f"战场寻宝{t.goal.target}个"
-        return f"活动 {t.goal.target or '指定档位'}"
+        return f"战场寻宝{t.goal.target}个"
     return {"collect": "收集资源", "request": "免费求援", "train": "检查军队",
-            "donate": "捐兵已暂停", "ore_inventory": "读取矿石", "event_reward": "领取免费奖励"}[t.kind]
+            "ore_inventory": "读取矿石"}[t.kind]
 
 
 def new_task(kind, *, task_id=None):
     uid = task_id or "task_" + uuid4().hex[:12]
     if kind == "gift":
         return TaskSpec(uid, "resources", strategy="event_line", goal=GoalConfig(battles=1),
-                        resource_filter=ResourceFilter(enabled=False), max_battles=1, max_searches=1,
+                        max_battles=1, max_searches=1,
                         max_duration_sec=800)
     if kind == "resources":
-        return TaskSpec(uid, kind, max_searches=2, goal=GoalConfig(battles=3))
+        return TaskSpec(uid, kind, strategy="edrag_hybrid", max_searches=2, goal=GoalConfig(battles=3))
     if kind == "clan_games":
         return TaskSpec(uid, kind, games_mode="read_only", max_searches=2, max_challenges=10)
     if kind == "event":
-        return TaskSpec(uid, kind, max_searches=2, goal=GoalConfig(target=1000))
-    return TaskSpec(uid, kind, free_reward_target="shiny" if kind == "event_reward" else "")
+        return TaskSpec(uid, kind, strategy="edrag_hybrid", event_track="battle_treasure",
+                        max_searches=2, goal=GoalConfig(target=10))
+    return TaskSpec(uid, kind)
 
 
 def defaults():
-    collect, request, train, battle, reward = (new_task(k, task_id=k) for k in
-                                             ("collect", "request", "train", "resources", "event_reward"))
-    sample = RoutineConfig((collect, request, replace(train, enabled=False), battle, replace(reward, enabled=False)),
+    collect, request, train, battle = (new_task(k, task_id=k) for k in
+                                       ("collect", "request", "train", "resources"))
+    sample = RoutineConfig((collect, request, replace(train, enabled=False), battle),
                            name="日常方案", max_searches=6, max_gold=10800, max_duration_sec=1800)
     farm = replace(battle, max_battles=3, goal=GoalConfig(full_resources=("gold", "elixir")))
     morning = RoutineConfig((collect, request), name="早间收集")
@@ -156,10 +151,18 @@ def searches(plan, pref, max_runs=None):
 def model_summary(plan, pref, ai, recovery):
     from decimal import Decimal
     from .deepseek_client import RESERVE_CNY
-    needs = recovery or any(t.games_mode != "read_only" and (t.strategy == "edrag_hybrid" or t.games_mode)
-                            for t in enabled(plan))
-    if not needs or pref.free_only:
+    active = enabled(plan)
+    battle = any(t.strategy == "edrag_hybrid" for t in active)
+    if pref.free_only or not (battle or recovery):
         return "关闭"
+    if battle and not ai.battle_enabled:
+        return "战斗未启用"
+    if battle and not ai.strict_scout_names:
+        return "严格遮挡未启用"
+    if not ai.activity_enabled and any(t.games_mode in ("current", "accept_one", "continuous") for t in active):
+        return "竞赛识别未启用"
+    if not os.environ.get(ai.api_key_env):
+        return f"未配置环境变量 {ai.api_key_env}"
     count = min(ai.max_requests, int(Decimal(str(ai.max_cost_cny)) / RESERVE_CNY))
     return f"最多 {count} 次 / {count * RESERVE_CNY:.2f} 元"
 
@@ -179,8 +182,7 @@ def issues(plan, pref, max_runs=None):
             required += t.goal.battles
             if t.goal.battles > t.max_battles:
                 problems.append(f"{t.id} 目标超过单项场数上限")
-        if pref.free_only and (t.goal.battles or (t.kind == "event" and not t.event_track)
-                               or t.games_mode not in ("", "read_only")):
+        if pref.free_only and (t.goal.battles or t.games_mode not in ("", "read_only")):
             problems.append("免费检查禁止指定场数、接取和活动战斗")
         if t.strategy == "event_line" and (pref.pause_after or pref.free_only):
             problems.append("赠兵仅支持独立单场或限额补库")
@@ -204,46 +206,80 @@ def unpacked(item):
     if item["sha256"] != digest(values):
         raise ConfigError("方案与启动设置摘要冲突")
     settings = dict(values["settings"])
-    for key in ("fixed", "farm"):
-        if not isinstance(settings[key], list):
-            raise ConfigError("无效的附加设置")
-        settings[key] = tuple(settings[key])
+    if not isinstance(settings.get("farm"), list):
+        raise ConfigError("无效的附加设置")
+    settings["farm"] = tuple(settings["farm"])
     plan, pref = routine_from_dict(values["plan"]), Preferences(**settings)
     if packed(plan, pref) != item:
         raise ConfigError("方案含未知字段")
     return plan, pref
 
 
+def read_desktop_plans(path):
+    """Validate a saved library before showing names. No settings or files are changed."""
+    doc = json.loads(path.read_bytes())
+    if (not isinstance(doc, dict) or doc.get("version") != 1 or not isinstance(doc.get("plans"), dict)
+            or doc.get("current") not in doc["plans"]
+            or doc.get("digest") != digest({k: v for k, v in doc.items() if k != "digest"})):
+        raise ConfigError("方案版本未知或文件损坏")
+    return doc
+
+
+def import_desktop_plan(document, name):
+    """Accept only plans that already selected fixed planning, maintenance, or a dedicated gift."""
+    item = document["plans"][name]
+    if "fixed" not in item["settings"]:
+        plan, pref = unpacked(item)
+    else:
+        source = {k: item[k] for k in ("plan", "settings")}
+        if item.get("sha256") != digest(source):
+            raise ConfigError("方案与启动设置摘要冲突")
+        settings = dict(item["settings"])
+        fixed = settings.pop("fixed")
+        raw = dict(item["plan"])
+        # Previous defaults included unavailable tasks. Disabled placeholders
+        # have no execution effect and must never become newly enabled actions.
+        raw["tasks"] = [row for row in raw["tasks"]
+                        if row.get("enabled") is not False or row["kind"] not in ("event_reward", "donate")]
+        if not isinstance(fixed, list) or sorted(fixed) != sorted(
+                row["id"] for row in raw["tasks"] if row.get("strategy") == "edrag_hybrid"):
+            raise ConfigError("原方案未明确选择 DeepSeek 战前固定计划，请重新设置")
+        plan = routine_from_dict(raw)
+        if not isinstance(settings.get("farm"), list):
+            raise ConfigError("无效的附加设置")
+        settings["farm"] = tuple(settings["farm"])
+        pref = Preferences(**settings)
+        pref.validate(plan)
+    if plan.name != name:
+        raise ConfigError("方案名称不匹配")
+    return plan, pref
+
+
 class Library:
-    """One atomic document for all plans. The migration marker prevents silent downgrade."""
+    """Keep paid plans separate. Existing local-only plans never gain model access on upgrade."""
     def __init__(self, base):
         self.base = base
-        self.path = base.source_path.with_suffix(".tasks.desktop.json")
-        self.marker = base.source_path.with_suffix(".migrated.desktop.json")
-        self.old = (settings_path(base.source_path), base.source_path.with_suffix(".plans.desktop.json"))
-        self.options = load_options(self.old[0], base)
+        self.path = base.source_path.with_suffix(".deepseek.tasks.desktop.json")
+        self.marker = base.source_path.with_suffix(".deepseek.migrated.desktop.json")
+        self.options = RunOptions.from_config(base)
         self.revision = None
         self.plans = {}
+        self.previous_library = base.source_path.with_suffix(".tasks.desktop.json").is_file()
         if self.path.exists() or self.marker.exists():
             self.read()
             return
-        old = load_library(self.old[1])
-        for p in defaults():
-            self.plans[p.name] = (p, Preferences(emulator=p.name in ("日常方案", "活动赠兵一字划")))
+        for plan in defaults():
+            self.plans[plan.name] = (plan, Preferences(emulator=plan.name in ("日常方案", "活动赠兵一字划")))
         self.current = next(iter(self.plans))
-        if self.options.routine:
-            self.current = self.options.routine.name
-            old[self.current] = self.options.routine
-        for name, plan in old.items():
-            self.plans[name] = (plan, Preferences(emulator=False, game=not any(
-                t.strategy == "event_line" for t in enabled(plan))))
+        if base.routine:
+            self.current = base.routine.name
+            self.plans[self.current] = (base.routine, Preferences())
 
     def read(self):
         if not self.path.is_file() or not self.marker.is_file():
             raise ConfigError("方案迁移未完成或附加文件丢失，请恢复一致备份")
-        doc = json.loads(self.path.read_bytes())
-        if (json.loads(self.marker.read_bytes()) != {"version": 1} or doc.get("version") != 1
-                or doc.get("digest") != digest({k: v for k, v in doc.items() if k != "digest"})):
+        doc = read_desktop_plans(self.path)
+        if json.loads(self.marker.read_bytes()) != {"version": 1}:
             raise ConfigError("方案版本未知或文件损坏，禁止实机")
         self.plans = {k: unpacked(v) for k, v in doc["plans"].items()}
         self.current = doc["current"]
@@ -276,10 +312,6 @@ class Library:
         with plan_lock():
             self.check()
             if self.revision is None:
-                for path in self.old:
-                    backup = path.with_suffix(".before-task-ui.desktop.json")
-                    if path.is_file() and not backup.exists():
-                        shutil.copy2(path, backup)
                 save_json(self.marker, {"version": 1}, exclusive=True)
             else:
                 save_json(self.path.with_suffix(".previous.desktop.json"), json.loads(self.path.read_bytes()))

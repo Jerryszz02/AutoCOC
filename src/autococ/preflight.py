@@ -13,7 +13,7 @@ from .config import ProfileConfig
 from .deepseek_client import RESERVE_CNY
 from .errors import AutoCOCError, FlowError
 from .reporting import capture_run_provenance
-from .routine_config import routine_to_dict
+from .routine_config import BATTLE_KINDS, routine_to_dict
 
 ROOT = Path(__file__).resolve().parents[2]
 MIN_FREE = 512 * 1024 * 1024
@@ -31,16 +31,13 @@ def storage(directory):
     return free
 
 
-def offline(config, profile="core-loop"):
-    from .plans import supports_hybrid_battle
+def offline(config, profile="daily", *, free_only=False):
     from .daily import validate_routine_files
     from .single_round import PRICE, prepare_queue
     blockers = []
     if config.routine:
         try:
-            # Preserve legacy offline previews, but also report whether the
-            # guarded live queue can represent the current editor contents.
-            config = prepare_queue(config)
+            config = prepare_queue(config, free_only=free_only)
             validate_routine_files(config, config.routine)
         except (AutoCOCError, OSError, ValueError) as exc:
             blockers.append("实机队列校验失败 " + type(exc).__name__)
@@ -51,7 +48,7 @@ def offline(config, profile="core-loop"):
         profile = "daily"
     if profile not in config.profiles:
         blockers.append("指定运行方案不存在")
-        profile = next(iter(config.profiles))
+        config = replace(config, profiles={profile: ProfileConfig(())})
     info = capture_run_provenance(config, profile)
     if not info["tasks"] or config.routine and not tasks:
         blockers.append("没有启用任务")
@@ -83,10 +80,10 @@ def offline(config, profile="core-loop"):
     if pending.exists():
         blockers.append("存在未核清的操作")
     ai = config.hybrid_ai
-    paid = [t for t in tasks if supports_hybrid_battle(t)]
+    paid = [t for t in tasks if not free_only and t.kind in BATTLE_KINDS and t.games_mode != "read_only"]
     needs_battle = any(t.strategy == "edrag_hybrid" for t in paid)
     needs_activity = any(t.games_mode in ("current", "accept_one", "continuous") for t in tasks)
-    needs_key = needs_battle or needs_activity or ai.activity_enabled and any(t.games_mode for t in tasks)
+    needs_key = needs_battle or needs_activity
     if needs_battle and not ai.battle_enabled or needs_activity and not ai.activity_enabled:
         blockers.append("方案所需模型未启用")
     if needs_key and ai.api_key_env not in os.environ:
@@ -130,14 +127,8 @@ def offline(config, profile="core-loop"):
                 device_checked=False)
 
 
-def notice(result):
-    detail = "、".join(result["blockers"]) or "离线依赖已核对，设备待核验"
-    return (f"运行前检查  {result['source']} @ {str(result['revision'])[:10]}  {detail}  "
-            f"首个可能付费的任务 {result['first_paid_task'] or '无队列搜敌'}")
-
-
-def record(config, profile):
-    result = offline(config, profile)
+def record(config, profile, *, free_only=False):
+    result = offline(config, profile, free_only=free_only)
     if result["free_bytes"] is not None:
         from uuid import uuid4
         with (config.runtime.report_dir/f"preflight-{uuid4().hex}.json").open("x", encoding="utf8") as stream:

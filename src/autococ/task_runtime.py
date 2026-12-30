@@ -21,7 +21,7 @@ from .preflight import record
 from .queue_lock import live_guard
 from .reporting import RunStats, TaskResult, summarize_run, write_report
 from .routine_config import GoalConfig
-from .single_round import SingleRunner, PRICE, prepare_queue, preset
+from .single_round import SingleRunner, PRICE, prepare_queue
 from .task_ledger import Allowance, Checkpoint, OfflineAllowance, balance, file_hash, search_ledger
 from .task_plans import Preferences, digest, enabled, issues, packed, searches
 from .task_startup import Startup, SERIAL, account_reference, available, awake, check_maa
@@ -32,7 +32,6 @@ class Job:
     config: AppConfig
     pref: Preferences
     snapshot: dict
-    combo: bool = False
     consent: bool = False
     recovery: bool = False
     resume: bool = False
@@ -44,15 +43,10 @@ class Job:
 
     @property
     def battle_cap(self):
-        if self.combo:
-            from .combo import MAX_BATTLES
-            return MAX_BATTLES
         return self.config.stop.max_runs
 
     def queue_config(self, config):
-        if tuple(t.kind for t in enabled(config.routine)) == ("ore_inventory",):
-            return replace(preset(config), routine=config.routine, stop=config.stop)
-        prepared = prepare_queue(config)
+        prepared = prepare_queue(config, free_only=self.pref.free_only)
         return replace(prepared, stop=replace(prepared.stop, max_runs=self.battle_cap))
 
     def check(self):
@@ -61,10 +55,6 @@ class Job:
         if blockers:
             raise ConfigError("，".join(blockers))
         tasks = enabled(plan)
-        if self.combo:
-            from .combo import combo_plan
-            if plan != combo_plan() or self.pref != Preferences(False, False) or self.recovery:
-                raise ConfigError("组合验收仅支持原固定方案，复用前台游戏，不调用模型")
         if any(t.strategy == "event_line" for t in tasks) and self.recovery:
             raise ConfigError("活动赠兵禁止外发，请关闭异常恢复")
         if self.pref.free_only and self.recovery:
@@ -91,27 +81,26 @@ class Job:
         tasks = enabled(config.routine)
         ai = config.hybrid_ai
         if not config.runtime.dry_run:
-            if any(t.event_track for t in tasks) and (self.recovery or self.pref.fixed or any(
-                    t.strategy == "edrag_hybrid" or t.games_mode for t in tasks)):
-                raise ConfigError("战场寻宝使用本地单边投放，请关闭在线规划、竞赛和异常恢复")
-            for i, t in enumerate(tasks, 1):
+            if any(t.event_track for t in tasks) and self.recovery:
+                raise ConfigError("战场寻宝不支持异常恢复")
+            for t in tasks:
                 if t.kind == "ore_inventory" and (
                         len(tasks) != 1 or self.recovery or self.pref.pause_after or self.pref.farm
                         or config.routine.maintenance_interval_sec):
                     raise ConfigError("读取矿石请单独运行，并关闭异常恢复和周期维护，整轮未启动")
-                if (t.kind in ("event", "event_reward") and not t.event_track) or (
-                        t.kind == "clan_games" and not t.games_mode):
-                    raise ConfigError(f"第 {i} 项依赖旧活动适配，尚未核验 19.32.21，整轮未启动")
                 if t.games_mode in ("accept_one", "continuous") and not self.consent:
                     raise ConfigError("本轮未明确同意竞赛首次接取和参赛归属")
-            if any(t.strategy == "edrag_hybrid" and t.games_mode != "read_only" for t in tasks):
-                if not ai.strict_scout_names:
-                    raise ConfigError("需要在配置中启用严格遮挡")
-            if self.pref.free_only and any(t.strategy == "edrag_hybrid" for t in tasks):
-                raise ConfigError("免费检查不能使用模型打法")
-        if self.pref.free_only or self.combo or not any(t.games_mode != "read_only" and
-                (t.games_mode or t.strategy == "edrag_hybrid") for t in tasks):
-            config = replace(config, hybrid_ai=replace(ai, activity_enabled=False, battle_enabled=False))
+        needs_battle = not self.pref.free_only and any(t.strategy == "edrag_hybrid" for t in tasks)
+        needs_activity = any(t.games_mode in ("current", "accept_one", "continuous") for t in tasks)
+        if not config.runtime.dry_run and needs_battle:
+            if not ai.battle_enabled or not ai.strict_scout_names:
+                raise ConfigError("DeepSeek 实机战斗需在基础配置 [hybrid_ai] 中设置 "
+                                  "battle_enabled = true 和 strict_scout_names = true")
+        if not config.runtime.dry_run and needs_activity and not ai.activity_enabled:
+            raise ConfigError("DeepSeek 竞赛识别需在基础配置 [hybrid_ai] 中设置 activity_enabled = true")
+        # Never inherit permission to contact a model for a free or read-only run.
+        config = replace(config, hybrid_ai=replace(ai, battle_enabled=needs_battle and ai.battle_enabled,
+                                                  activity_enabled=needs_activity and ai.activity_enabled))
         if not config.runtime.dry_run:
             config = self.queue_config(config)
             if "single" not in config.profiles:
@@ -130,17 +119,13 @@ def freeze(path, options, plan, pref, *, live=False, **kwargs):
 
 
 def executor(task, pref):
-    if task.id in pref.fixed:
-        if task.strategy != "edrag_hybrid" or task.kind != "resources":
-            raise ConfigError("固定计划绑定不匹配")
-        return "live_battle"
-    if task.strategy == "edrag_hybrid":
-        return "hybrid_battle"
     if task.strategy == "event_line":
         return "event_line"
-    if task.event_track:
-        return "battle_treasure_single_edge"
-    return "single_edge" if task.kind == "resources" else task.kind
+    if task.kind in ("resources", "clan_games", "event") and task.games_mode != "read_only":
+        if task.strategy != "edrag_hybrid":
+            raise ConfigError("当前战斗任务只支持 DeepSeek 战前固定计划")
+        return "check_only" if pref.free_only else "live_battle"
+    return task.kind
 
 
 def verify_child(stats, folder, expected):
@@ -170,7 +155,7 @@ def verify_child(stats, folder, expected):
 def performance_scope():
     """Use the measured OCR setup when supported. Restore this process on every exit."""
     from .campaign_cpu import performance_cores
-    from .hybrid_acceptance import Refused
+    from .errors import Refused
     with ExitStack() as stack:
         try:
             stack.enter_context(performance_cores())
@@ -202,14 +187,14 @@ class DesktopRun:
                             log=self.check.get("desktop_log"),
                             previous=list(self.verified_segments),
                             revision=self.check["revision"], source=self.check["fingerprint"],
-                            started=time.time(), steps=[], goals=[], combo=self.job.combo,
+                            started=time.time(), steps=[], goals=[],
                             resume=self.job.resume, external=self.job.recovery,
                             free_overflow=self.job.free_overflow is True,
                             battle_cap=self.job.battle_cap,
                             search_cap=searches(self.job.config.routine, self.pref, self.job.battle_cap))
 
     def connect(self, config, adb, serial, directory, **kwargs):
-        from .live_acceptance import connect
+        from .live_session import connect
         if self.stop.is_set():
             raise StopRequested()
         if self.step == 1:
@@ -242,7 +227,7 @@ class DesktopRun:
     def begin(self, session, task, stats):
         session.pending.check()
         identity = executor(task, self.pref)
-        session.live_timeline = identity != "hybrid_battle"
+        session.live_timeline = True
         session.recognizer.live_timeline = session.live_timeline
         if self.receipt['search_cap'] == 0:
             session.searches_left = 0
@@ -288,9 +273,6 @@ class DesktopRun:
             self.receipt["performance_cores"] = optimized
             if self.stop.is_set():
                 raise StopRequested()
-            if self.job.combo:
-                from .combo import check_window
-                check_window(datetime.now())
             available(datetime.now(), self.job.duration)
             check_maa()
             if (folder / "STOP").exists():
@@ -316,16 +298,12 @@ class DesktopRun:
                                            balance(ai.api_key_env))
             if checkpoint and not self.job.resume:
                 checkpoint.write("started")
-            from .combo import ComboRunner
-            cls = ComboRunner if self.job.combo else SingleRunner
             while True:
                 if self.stop.is_set():
                     raise StopRequested()
                 self.receipt.update(binding=binding, performance_cores=optimized)
-                runner = cls(config, None, SERIAL, logger=logger, progress=self.notify, stop_event=self.stop,
-                             recovery=self.job.recovery)
-                if self.job.combo:
-                    runner.validate_plan(config.routine)
+                runner = SingleRunner(config, None, SERIAL, logger=logger, progress=self.notify,
+                                      stop_event=self.stop, recovery=self.job.recovery)
                 runner.session_factory = self.connect
                 runner.desktop_run = self
                 if checkpoint and self.job.resume:
@@ -357,34 +335,6 @@ class DesktopRun:
                 self.new_receipt()
 
 
-class ToolsController(DesktopController):
-    """The old read-only tools keep their own live guard and stop event."""
-    @contextmanager
-    def ready(self, seconds):
-        with awake():
-            available(datetime.now(), seconds)
-            check_maa()
-            if self.stop_event.is_set():
-                raise StopRequested()
-            yield
-
-    def _run_picker(self, config_path, output, pages, limit_sec):
-        try:
-            with self.ready(limit_sec):
-                super()._run_picker(config_path, output, pages, limit_sec)
-        except (Exception, StopRequested) as exc:
-            self.events.put(dict(kind="picker_finished", output=str(output),
-                                 result=dict(status="failed", reason=str(exc), output=str(output))))
-
-    def _run_event_check(self, config, adapter_path):
-        try:
-            with self.ready(config.stop.max_duration_sec):
-                super()._run_event_check(config, adapter_path)
-        except (Exception, StopRequested) as exc:
-            self.events.put(dict(kind="event_check_finished", output=str(config.runtime.report_dir),
-                                 result=dict(status="failed", reason=str(exc))))
-
-
 class TaskController(DesktopController):
     def start_job(self, job):
         if self.running:
@@ -406,7 +356,7 @@ class TaskController(DesktopController):
             folder.mkdir(parents=True, exist_ok=True)
             name = f"desktop-{uuid4().hex}.log"
             logger.addHandler(logging.FileHandler(folder / name, encoding="utf8"))
-            check = record(config, "desktop")
+            check = record(config, "desktop", free_only=job.pref.free_only)
             run = DesktopRun(job, {**check, "desktop_log": name}, self.stop_event, self.events.put, started)
             logger.info("方案 %s 模式 %s", job.snapshot["sha256"], "预演" if config.runtime.dry_run else "实机")
             if not config.runtime.dry_run and check["blockers"]:

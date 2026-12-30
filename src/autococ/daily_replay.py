@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import time
 
-from .campaign_frames import RUN
+from .account_guard import RUN
 from .errors import FlowError
 from .local_navigation import Layout, Navigation, Intent, recognize
 from .scene import SceneSnapshot

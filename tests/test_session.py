@@ -12,7 +12,6 @@ from autococ.adb import ADBResult
 from autococ.config import MuMuConfig, load_config
 from autococ.device import DisplayTarget
 from autococ.errors import AdbError, CaptureError, DeviceConnectionError, FlowError, MuMuDisplayUnavailable, StopRequested
-from autococ.evidence import EvidenceBudget
 from autococ.locator import Bounds, LocatorResult
 from autococ.scene import SceneSnapshot
 from autococ.session import GameSession
@@ -107,42 +106,15 @@ class SessionTests(unittest.TestCase):
         return [call for call in self.adb.run.call_args_list
                 if call.args and call.args[0] != ["shell", "dumpsys", "package", self.config.game.package_name]]
 
-    def test_bounded_wait_recycles_only_intermediate_polls_and_retains_result(self):
-        self.session.evidence_budget = EvidenceBudget(self.session.directory / "frames", 300)
-        selected = self.session.observe("selected")
-        scenes = iter(["unknown"] * 30 + ["battle_result"])
-        self.recognizer.recognize.side_effect = lambda path: SceneSnapshot(next(scenes), .95, path)
-        result = self.session.wait_for({"battle_result"}, timeout_sec=20)
-        self.assertTrue(selected.screenshot_path.exists())
-        self.assertTrue(result.screenshot_path.exists())
-        self.assertEqual(len(list((self.session.directory / "frames").glob("*.png"))), 2)
-        self.assertEqual(result.observations["evidence_retention"], "retained")
-        self.assertEqual(self.events()[-1]["kind"], "wait_evidence_retained")
 
-    def test_bounded_wait_stop_preserves_last_poll(self):
-        self.session.evidence_budget = EvidenceBudget(self.session.directory / "frames", 300)
-        self.session.stop_event = Event()
-        def recognize(path):
-            self.session.stop_event.set()
-            return SceneSnapshot("unknown", .95, path)
-        self.recognizer.recognize.side_effect = recognize
-        with self.assertRaises(StopRequested):
-            self.session.wait_for({"battle_result"})
+    def test_account_in_use_interrupts_wait_without_input(self):
+        self.recognizer.recognize.side_effect = lambda path: SceneSnapshot("account_in_use", .95, path)
+        before = self.capture.capture_screenshot_artifact.call_count
+        with self.assertRaisesRegex(FlowError, "account_in_use"):
+            self.session.wait_for({"village"}, timeout_sec=20)
+        self.assertEqual(self.capture.capture_screenshot_artifact.call_count, before + 1)
+        self.assertEqual(self.session.last_snapshot.scene, "account_in_use")
         self.assertTrue(self.session.last_snapshot.screenshot_path.exists())
-        self.assertEqual(self.session.last_snapshot.observations["evidence_retention"], "retained")
-
-    def test_account_in_use_interrupts_both_wait_paths_without_input(self):
-        for bounded in (False, True):
-            with self.subTest(bounded=bounded):
-                self.session.evidence_budget = (EvidenceBudget(self.session.directory / "frames", 300)
-                                                if bounded else None)
-                self.recognizer.recognize.side_effect = lambda path: SceneSnapshot("account_in_use", .95, path)
-                before = self.capture.capture_screenshot_artifact.call_count
-                with self.assertRaisesRegex(FlowError, "account_in_use"):
-                    self.session.wait_for({"village"}, timeout_sec=20)
-                self.assertEqual(self.capture.capture_screenshot_artifact.call_count, before + 1)
-                self.assertEqual(self.session.last_snapshot.scene, "account_in_use")
-                self.assertTrue(self.session.last_snapshot.screenshot_path.exists())
         self.adb.run.assert_not_called()
         self.assertEqual(self.session.action_count, 0)
 
@@ -238,17 +210,6 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(snapshot.observations["observed_at_monotonic"], self.clock.now)
         self.assertIs(self.session.last_snapshot, snapshot)
 
-    def test_line_boundary_wait_uses_new_capture_and_battle_route(self):
-        previous = self.session.observe("line-zoom-verified")
-        self.clock.advance(.1)
-        current = self._boundary_capture_for_enrichment()
-        self.recognizer.recognize_battle.assert_called_once_with(
-            current.screenshot_path, purpose="line_boundary_wait", slot=None, previous=previous)
-        self.recognizer.recognize.assert_called_once()
-        self.assertNotEqual(current.screenshot_path, previous.screenshot_path)
-        self.assertGreater(current.observations["observed_at_monotonic"],
-                           previous.observations["observed_at_monotonic"])
-        self.assertIs(self.session.last_snapshot, current)
 
     def _boundary_capture_for_enrichment(self):
         def capture(path):
@@ -270,136 +231,6 @@ class SessionTests(unittest.TestCase):
             "enemy_village", .95, Path(path), {"battle": {"phase": "scout"}})
         return self.session.observe("line-boundary", purpose="line_boundary_wait")
 
-    def test_enrich_current_boundary_capture_uses_original_pixels_and_time(self):
-        fast = self._boundary_capture_for_enrichment()
-        original = dict(fast.observations)
-        before_captures = self.capture.capture_screenshot_artifact.call_count
-        before_frames = self.session.frame_number
-        self.clock.advance(.4)
-        full = self.session.enrich_current_boundary_capture(fast, expires_at=self.clock.now + 10)
-        self.assertIs(self.session.last_snapshot, full)
-        self.assertIsNot(full, fast)
-        self.assertEqual(full.screenshot_path, fast.screenshot_path)
-        self.assertEqual(self.capture.capture_screenshot_artifact.call_count, before_captures)
-        self.assertEqual(self.session.frame_number, before_frames)
-        self.assertEqual(self.session.action_count, 0)
-        for key in ("observed_at_monotonic", "requested_at_monotonic", "pixels_ready_at_monotonic",
-                    "captured_at_utc", "capture_timestamp_basis", "frame_id"):
-            self.assertEqual(full.observations[key], original[key])
-        self.recognizer.recognize.assert_called_once_with(
-            fast.screenshot_path, captured_at=original["observed_at_monotonic"])
-        events = self.events()
-        self.assertEqual([item["kind"] for item in events],
-                         ["observation", "recognition_enrichment"])
-        self.assertEqual(events[-1]["frame_sha256"], hashlib.sha256(fast.screenshot_path.read_bytes()).hexdigest())
-        self.assertEqual(events[-1]["frame_id"], original["frame_id"])
-        self.assertEqual(events[-1]["observed_at_monotonic"], original["observed_at_monotonic"])
-        with self.assertRaisesRegex(FlowError, "obsolete"):
-            self.session._validate_snapshot(fast)
-        self.session._validate_snapshot(full)
-
-    def test_enrichment_rejects_old_changed_missing_and_input_intervened(self):
-        for change in ("old_object", "new_capture", "same_size_pixel_change", "missing_pixels",
-                       "metadata", "input"):
-            with self.subTest(change=change):
-                fast = self._boundary_capture_for_enrichment()
-                if change == "old_object":
-                    candidate = replace(fast)
-                else:
-                    candidate = fast
-                if change == "new_capture":
-                    self.session.observe("another")
-                elif change == "same_size_pixel_change":
-                    value = fast.screenshot_path.read_bytes()
-                    fast.screenshot_path.write_bytes(value[:-1] + bytes([value[-1] ^ 1]))
-                elif change == "missing_pixels":
-                    fast.screenshot_path.unlink()
-                elif change == "metadata":
-                    fast.observations["frame_id"] = "different"
-                elif change == "input":
-                    self.session.action_count += 1
-                with self.assertRaises(FlowError):
-                    self.session.enrich_current_boundary_capture(candidate, expires_at=self.clock.now + 10)
-                self.assertIsNone(self.session.last_snapshot)
-
-    def test_enrichment_rejects_uncertain_input_even_without_action_count(self):
-        fast = self._boundary_capture_for_enrichment()
-        with patch.object(self.session.context, "tap_xy", side_effect=AdbError("uncertain transport")):
-            with self.assertRaisesRegex(AdbError, "uncertain transport"):
-                self.session.tap(fast, (100, 200), reason="uncertain test input")
-        self.assertEqual(self.session.action_count, 0)
-        with self.assertRaisesRegex(FlowError, "no longer current"):
-            self.session.enrich_current_boundary_capture(fast, expires_at=self.clock.now + 10)
-        self.assertIsNone(self.session.last_snapshot)
-
-    def test_enrichment_rejects_expiry_before_and_after_full_read(self):
-        fast = self._boundary_capture_for_enrichment()
-        with self.assertRaisesRegex(FlowError, "deadline expired"):
-            self.session.enrich_current_boundary_capture(fast, expires_at=self.clock.now)
-        self.assertIsNone(self.session.last_snapshot)
-        fast = self._boundary_capture_for_enrichment()
-        self.recognizer.recognize.side_effect = lambda path, **kwargs: (
-            self.clock.advance(3), SceneSnapshot("enemy_village", .95, Path(path), {}))[1]
-        with self.assertRaisesRegex(FlowError, "deadline expired"):
-            self.session.enrich_current_boundary_capture(fast, expires_at=self.clock.now + 2)
-        self.assertIsNone(self.session.last_snapshot)
-        fast = self._boundary_capture_for_enrichment()
-        self.clock.advance(31)
-        with self.assertRaisesRegex(FlowError, "deadline expired"):
-            self.session.enrich_current_boundary_capture(fast, expires_at=self.clock.now + 10)
-        self.assertIsNone(self.session.last_snapshot)
-
-    def test_enrichment_needs_real_capture_provenance_and_unchanged_full_metadata(self):
-        self.recognizer.recognize_battle.side_effect = lambda path, **kwargs: SceneSnapshot(
-            "enemy_village", .95, Path(path),
-            {"recognition_scope": "line_boundary_wait", "fast_fallback": False})
-        with self.assertRaisesRegex(FlowError, "provenance is incomplete"):
-            self.session.observe("line-boundary", purpose="line_boundary_wait")
-        self.assertIsNone(self.session.last_snapshot)
-        for key, value in (("frame_id", "invented"), ("observed_at_monotonic", 999),
-                           ("pixels_ready_at_monotonic", 999)):
-            with self.subTest(key=key):
-                fast = self._boundary_capture_for_enrichment()
-                self.recognizer.recognize.side_effect = lambda path, **kwargs: SceneSnapshot(
-                    "enemy_village", .95, Path(path), {key: value})
-                with self.assertRaisesRegex(FlowError, "full output changed capture metadata"):
-                    self.session.enrich_current_boundary_capture(fast, expires_at=self.clock.now + 10)
-                self.assertIsNone(self.session.last_snapshot)
-
-    def test_enrichment_event_failure_cannot_publish_actionable_snapshot(self):
-        fast = self._boundary_capture_for_enrichment()
-        with patch.object(self.session, "event", side_effect=OSError("log failed")):
-            with self.assertRaisesRegex(OSError, "log failed"):
-                self.session.enrich_current_boundary_capture(fast, expires_at=self.clock.now + 10)
-        self.assertIsNone(self.session.last_snapshot)
-
-    def test_enrichment_rejects_bad_full_output_and_mid_read_changes(self):
-        for failure in ("wrong_path", "weak", "fast_scope", "fallback", "exception",
-                        "new_capture", "input", "pixel_change"):
-            with self.subTest(failure=failure):
-                fast = self._boundary_capture_for_enrichment()
-
-                def full(path, **kwargs):
-                    if failure == "exception":
-                        raise RuntimeError("reader failed")
-                    if failure == "new_capture":
-                        self.recognizer.recognize.side_effect = lambda new_path, **kw: SceneSnapshot(
-                            "village", .95, Path(new_path))
-                        self.session.observe("intervening")
-                    elif failure == "input":
-                        self.session.action_count += 1
-                    elif failure == "pixel_change":
-                        path.write_bytes(b"different-pixels")
-                    return SceneSnapshot("unknown" if failure == "weak" else "enemy_village",
-                        .1 if failure == "weak" else .95,
-                        Path("different.png") if failure == "wrong_path" else Path(path),
-                        {"recognition_scope": "line_boundary_wait"} if failure == "fast_scope" else
-                        {"fast_fallback": True} if failure == "fallback" else {})
-
-                self.recognizer.recognize.side_effect = full
-                with self.assertRaises((FlowError, RuntimeError)):
-                    self.session.enrich_current_boundary_capture(fast, expires_at=self.clock.now + 10)
-                self.assertIsNone(self.session.last_snapshot)
 
     def test_stale_or_noncurrent_snapshot_cannot_click(self) -> None:
         previous = self.session.observe("previous")
@@ -444,54 +275,6 @@ class SessionTests(unittest.TestCase):
         self.session.last_snapshot = snapshot
         return snapshot
 
-    def test_battle_bar_swipe_stays_in_toolbar_and_invalidates_old_coordinates(self):
-        with patch.object(self.session.context, "swipe") as swipe:
-            first = self.battle_bar_frame()
-            self.session.swipe_battle_bar(first, direction="left", reason="Find a hidden spell")
-            x1, y1, x2, y2, duration = swipe.call_args.args
-            self.assertTrue(1280 > x1 > x2 > 0)
-            self.assertTrue(595 < y1 == y2 < 711)
-            self.assertTrue(300 <= duration <= 1000)
-            self.assertIsNone(self.session.last_snapshot)
-            with self.assertRaisesRegex(FlowError, "obsolete"):
-                self.session.tap(first, (156, 653), reason="Old viewport must not be used")
-            second = self.battle_bar_frame()
-            self.session.swipe_battle_bar(second, direction="right", reason="Find own unit")
-            self.assertLess(swipe.call_args.args[0], swipe.call_args.args[2])
-        self.assertEqual(self.session.action_count, 2)
-        self.assertEqual(len([e for e in self.events() if e["kind"] == "swipe_battle_bar"]), 2)
-        self.adb.run.assert_not_called()
-
-    def test_battle_bar_swipe_rejects_unverified_scene_anchor_and_stale_frame(self):
-        for case in ("scene", "missing", "one_card", "map_card", "unknown", "direction", "stale", "stop"):
-            with self.subTest(case=case):
-                snapshot = self.battle_bar_frame()
-                slots = snapshot.observations["battle"]["slots"]
-                direction = "left"
-                if case == "scene":
-                    snapshot = replace(snapshot, scene="unknown")
-                    self.session.last_snapshot = snapshot
-                elif case == "missing":
-                    snapshot.observations["battle"] = {}
-                elif case == "one_card":
-                    slots.pop()
-                elif case == "map_card":
-                    slots[0]["bbox"][1] = 450
-                elif case == "unknown":
-                    for card in slots:
-                        card["evidence"]["count"]["confidence"] = .5
-                elif case == "direction":
-                    direction = "up"
-                elif case == "stale":
-                    self.clock.advance(31)
-                else:
-                    self.session.stop_event = Event()
-                    self.session.stop_event.set()
-                with self.assertRaises((FlowError, StopRequested)):
-                    self.session.swipe_battle_bar(snapshot, direction=direction, reason="Unverified")
-                self.session.stop_event = None
-        self.adb.run.assert_not_called()
-        self.assertEqual(self.session.action_count, 0)
 
     def test_template_point_uses_screenshot_scale_exactly_once(self) -> None:
         snapshot = self.session.observe()
@@ -733,16 +516,16 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(self.package_calls()), 1)
 
     def test_client_package_version_is_recorded_without_raw_dump(self) -> None:
-        dump = "Package [com.supercell.clashofclans]\n    versionCode=180600008 minSdk=23\n    versionName=18.600.7\n"
+        dump = "Package [com.supercell.clashofclans]\n    versionCode=190032022 minSdk=23\n    versionName=19.32.21\n"
         self.adb.run.return_value = ADBResult(("adb",), 0, dump, "")
         with patch("autococ.session.resolve_game_display", return_value=DisplayTarget(2, "physical-two")), \
                 patch("autococ.session.ScreenshotRecognizer"):
             session = GameSession.connect(self.config, self.adb, "test-device", self.root / "versioned", launch=False)
-        self.assertEqual(session.client_version, "18.600.7")
-        self.assertEqual(session.client_version_code, 180600008)
+        self.assertEqual(session.client_version, "19.32.21")
+        self.assertEqual(session.client_version_code, 190032022)
         event = json.loads(session.events_path.read_text(encoding="utf-8").splitlines()[0])
-        self.assertEqual(event["client_version"], "18.600.7")
-        self.assertEqual(event["client_version_code"], 180600008)
+        self.assertEqual(event["client_version"], "19.32.21")
+        self.assertEqual(event["client_version_code"], 190032022)
         self.assertNotIn("Package [", str(event))
 
     def test_client_package_query_failure_does_not_block_connection(self) -> None:
@@ -754,23 +537,6 @@ class SessionTests(unittest.TestCase):
         self.assertIsNone(session.client_version_code)
         self.assertEqual(len(self.package_calls()), 1)
 
-    def test_vision_bundle_loads_distinct_scene_and_building_packages_before_search(self) -> None:
-        config = replace(self.config, vision_agent=replace(self.config.vision_agent,
-                         enabled=True, model_dir=str(self.root / "models")))
-        scene_model, building_model = Mock(), Mock()
-        for model in (scene_model, building_model):
-            model.metadata = {"validation": {"status": "evaluated", "report_id": "offline-1"}}
-        with patch("autococ.session.resolve_game_display", return_value=DisplayTarget(2, "physical-two")), \
-                patch("autococ.session.ScreenshotRecognizer") as recognizer, \
-                patch("autococ.model_release.require_released_model", return_value={}), \
-                patch("autococ.model_vision.SceneModel", return_value=scene_model) as load_scene, \
-                patch("autococ.model_vision.BuildingModel", return_value=building_model) as load_building:
-            session = GameSession.connect(config, self.adb, "test-device", self.root / "vision-run", launch=False)
-        self.assertEqual(load_scene.call_args.args[0], self.root / "models" / "scene")
-        self.assertEqual(load_building.call_args.args[0], self.root / "models" / "building")
-        self.assertIs(session.prepared_building_model, building_model)
-        self.assertIs(recognizer.return_value.scene_model, scene_model)
-        self.assertIsNone(session.vision_model_error)
 
     def test_frozen_input_rejects_scaled_point_outside_physical_display(self) -> None:
         self.session.context.screen_resolution = (640, 360)

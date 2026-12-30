@@ -1,4 +1,5 @@
-# Local Python environment and generated files
+# Local Python environment, worktrees and generated files
+/.worktrees/
 .venv/
 __pycache__/
 *.py[cod]
@@ -21,7 +22,7 @@ dist/
 /screenshots/
 *.log
 
-# Local visual model packages and independent datasets are not source code.
+# Local model packages and private datasets
 /models/
 /datasets/
 /训练素材/

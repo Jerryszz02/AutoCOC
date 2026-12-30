@@ -4,9 +4,9 @@ import unittest
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from autococ.ocr import OCRText, RapidOCRProvider
+from autococ.ocr import OCRText
 from autococ.scene import SCENE_SETTLEMENT, SCENE_UNKNOWN, SCENE_VILLAGE, classify_scene_text, detect_scene_from_xml
 from autococ.vision import ScreenshotRecognizer, detect_collectibles, parse_capacity, parse_countdown, parse_resource_number
 
@@ -342,7 +342,7 @@ class SceneTests(unittest.TestCase):
         import cv2
         import numpy as np
 
-        template = cv2.imread(str(Path(__file__).resolve().parents[1] / "assets/catalogs/village_home_battle_18_647_2.png"))
+        template = cv2.imread(str(Path(__file__).resolve().parents[1] / "assets/catalogs/village_home_battle_18_647_5.png"))
         image = np.zeros((720, 1280, 3), dtype=np.uint8)
         image[590:665, 45:120] = template
         provider = Mock()
@@ -357,7 +357,7 @@ class SceneTests(unittest.TestCase):
         ]
         provider.recognize_line.return_value = [OCRText("27280000", .95, (2016, 38, 2480, 120))]
         recognizer = ScreenshotRecognizer(provider=provider)
-        recognizer.client_version = "18.647.2"
+        recognizer.client_version = "19.32.21"
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "new-home.png"
             cv2.imwrite(str(path), cv2.resize(image, (2560, 1440), interpolation=cv2.INTER_NEAREST))
@@ -551,19 +551,17 @@ class SceneTests(unittest.TestCase):
             cv2.imwrite(str(path), image)
             current = ScreenshotRecognizer(provider=provider)
             hud = provider.recognize.return_value
-            for version in ("18.647.2", "19.32.21"):
-                with self.subTest(version=version):
-                    current.client_version = version
-                    provider.recognize.return_value = hud
-                    snapshot = current.recognize(path)
-                    self.assertEqual(snapshot.scene, SCENE_VILLAGE)
-                    self.assertEqual({item["name"] for item in snapshot.observations["buttons"]},
-                                     {"attack", "shop"})
-                    anchor = snapshot.observations["village_type_evidence"]
-                    self.assertEqual(anchor["point"], [82, 627])
-                    self.assertEqual(Path(anchor["template"]).name, "village_home_battle_checklist_18_647_2.png")
-                    provider.recognize.return_value = hud[:1]
-                    self.assertEqual(current.recognize(path).scene, SCENE_UNKNOWN)
+            current.client_version = "19.32.21"
+            provider.recognize.return_value = hud
+            snapshot = current.recognize(path)
+            self.assertEqual(snapshot.scene, SCENE_VILLAGE)
+            self.assertEqual({item["name"] for item in snapshot.observations["buttons"]},
+                             {"attack", "shop"})
+            anchor = snapshot.observations["village_type_evidence"]
+            self.assertEqual(anchor["point"], [82, 627])
+            self.assertEqual(Path(anchor["template"]).name, "village_home_battle_checklist_18_647_2.png")
+            provider.recognize.return_value = hud[:1]
+            self.assertEqual(current.recognize(path).scene, SCENE_UNKNOWN)
 
             provider.recognize.return_value = hud
             for version in ("unknown", "18.647.5", "19.32.22"):
@@ -593,16 +591,14 @@ class SceneTests(unittest.TestCase):
             path = Path(tmp) / "event-panel.png"
             cv2.imwrite(str(path), image)
             recognizer = ScreenshotRecognizer(provider=provider)
-            for version in ("18.647.2", "19.32.21"):
-                with self.subTest(version=version):
-                    recognizer.client_version = version
-                    snapshot = recognizer.recognize(path)
-                    self.assertEqual(snapshot.scene, "popup" if version == "18.647.2" else SCENE_UNKNOWN)
-                    self.assertEqual(set(snapshot.observations["event_panel"]), {"title", "close", "section"})
-                    self.assertEqual(snapshot.observations["buttons"], [])
-                    self.assertEqual(snapshot.observations["resources"],
-                                     {"gold": None, "elixir": None, "dark_elixir": None, "gems": None})
-                    self.assertIsNone(snapshot.observations["resource_source"])
+            recognizer.client_version = "19.32.21"
+            snapshot = recognizer.recognize(path)
+            self.assertEqual(snapshot.scene, SCENE_UNKNOWN)
+            self.assertEqual(set(snapshot.observations["event_panel"]), {"title", "close", "section"})
+            self.assertEqual(snapshot.observations["buttons"], [])
+            self.assertEqual(snapshot.observations["resources"],
+                             {"gold": None, "elixir": None, "dark_elixir": None, "gems": None})
+            self.assertIsNone(snapshot.observations["resource_source"])
 
             # After scrolling, the section and "builder" text may both be absent.
             # The title and close glyph must still veto the checklist behind them.
@@ -620,7 +616,7 @@ class SceneTests(unittest.TestCase):
 
         provider = Mock()
         recognizer = ScreenshotRecognizer(provider=provider)
-        recognizer.client_version = "18.647.2"
+        recognizer.client_version = "19.32.21"
         background = [
             OCRText("活动", .9997, (609, 36, 672, 75)),
             OCRText("X", .99448, (1030, 30, 1078, 75)),
@@ -649,16 +645,21 @@ class SceneTests(unittest.TestCase):
                     self.assertIsNone(snapshot.observations["resource_source"])
 
     def test_current_event_panel_cannot_override_account_ownership_dialog(self) -> None:
-        directory = Path(__file__).parent / "fixtures/event_rewards_18_647_2"
-        path = directory / "entry_panel.png"
-        background = [OCRText(item["text"], item["confidence"], tuple(item["bbox"]))
-                      for item in json.loads((directory / "entry_panel.ocr.json").read_text(encoding="utf-8"))]
+        import cv2
+        import numpy as np
+
+        tmp = self.enterContext(TemporaryDirectory())
+        path = Path(tmp) / "account-over-event.png"
+        cv2.imwrite(str(path), np.zeros((720, 1280, 3), dtype=np.uint8))
+        background = [OCRText("活动", .999, (609, 36, 672, 75)),
+                      OCRText("X", .999, (1030, 30, 1078, 75)),
+                      OCRText("今日活动", .999, (214, 100, 281, 124))]
         message = OCRText("另一个设备正在连接这个村庄。", .999, (330, 334, 576, 358))
         dialog = [OCRText("连接断开", .999, (330, 294, 426, 323)), message,
                   OCRText("重新载入", .999, (330, 408, 399, 430))]
         provider = Mock()
         recognizer = ScreenshotRecognizer(provider=provider)
-        recognizer.client_version = "18.647.2"
+        recognizer.client_version = "19.32.21"
         for name, foreground, scene in (("complete", dialog, "account_in_use"),
                                          ("partial", [message], "unknown")):
             with self.subTest(name=name):
@@ -666,44 +667,14 @@ class SceneTests(unittest.TestCase):
                 snapshot = recognizer.recognize(path)
                 self.assertEqual(snapshot.scene, scene)
                 self.assertIsNone(snapshot.observations["event_panel"])
-                self.assertIsNone(snapshot.observations["event_reward_track"])
                 self.assertEqual(snapshot.observations["buttons"], [])
                 self.assertIsNone(snapshot.observations["resource_source"])
-
-    def test_current_event_panel_accepts_real_weak_close_only_with_both_headings(self) -> None:
-        path = Path(__file__).parent / "fixtures/event_panel_weak_close_18_647_2_20261015.png"
-        recognizer = ScreenshotRecognizer()
-        recognizer.client_version = "18.647.2"
-        snapshot = recognizer.recognize(path)
-        self.assertEqual(snapshot.scene, "popup")
-        self.assertEqual(set(snapshot.observations["event_panel"]), {"title", "close", "section"})
-        self.assertGreaterEqual(snapshot.observations["event_panel"]["close"]["confidence"], .9)
-        self.assertLess(snapshot.observations["event_panel"]["close"]["confidence"], .95)
-        self.assertEqual(snapshot.observations["buttons"], [])
-        self.assertIsNone(snapshot.observations["resource_source"])
-
-        provider = Mock()
-        provider.recognize.return_value = [
-            OCRText("活动", 1.0, (1218, 72, 1344, 152)),
-            OCRText("X", .899, (2068, 64, 2152, 148)),
-            OCRText("今日活动", 1.0, (428, 200, 562, 248)),
-            OCRText("商店", 1.0, (2380, 750, 2468, 808)),
-        ]
-        weak = ScreenshotRecognizer(provider=provider)
-        weak.client_version = "18.647.2"
-        self.assertIsNone(weak.recognize(path).observations["event_panel"])
-        provider.recognize.return_value[1] = OCRText("X", .922, (2068, 64, 2152, 148))
-        provider.recognize.return_value = [item for item in provider.recognize.return_value
-                                            if item.text != "今日活动"]
-        self.assertIsNone(weak.recognize(path).observations["event_panel"])
-        recognizer.client_version = "unknown"
-        self.assertIsNone(recognizer.recognize(path).observations["event_panel"])
 
     def test_battle_word_and_background_hud_during_popup_do_not_enable_village(self) -> None:
         import cv2
         import numpy as np
 
-        template = cv2.imread(str(Path(__file__).resolve().parents[1] / "assets/catalogs/village_home_battle_18_647_2.png"))
+        template = cv2.imread(str(Path(__file__).resolve().parents[1] / "assets/catalogs/village_home_battle_18_647_5.png"))
         image = np.zeros((720, 1280, 3), dtype=np.uint8)
         image[590:665, 45:120] = template
         provider = Mock()
@@ -719,270 +690,6 @@ class SceneTests(unittest.TestCase):
             snapshot = ScreenshotRecognizer(provider=provider).recognize(path)
         self.assertEqual(snapshot.scene, "popup")
         self.assertNotIn("attack", {item["name"] for item in snapshot.observations["buttons"]})
-
-    def test_current_hero_detail_exposes_only_verified_close(self) -> None:
-        import cv2
-        import numpy as np
-
-        path = Path(__file__).parent / "fixtures/hero_detail_dragon_duke_18_647_2_20261015.png"
-        provider = RapidOCRProvider()
-        recognizer = ScreenshotRecognizer(provider=provider)
-        recognizer.client_version = "18.647.2"
-        snapshot = recognizer.recognize(path)
-        self.assertEqual(snapshot.scene, "popup")
-        self.assertEqual(snapshot.observations["hero_detail"]["title"]["text"], "16级飞龙公爵")
-        self.assertEqual([(button["name"], button["point"]) for button in snapshot.observations["buttons"]],
-                         [("close_hero_details", [1130, 53])])
-
-        wrong_version = ScreenshotRecognizer(provider=provider)
-        wrong_version.client_version = "18.647.3"
-        self.assertIsNone(wrong_version.recognize(path).observations["hero_detail"])
-
-        mocked = Mock()
-        mocked.recognize.return_value = provider.recognize(path)
-        with TemporaryDirectory() as tmp:
-            hidden_close = Path(tmp) / "detail-no-close.png"
-            image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
-            image[24:82, 1104:1156] = 0
-            cv2.imencode(".png", image)[1].tofile(hidden_close)
-            no_icon = ScreenshotRecognizer(provider=mocked)
-            no_icon.client_version = "18.647.2"
-            self.assertIsNone(no_icon.recognize(hidden_close).observations["hero_detail"])
-            self.assertEqual(no_icon.recognize(hidden_close).observations["buttons"], [])
-
-        mocked.recognize.return_value = [item for item in mocked.recognize.return_value
-                                         if item.text != "16级飞龙公爵"]
-        no_title = ScreenshotRecognizer(provider=mocked)
-        no_title.client_version = "18.647.2"
-        self.assertIsNone(no_title.recognize(path).observations["hero_detail"])
-
-    def test_current_lightning_detail_exposes_only_verified_close(self) -> None:
-        import cv2
-        import numpy as np
-
-        root = Path(__file__).parent / "fixtures"
-        provider = RapidOCRProvider()
-        for name in ("lightning_detail_opened", "lightning_detail_before_close"):
-            path = root / f"lightning_info_{name}_18_647_2.png"
-            texts = provider.recognize(path)
-            recognizer = ScreenshotRecognizer(provider=provider)
-            recognizer.client_version = "18.647.2"
-            snapshot = recognizer.recognize(path)
-            self.assertEqual(snapshot.scene, "popup")
-            detail = snapshot.observations["spell_detail"]
-            self.assertEqual(detail["unit_id"], "lightning_spell")
-            self.assertEqual((detail["title"]["text"], detail["damage"]["text"],
-                              detail["stun_seconds"]["text"]),
-                             ("12级雷电法术", "680", "0.1"))
-            self.assertNotIn("housing_space", detail)  # The one-unit glyph was not OCR-confirmed.
-            self.assertEqual([item["name"] for item in snapshot.observations["buttons"]],
-                             ["close_spell_details"])
-            self.assertTrue(1104 <= snapshot.observations["buttons"][0]["point"][0] <= 1156)
-
-            wrong_version = ScreenshotRecognizer(provider=provider)
-            wrong_version.client_version = "18.647.3"
-            self.assertIsNone(wrong_version.recognize(path).observations["spell_detail"])
-
-            for missing in ("12级雷电法术", "总伤害：", "680", "击晕/瘫痪时间（秒）：", "0.1"):
-                with self.subTest(frame=name, missing=missing):
-                    mocked = Mock()
-                    mocked.recognize.return_value = [item for item in texts if item.text != missing]
-                    negative = ScreenshotRecognizer(provider=mocked)
-                    negative.client_version = "18.647.2"
-                    observed = negative.recognize(path)
-                    self.assertIsNone(observed.observations["spell_detail"])
-                    self.assertNotIn("close_spell_details",
-                                     {item["name"] for item in observed.observations["buttons"]})
-
-            for replacement in (OCRText("12级雷电法术", .99, (30, 30, 190, 75)),
-                                OCRText("13级雷电法术", .99, (562, 32, 718, 74))):
-                with self.subTest(frame=name, title=replacement):
-                    mocked = Mock()
-                    mocked.recognize.return_value = [replacement if item.text == "12级雷电法术"
-                                                     else item for item in texts]
-                    negative = ScreenshotRecognizer(provider=mocked)
-                    negative.client_version = "18.647.2"
-                    self.assertIsNone(negative.recognize(path).observations["spell_detail"])
-
-            for original, misread in (("0.1", "01"), ("680", "6.80")):
-                with self.subTest(frame=name, misread=misread):
-                    mocked = Mock()
-                    mocked.recognize.return_value = [OCRText(misread, item.confidence, item.bbox)
-                                                     if item.text == original else item for item in texts]
-                    negative = ScreenshotRecognizer(provider=mocked)
-                    negative.client_version = "18.647.2"
-                    self.assertIsNone(negative.recognize(path).observations["spell_detail"])
-
-            image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
-            image[25:83, 1104:1156] = 0
-            with TemporaryDirectory() as tmp:
-                hidden = Path(tmp) / "lightning-no-X.png"
-                cv2.imencode(".png", image)[1].tofile(hidden)
-                mocked = Mock()
-                mocked.recognize.return_value = texts
-                negative = ScreenshotRecognizer(provider=mocked)
-                negative.client_version = "18.647.2"
-                self.assertIsNone(negative.recognize(hidden).observations["spell_detail"])
-
-        # OCR from a prior detail cannot authorize a close on the current picker frame.
-        stale = Mock()
-        stale.recognize.return_value = texts
-        picker = root / "lightning_info_spell_picker_before_info_18_647_2.png"
-        negative = ScreenshotRecognizer(provider=stale)
-        negative.client_version = "18.647.2"
-        self.assertIsNone(negative.recognize(picker).observations["spell_detail"])
-
-    def test_current_totem_detail_exposes_only_verified_close(self) -> None:
-        import cv2
-        import numpy as np
-
-        fixture = Path(__file__).parent / "fixtures/totem_spell_detail_close_18_647_2.png"
-        metadata = json.loads(fixture.with_suffix(".provenance.json").read_text(encoding="utf-8"))
-        self.assertEqual(hashlib.sha256(fixture.read_bytes()).hexdigest(),
-                         metadata["fixture"]["sha256"])
-        source = Path(metadata["source"]["path"])
-        if source.is_file():
-            self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(),
-                             metadata["source"]["sha256"])
-            original = cv2.imdecode(np.fromfile(source, dtype=np.uint8), cv2.IMREAD_COLOR)
-            base = cv2.resize(original, (1280, 720), interpolation=cv2.INTER_AREA)
-            reconstructed = np.full_like(base, 45)
-            for left, top, right, bottom in metadata["fixture"]["derivation"][
-                    "retained_baseline_rectangles_xyxy"]:
-                reconstructed[top:bottom, left:right] = base[top:bottom, left:right]
-            self.assertTrue(np.array_equal(
-                reconstructed, cv2.imdecode(np.fromfile(fixture, dtype=np.uint8), cv2.IMREAD_COLOR)))
-        provider = RapidOCRProvider()
-        texts = provider.recognize(fixture)
-        recognizer = ScreenshotRecognizer(provider=provider)
-        recognizer.client_version = "18.647.2"
-        snapshot = recognizer.recognize(fixture)
-        self.assertEqual(snapshot.scene, "popup")
-        detail = snapshot.observations["spell_detail"]
-        self.assertEqual(detail["unit_id"], "totem_spell")
-        self.assertEqual((detail["title"]["text"], detail["stun_seconds"]["text"],
-                          parse_resource_number(detail["hitpoints"]["text"])),
-                         ("2级图腾法术", "0.2", 11000))
-        self.assertNotIn("housing_space", detail)  # The detail's numeric space was not read.
-        self.assertEqual([item["name"] for item in snapshot.observations["buttons"]],
-                         ["close_spell_details"])
-        self.assertTrue(1104 <= snapshot.observations["buttons"][0]["point"][0] <= 1156)
-        with_upgrade = Mock()
-        with_upgrade.recognize.return_value = texts + [
-            OCRText("升级", .999, (674, 590, 712, 615))]
-        observed_upgrade = ScreenshotRecognizer(provider=with_upgrade)
-        observed_upgrade.client_version = "18.647.2"
-        self.assertEqual([item["name"] for item in observed_upgrade.recognize(fixture).observations["buttons"]],
-                         ["close_spell_details"])
-
-        wrong_version = ScreenshotRecognizer(provider=provider)
-        wrong_version.client_version = "18.647.3"
-        self.assertIsNone(wrong_version.recognize(fixture).observations["spell_detail"])
-
-        for missing in ("2级图腾法术", "击晕/瘫痪时间（秒）：", "0.2",
-                        "生命值：", "11000", "所需空间："):
-            with self.subTest(missing=missing):
-                mocked = Mock()
-                mocked.recognize.return_value = [item for item in texts if item.text != missing]
-                observed = ScreenshotRecognizer(provider=mocked)
-                observed.client_version = "18.647.2"
-                result = observed.recognize(fixture)
-                self.assertIsNone(result.observations["spell_detail"])
-                self.assertNotIn("close_spell_details",
-                                 {item["name"] for item in result.observations["buttons"]})
-
-        for original, replacement in (("2级图腾法术", "3级图腾法术"),
-                                      ("0.2", "0.3"), ("11000", "12000"),
-                                      ("11000", "11.000"), ("11000", "1 1000")):
-            with self.subTest(replacement=replacement):
-                mocked = Mock()
-                mocked.recognize.return_value = [
-                    OCRText(replacement, item.confidence, item.bbox)
-                    if item.text == original else item for item in texts]
-                observed = ScreenshotRecognizer(provider=mocked)
-                observed.client_version = "18.647.2"
-                self.assertIsNone(observed.recognize(fixture).observations["spell_detail"])
-
-        title = next(item for item in texts if item.text == "2级图腾法术")
-        mocked = Mock()
-        mocked.recognize.return_value = [OCRText(title.text, title.confidence, (30, 30, 190, 75))
-                                         if item is title else item for item in texts]
-        moved = ScreenshotRecognizer(provider=mocked)
-        moved.client_version = "18.647.2"
-        self.assertIsNone(moved.recognize(fixture).observations["spell_detail"])
-
-        image = cv2.imdecode(np.fromfile(fixture, dtype=np.uint8), cv2.IMREAD_COLOR)
-        image[15:95, 1095:1165] = 45
-        with TemporaryDirectory() as tmp:
-            hidden = Path(tmp) / "totem-no-X.png"
-            cv2.imencode(".png", image)[1].tofile(hidden)
-            mocked = Mock()
-            mocked.recognize.return_value = texts
-            observed = ScreenshotRecognizer(provider=mocked)
-            observed.client_version = "18.647.2"
-            self.assertIsNone(observed.recognize(hidden).observations["spell_detail"])
-
-        # Stale title/stat OCR cannot authorize X on a picker or another surface.
-        picker = Path(__file__).parent / "fixtures/totem_spell_picker_gray_18_647_2.png"
-        stale = ScreenshotRecognizer(provider=mocked)
-        stale.client_version = "18.647.2"
-        self.assertIsNone(stale.recognize(picker).observations["spell_detail"])
-
-    def test_current_siege_barracks_detail_exposes_only_verified_close(self) -> None:
-        import cv2
-        import numpy as np
-
-        path = Path(__file__).parent / "fixtures/unit_detail_siege_barracks_18_647_2_20261015.png"
-        provider = RapidOCRProvider()
-        recognizer = ScreenshotRecognizer(provider=provider)
-        recognizer.client_version = "18.647.2"
-        snapshot = recognizer.recognize(path)
-        self.assertEqual(snapshot.scene, "popup")
-        self.assertEqual(snapshot.observations["unit_detail"]["title"]["text"], "4级攻城训练营")
-        self.assertEqual([(button["name"], button["point"]) for button in snapshot.observations["buttons"]],
-                         [("close_unit_details", [1130, 53])])
-
-        wrong_version = ScreenshotRecognizer(provider=provider)
-        wrong_version.client_version = "18.647.3"
-        self.assertIsNone(wrong_version.recognize(path).observations["unit_detail"])
-
-        mocked = Mock()
-        mocked.recognize.return_value = provider.recognize(path)
-        with TemporaryDirectory() as tmp:
-            hidden_close = Path(tmp) / "detail-no-close.png"
-            image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
-            image[24:82, 1104:1156] = 0
-            cv2.imencode(".png", image)[1].tofile(hidden_close)
-            no_icon = ScreenshotRecognizer(provider=mocked)
-            no_icon.client_version = "18.647.2"
-            self.assertIsNone(no_icon.recognize(hidden_close).observations["unit_detail"])
-            self.assertEqual(no_icon.recognize(hidden_close).observations["buttons"], [])
-
-        mocked.recognize.return_value = [item for item in mocked.recognize.return_value
-                                         if item.text != "持续时间（秒）："]
-        no_stat = ScreenshotRecognizer(provider=mocked)
-        no_stat.client_version = "18.647.2"
-        self.assertIsNone(no_stat.recognize(path).observations["unit_detail"])
-
-    def test_current_sky_wagon_detail_exposes_only_verified_close(self) -> None:
-        path = Path(__file__).parent / "fixtures/unit_detail_sky_wagon_18_647_2_20261015.png"
-        recognizer = ScreenshotRecognizer(provider=RapidOCRProvider())
-        recognizer.client_version = "18.647.2"
-        snapshot = recognizer.recognize(path)
-        self.assertEqual(snapshot.scene, "popup")
-        self.assertEqual(snapshot.observations["unit_detail"]["title"]["text"], "2级空中战车")
-        self.assertEqual([(button["name"], button["point"]) for button in snapshot.observations["buttons"]],
-                         [("close_unit_details", [1130, 53])])
-
-    def test_current_troop_launcher_detail_exposes_only_verified_close(self) -> None:
-        path = Path(__file__).parent / "fixtures/unit_detail_troop_launcher_18_647_2_20261015.png"
-        recognizer = ScreenshotRecognizer(provider=RapidOCRProvider())
-        recognizer.client_version = "18.647.2"
-        snapshot = recognizer.recognize(path)
-        self.assertEqual(snapshot.scene, "popup")
-        self.assertEqual(snapshot.observations["unit_detail"]["title"]["text"], "1级部队发射器")
-        self.assertEqual([(button["name"], button["point"]) for button in snapshot.observations["buttons"]],
-                         [("close_unit_details", [1130, 53])])
 
     def test_timers_and_counters_are_not_resource_amounts(self) -> None:
         for text in ("0/5", "4小时41分", "-100", "100 gold"):
@@ -1184,7 +891,31 @@ class SceneTests(unittest.TestCase):
             wrong_position = ScreenshotRecognizer(provider=provider).recognize(path)
             self.assertNotIn("edit_army", {item["name"] for item in wrong_position.observations["buttons"]})
 
-    def test_scout_resources_and_card_counts_are_separate_from_inventory_and_levels(self) -> None:
+    def test_scout_digits_do_not_trigger_enemy_or_inventory_readers(self):
+        import cv2
+        import numpy as np
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scout.png"
+            cv2.imwrite(str(path), np.full((720, 1280, 3), (80, 130, 60), np.uint8))
+            provider = Mock()
+            provider.recognize.return_value = [
+                OCRText("开战倒计时", .99, (580, 12, 680, 40)),
+                OCRText("28秒", .99, (592, 36, 682, 78)),
+                OCRText("结束战斗", .99, (20, 530, 150, 560)),
+                OCRText("下一个", .99, (1100, 495, 1180, 530)),
+                OCRText("20 738", .99, (61, 174, 157, 202)),
+            ]
+            recognizer = ScreenshotRecognizer(provider=provider)
+            recognizer.client_version = "19.32.21"
+            snapshot = recognizer.recognize(path, battle_details=False)
+            self.assertEqual(snapshot.scene, "enemy_village")
+            self.assertIsNone(snapshot.observations["resource_source"])
+            self.assertEqual(snapshot.observations["resource_evidence"], {})
+            self.assertTrue(all(value is None for value in snapshot.observations["resources"].values()))
+            provider.recognize_line.assert_not_called()
+
+    def test_scout_card_counts_are_separate_from_inventory_and_levels(self) -> None:
         path = Path(__file__).resolve().parents[1] / "reports/live-20260922/scout-from-army-235605/frames/00007-scout-from-army.png"
         if not path.is_file():
             self.skipTest("Optional live scout fixture is absent")
@@ -1201,37 +932,13 @@ class SceneTests(unittest.TestCase):
         provider.recognize.return_value = [OCRText(text, .99, tuple(v * 2 for v in box)) for text, box in values]
         snapshot = ScreenshotRecognizer(provider=provider).recognize(path)
         self.assertEqual(snapshot.scene, "enemy_village")
-        self.assertEqual(snapshot.observations["resource_source"], "enemy_available")
-        self.assertEqual(snapshot.observations["resources"]["gold"], 306567)
-        self.assertEqual(snapshot.observations["resources"]["elixir"], 563945)
+        self.assertIsNone(snapshot.observations["resource_source"])
+        self.assertTrue(all(value is None for value in snapshot.observations["resources"].values()))
         battle = snapshot.observations["battle"]
         self.assertEqual(battle["countdown_seconds"], 28)
         self.assertEqual([slot["count"] for slot in battle["slots"] if slot["kind"] == "troop"], [10, 1, 2, 1])
         self.assertEqual([slot["count"] for slot in battle["slots"] if slot["kind"] == "spell"], [6, 5])
         self.assertEqual([slot["count"] for slot in battle["slots"] if slot["kind"] == "hero"], [None] * 4)
-
-    def test_current_baby_dragon_edge_and_count_keep_all_four_troop_slots(self) -> None:
-        import cv2
-        import numpy as np
-
-        bar = cv2.imread(str(Path(__file__).parent / "fixtures/battle_bar_baby_edge_18_647_2_20261015.png"))
-        image = np.zeros((1440, 2560, 3), dtype=np.uint8)
-        image[1170:1440, 170:2380] = bar
-        texts = [OCRText(value, .995, bbox) for value, bbox in (
-            ("x10", (130, 592, 179, 621)), ("x1", (244, 594, 276, 621)),
-            ("x1", (342, 595, 372, 620)), ("x2", (434, 594, 470, 620)),
-            ("x6", (1044, 592, 1086, 622)), ("x5", (1142, 592, 1183, 622)),
-        )]
-        with TemporaryDirectory() as tmp:
-            path = Path(tmp) / "battle-bar.png"
-            cv2.imwrite(str(path), image)
-            recognizer = ScreenshotRecognizer(provider=Mock())
-            recognizer.client_version = "18.647.2"
-            battle = recognizer._battle_observation(path, texts, "enemy_village")
-        troops = [(slot["unit_id"], slot["count"]) for slot in battle["slots"]
-                  if slot["kind"] == "troop"]
-        self.assertEqual(troops, [("electro_dragon", 10), ("dragon", 1),
-                                  ("baby_dragon", 1), ("balloon", 2)])
 
     def test_countdown_parsing_rejects_inventory_and_capacity(self) -> None:
         self.assertEqual(parse_countdown("2分59秒"), 179)
@@ -1296,6 +1003,40 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(snapshot.scene, "unknown")
         self.assertEqual(snapshot.observations["buttons"], [])
         self.assertIn("clan_chat_panel_position_unverified", snapshot.observations["matched_reasons"])
+
+    def test_native_settlement_bonus_requires_two_matching_signed_reads(self):
+        import cv2
+        import numpy as np
+
+        icon = {"bbox_at_1280x720": [990, 360, 1015, 390]}
+        provider = Mock()
+        recognizer = ScreenshotRecognizer(provider=provider)
+        recognizer.client_version = "19.32.21"
+        marker = OCRText("奖励", .99, (905, 310, 975, 335))
+        image = np.zeros((1440, 2560, 3), dtype=np.uint8)
+        for x in (1870, 1905, 1940):
+            image[730:770, x:x+24] = 255
+        with TemporaryDirectory() as tmp, patch("autococ.settlement.recognize_bonus_icons",
+                                                return_value={"gold": icon}):
+            path = Path(tmp) / "bonus.png"
+            cv2.imwrite(str(path), image)
+            for first, second, expected in (("+12", "+12", 12), ("+12", "+19", None), ("112", "112", None)):
+                with self.subTest(first=first, second=second):
+                    readings = iter((first, second))
+                    def read_line(frame, roi):
+                        value = next(readings, None)
+                        return [OCRText(value, .99, roi)] if value else []
+                    provider.recognize_line.side_effect = read_line
+                    values, evidence = recognizer._settlement_bonus(path, image, [marker], (2560, 1440))
+                    self.assertEqual(values, {"gold": expected, "elixir": None, "dark_elixir": None})
+                    if expected is None:
+                        self.assertEqual(evidence["resources"], {})
+                    else:
+                        proof = evidence["resources"]["gold"]
+                        self.assertEqual(proof["source"], "native_digits")
+                        self.assertEqual(proof["digit_count"], 2)
+                        self.assertEqual(len(proof["native_reads"]), 2)
+                        self.assertEqual(proof["resource_icon"], icon)
 
     def test_observed_settlement_has_loot_zero_stars_and_layout_backed_zero_bonus(self) -> None:
         path = Path(__file__).resolve().parents[1] / "reports/live-20260922/settlement-010735/frames/00008-end-confirmation.png"
@@ -1472,7 +1213,7 @@ class SceneTests(unittest.TestCase):
 
         path = Path(__file__).parent / "fixtures/settlement_defeat_two_rows_18_647_2_20261015.png"
         recognizer = ScreenshotRecognizer()
-        recognizer.client_version = "18.647.2"
+        recognizer.client_version = "19.32.21"
         snapshot = recognizer.recognize(path)
         self.assertEqual(snapshot.scene, "settlement")
         result = snapshot.observations["settlement"]

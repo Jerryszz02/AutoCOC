@@ -16,7 +16,7 @@ from autococ.errors import ConfigError, DeploymentError, FlowError
 from autococ.mumu import _Renderer
 from autococ.plans import read_plan
 from autococ.scene import SceneSnapshot
-from autococ.single_round import ROOT, ROSTER, prepare_queue, queue_runner
+from autococ.single_round import ROOT, ROSTER, prepare_queue, SingleRunner
 
 
 def bar(extra=0, seed=5):
@@ -101,14 +101,14 @@ def test_bounded_plan_uses_the_account_checked_session():
     base = load_config(ROOT/"config.example.toml")
     config = prepare_queue(replace(base, runtime=replace(base.runtime, dry_run=True), routine=plan))
     assert config.routine == plan and not config.hybrid_ai.battle_enabled
-    assert not config.hybrid_ai.activity_enabled and not plan.tasks[0].resource_filter.enabled
-    from autococ.live_acceptance import connect
-    assert queue_runner(config, None, "dry-run").session_factory is connect
+    assert not config.hybrid_ai.activity_enabled and not hasattr(plan.tasks[0], "resource_filter")
+    from autococ.live_session import connect
+    assert SingleRunner(config, None, "dry-run").session_factory is connect
     task, = plan.tasks
     for bad in (replace(plan, max_gold=3600), replace(plan, max_searches=2),
                 replace(plan, tasks=(task, replace(task, id="more"))),
                 replace(plan, tasks=(replace(task, max_battles=2),)),
-                replace(plan, tasks=(replace(task, strategy_file="other"),))):
+                replace(plan, tasks=(replace(task, max_searches=2),))):
         with pytest.raises(ConfigError):
             bad.validate()
 
@@ -207,15 +207,15 @@ def test_absent_bonus_can_only_settle_the_exact_scout_fee(monkeypatch, delta, un
     plan = read_plan(ROOT/"routine.event-line.toml")
     base = load_config(ROOT/"config.example.toml")
     config = prepare_queue(replace(base, runtime=replace(base.runtime, dry_run=True), routine=plan))
-    runner = queue_runner(config, None, "dry-run")
+    runner = SingleRunner(config, None, "dry-run")
     task, = plan.tasks
     runner.initial = runner.balance = dict(gold=9000, elixir=7000, dark_elixir=420, gems=20)
-    s = SimpleNamespace(config=replace(config, battle=replace(config.battle, strategy=task.strategy,
-                        resource_filter=task.resource_filter)), single_round=True, live_timeline=True,
+    s = SimpleNamespace(config=replace(config, battle=replace(config.battle, strategy=task.strategy)), single_round=True, live_timeline=True,
                         verified_home=True, client_version="19.32.21", client_version_code=190032022,
                         searches_left=1, native=Mock(), check_device=Mock(), event=Mock(), pending=Mock(),
                         click=Mock(), validate_price=Mock(), _uncertain_input=uncertain,
-                        hybrid_previous_scout=None, last_snapshot=None)
+                        hybrid_previous_scout=None, last_snapshot=None,
+                        check_deadline=Mock(), task_deadline=time.monotonic()+420)
     initial = SceneSnapshot("village", 1., Path("initial"), dict(resources=runner.initial,
                             resource_source="village_inventory"))
     final = replace(initial, screenshot_path=Path("final"), observations=dict(initial.observations,
@@ -224,7 +224,11 @@ def test_absent_bonus_can_only_settle_the_exact_scout_fee(monkeypatch, delta, un
     menu = SceneSnapshot("search", 1., Path("menu"), dict(search_cost_gold=1800))
     army = SceneSnapshot("training", 1., Path("army"))
     s.wait_for = Mock(side_effect=[menu, army, final])
-    s.observe = Mock(return_value=replace(scout, screenshot_path=Path("exit")))
+    s.observe = Mock(return_value=replace(scout, screenshot_path=Path("exit"), observations={
+        "observed_at_monotonic": time.monotonic(),
+        "battle": dict(phase="scout", countdown_seconds=22,
+                       countdown_evidence=dict(source="current_frame_ocr", frame="exit", confidence=.99)),
+    }))
 
     def reserve(amount, total):
         assert (amount, total, s.searches_left) == (1800, 0, 1)

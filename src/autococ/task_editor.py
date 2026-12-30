@@ -1,9 +1,8 @@
 """Task-specific editors. Edit dataclass copies, never rebuild a task from a subset of fields."""
 from dataclasses import replace
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import ttk
 
 from .desktop import TASK_LABELS
 from .plans import ACCEPT_RISK, GAMES_MODES, NAMES
@@ -12,15 +11,11 @@ from .task_plans import goal_key, new_task
 from .task_widgets import BLUE, INK, LINE, MUTED, PAPER, SOFT, WARN, button, clear, divider, font, label, row
 
 GOALS = {"count": "指定场数", "full": "打满资源", "clan": "部落竞赛", "event": "刷活动"}
-STYLES = {"two_edge": "单边投放", "fixed": "战前固定计划", "edrag_hybrid": "雷龙清边",
-          "file": "自定义策略文件", "edrag_line": "旧版雷龙", "verified": "旧版已验证策略"}
 INFO = {
     "collect": ("收集主村中可领取的资源，回村核对库存。", "没有可收集气泡或库存已满时跳过。"),
     "request": ("免费请求一次援军，不使用宝石加速。", "冷却中或城堡已满时跳过。未能确认发送结果时停下，不重复提交。"),
     "train": ("打开军队页面，读取兵种、数量与容量后回村。", "只读检查，不训练或替换部队。每场战斗前仍会再次检查。"),
     "ore_inventory": ("读取闪亮、璀璨和星辉矿石，不领取或消耗。", "请在 19.32.21 单独运行，关闭周期维护与异常恢复。"),
-    "event_reward": ("只领取选中的免费档位并核实到账，不购买通行证。", "需要当期活动及对应适配。当前仅有旧版标定。"),
-    "donate": ("捐兵已暂停。", "保留原方案设置，不会执行。"),
 }
 
 
@@ -31,7 +26,7 @@ def title(task):
         return "活动赠兵一字划"
     if task.kind in BATTLE_KINDS:
         return "自动战斗"
-    return "领取免费奖励" if task.kind == "event_reward" else TASK_LABELS[task.kind]
+    return TASK_LABELS[task.kind]
 
 
 def minutes(text):
@@ -63,20 +58,6 @@ class Editor:
         self.plan = replace(self.plan, **changes)
         self.summary()
 
-    def change_event(self, track):
-        old = self.selected
-        if old.event_track == track:
-            return
-        self.drafts[old.id, "event-" + old.event_track] = (old, False)
-        saved = self.drafts.get((old.id, "event-" + track))
-        if saved:
-            event = replace(saved[0], enabled=old.enabled)
-        else:
-            event = replace(old, event_track=track, strategy="two_edge", strategy_file="",
-                            goal=GoalConfig(target=10 if track else 1000))
-        self.set_task_object(event)
-        self.summary()
-
     def change_goal(self, key):
         old = self.selected
         current_key = "full" if old.id in self.empty_stocks else goal_key(old)
@@ -84,22 +65,15 @@ class Editor:
             return
         self.empty_stocks.discard(old.id)
         if current_key == goal_key(old):
-            self.drafts[old.id, current_key] = (old, old.id in self.pref.fixed)
-        fixed = set(self.pref.fixed) - {old.id}
-        saved = self.drafts.get((old.id, key))
-        if saved:
-            task, active = saved
-        else:
-            active = old.id in self.pref.fixed and key in ("count", "full")
+            self.drafts[old.id, current_key] = old
+        task = self.drafts.get((old.id, key))
+        if not task:
             kind = {"clan": "clan_games", "event": "event"}.get(key, "resources")
             task = new_task(kind, task_id=old.id)
             if kind == "resources" and old.kind == "resources":
                 task = replace(old, goal=task.goal)
             if key == "full":
                 task = replace(task, goal=GoalConfig(full_resources=("gold", "elixir")))
-        if active:
-            fixed.add(old.id)
-        self.pref = replace(self.pref, fixed=tuple(sorted(fixed)))
         self.set_task_object(replace(task, enabled=old.enabled))
         self.advanced = False
         self.render()
@@ -163,16 +137,6 @@ class Editor:
                 self.summary()
         var.trace_add("write", sync)
 
-    def file(self, text, value, change):
-        box = self.field(text)
-        def choose():
-            path = filedialog.askopenfilename(parent=self.root, filetypes=[("TOML", "*.toml")])
-            if path:
-                self.redraw(change, path)
-        button(box, "选择文件", choose, color=BLUE).pack(side="right")
-        if value:
-            label(box, Path(value).name[-28:], color=MUTED, size=13, side="right")
-
     def draw_editor(self, reset=True):
         self.showing_progress = False
         self.more_box = None
@@ -195,9 +159,6 @@ class Editor:
         else:
             for message in INFO[t.kind]:
                 self.note(message)
-            if t.kind == "event_reward":
-                self.choice("免费档位", t.free_reward_target, {"shiny": "闪亮矿石", "glowy": "璀璨矿石"},
-                            lambda k: self.set_task(free_reward_target=k))
             if t.kind in ("request", "collect", "train"):
                 self.toggle("完成此项后暂停，重开后续办", self.pref.pause_after == t.id,
                             lambda on: self.set_pref(pause_after=t.id if on else ""))
@@ -259,42 +220,22 @@ class Editor:
             self.resources(t.goal)
         elif key == "clan":
             self.choice("竞赛方式", t.games_mode, {**GAMES_MODES, "accept_one": "最多接一条"}, self.games_mode)
-            if t.games_mode:
-                if t.games_mode != "read_only":
-                    self.choice("个人目标", t.personal_target is None, {True: "本期个人满分", False: "指定积分"},
-                                lambda cap: self.set_task(personal_target=None if cap else 2000))
-                    if t.personal_target is not None:
-                        self.number("指定积分", t.personal_target, lambda n: self.set_task(personal_target=n))
-                if t.games_mode in ("continuous", "accept_one"):
-                    self.note(ACCEPT_RISK, warn=True)
-            else:
-                self.file("旧竞赛适配", t.goal.adapter_path, lambda path: self.set_goal(adapter_path=path))
+            if t.games_mode != "read_only":
+                self.choice("个人目标", t.personal_target is None, {True: "本期个人满分", False: "指定积分"},
+                            lambda cap: self.set_task(personal_target=None if cap else 2000))
+                if t.personal_target is not None:
+                    self.number("指定积分", t.personal_target, lambda n: self.set_task(personal_target=n))
+            if t.games_mode in ("continuous", "accept_one"):
+                self.note(ACCEPT_RISK, warn=True)
         else:
-            self.choice("活动类型", t.event_track, {"battle_treasure": "战场寻宝", "": "原活动适配"}, self.change_event)
-            if t.event_track:
-                self.number("累计收集", t.goal.target, lambda n: self.set_goal(target=n), unit="个宝箱")
-                self.note("每场核对战场寻宝进度。达到目标即停，今日可用数量不足时不搜敌。")
-            else:
-                self.number("活动目标", t.goal.target, lambda n: self.set_goal(target=n), optional=True)
-                self.file("活动适配", t.goal.adapter_path, lambda path: self.set_goal(adapter_path=path))
-                self.note("需读回同一活动的真实进度。旧版适配未通过当前版本校验时整轮停止。")
+            self.number("战场寻宝 · 累计收集", t.goal.target, lambda n: self.set_goal(target=n), unit="个宝箱")
+            self.note("每场核对战场寻宝进度。达到目标即停，今日可用数量不足时不搜敌。")
         if t.games_mode != "read_only":
             divider(self.fields, 4)
-            choices = dict(STYLES)
-            if t.kind != "resources":
-                choices.pop("fixed")
-            if t.kind == "event" or t.kind == "clan_games" and not t.games_mode:
-                choices.pop("edrag_hybrid")
-            style = ("fixed" if t.id in self.pref.fixed else "file"
-                     if t.strategy_file and t.strategy != "edrag_hybrid" and Path(t.strategy_file).name != "single_edge.toml"
-                     else t.strategy)
-            if t.event_track:
-                choices = {"two_edge": STYLES["two_edge"]}
-            self.choice("进攻方式", style, choices, self.style)
-            if style == "file":
-                self.file("策略文件", t.strategy_file, lambda path: self.set_task(strategy_file=path))
-            if style == "fixed":
-                self.note("每个对手最多一次战前规划。严格遮挡，战中不再请求，计划失效即停。")
+            if self.pref.free_only:
+                self.note("仅检查当前进度，不搜敌，不调用 DeepSeek。")
+            else:
+                self.note("DeepSeek 战前固定计划。每位对手最多规划一次，战中按计划投放，计划失效即停。")
 
     def count_editor(self, task):
         box = self.field("战斗场数")
@@ -326,26 +267,8 @@ class Editor:
                 self.summary()
         self.count.trace_add("write", sync)
 
-    def style(self, value):
-        t = self.selected
-        path = ""
-        if value == "file":
-            path = filedialog.askopenfilename(parent=self.root, filetypes=[("策略", "*.toml")])
-            if not path:
-                return
-        fixed = set(self.pref.fixed) - {t.id}
-        if value == "fixed":
-            fixed.add(t.id)
-        self.pref = replace(self.pref, fixed=tuple(sorted(fixed)))
-        self.set_task(strategy={"file": "two_edge", "fixed": "edrag_hybrid"}.get(value, value),
-                      strategy_file=path)
-
     def games_mode(self, mode):
-        self.set_task(games_mode=mode, max_challenges=self.selected.max_challenges if mode else 1,
-                      max_stalled_battles=self.selected.max_stalled_battles if mode else 2,
-                      goal=GoalConfig(target=self.selected.goal.target),
-                      personal_target=self.selected.personal_target if mode else None,
-                      strategy=self.selected.strategy if mode else "two_edge")
+        self.set_task(games_mode=mode, strategy="" if mode == "read_only" else "edrag_hybrid")
 
     def track_stock(self, goal):
         if goal.resource_targets or goal.full_resources:
@@ -422,17 +345,6 @@ class Editor:
                 self.number("单条挑战目标", t.goal.target, lambda n: self.set_goal(target=n), optional=True)
                 self.number("挑战上限", t.max_challenges, lambda n: self.set_task(max_challenges=n))
                 self.number("连续无进展上限", t.max_stalled_battles, lambda n: self.set_task(max_stalled_battles=n))
-            if t.kind in ("event", "clan_games") and not t.games_mode and not t.event_track:
-                self.choice("目标建筑", t.goal.building_type, {"": "由适配器判断", "air_defense": "防空火箭",
-                            "spell_factory": "法术工厂"}, lambda value: self.set_goal(building_type=value))
-            self.toggle("资源筛选", t.resource_filter.enabled,
-                        lambda v: self.set_task(resource_filter=replace(self.selected.resource_filter, enabled=v)))
-            if t.resource_filter.enabled:
-                for k, name in {**NAMES, "total": "合计"}.items():
-                    key = "min_" + k
-                    self.number("最低" + name, getattr(t.resource_filter, key),
-                                lambda n, field=key: self.set_task(resource_filter=replace(
-                                    self.selected.resource_filter, **{field: n})), optional=True, minimum=0)
             divider(self.fields)
         label(row(self.fields, pady=8), "整轮上限", bold=True)
         self.number("整轮时长", self.plan.max_duration_sec, lambda n: self.set_plan(max_duration_sec=n),

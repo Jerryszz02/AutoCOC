@@ -36,13 +36,13 @@ def _lock_file(name, message):
 
 
 @contextmanager
-def live_guard(config, *, campaign=False):
+def live_guard(config):
     if config.runtime.dry_run:
         yield
         return
     with run_lock():
         from .preflight import storage
-        if not campaign and (Path.home()/".autococ/tool-acceptance-20261226/active.lock").exists():
+        if (Path.home()/".autococ/tool-acceptance-20261226/active.lock").exists():
             raise FlowError("Active or interrupted acceptance campaign")
         if (Path.home()/".autococ/single-pending.json").exists():
             raise FlowError("Previous action unconfirmed. Review single-pending.json")

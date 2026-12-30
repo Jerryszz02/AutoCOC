@@ -15,10 +15,11 @@ from .desktop import display_reason, display_status, report_history, report_text
 from .errors import AutoCOCError, ConfigError
 from .plans import ACCEPT_RISK, NAMES, read_plan, target_text
 from .routine_config import BATTLE_KINDS, RoutineConfig
-from .task_editor import Editor, STYLES, title
+from .task_editor import Editor, title
 from .task_ledger import cost_summary
-from .task_plans import Library, Preferences, enabled, issues, model_summary, new_task, searches, short_goal
-from .task_runtime import ToolsController, executor, freeze, progress_totals
+from .task_plans import (Library, Preferences, enabled, import_desktop_plan, issues, model_summary,
+                         new_task, read_desktop_plans, searches, short_goal)
+from .task_runtime import executor, freeze, progress_totals
 from .task_worker import WindowController
 from .task_widgets import (BG, BLUE, ICONS, INK, LINE, MUTED, PAPER, SOFT, WARN, Card, Scroll,
                            button, clear, divider, font, label, row)
@@ -47,7 +48,6 @@ class TaskWindow(Editor):
         root.configure(bg=BG)
         root.option_add("*Font", font())
         self.controller = controller or WindowController()
-        self.tool_app = None
         self.busy = self.closing = self.expanded = self.advanced = self.recovery = False
         self.mode = tk.StringVar(root, value="离线预演")
         self.invalid = set()
@@ -126,6 +126,8 @@ class TaskWindow(Editor):
             self.library = Library(load_config(self.path))
             self.folder = (self.path.parent / self.library.base.runtime.report_dir).resolve()
             self.select(self.library.current)
+            if self.library.previous_library and self.library.revision is None:
+                self.cost.configure(text="发现旧任务库。可从方案菜单导入兼容的 *.tasks.desktop.json 方案，原文件保留。", fg=WARN)
             if self.pending():
                 self.cost.configure(text="已保存断点，请核对原方案后选择「设置与工具 → 继续余下任务」。", fg=WARN)
         except ERRORS as exc:
@@ -140,7 +142,7 @@ class TaskWindow(Editor):
 
     def select(self, name):
         self.plan, self.pref = self.library.plans[name]
-        self.combo = self.free_overflow = False
+        self.free_overflow = False
         self.drafts = {}
         self.empty_stocks = set()
         self.index = next((i for i, t in enumerate(self.plan.tasks) if t.kind in BATTLE_KINDS), 0)
@@ -167,7 +169,7 @@ class TaskWindow(Editor):
         choices = [(("✓  " if name == self.plan.name else "    ")+name,
                     lambda n=name: self.select(n)) for name in self.library.plans]
         choices += [("", None), ("保存      Ctrl+S", self.save),
-                    ("恢复上次保存", lambda: self.select(self.library.current if self.combo else self.plan.name))]
+                    ("恢复上次保存", lambda: self.select(self.plan.name))]
         choices.extend((name, lambda k=name: self.save(k)) for name in ("新建", "复制", "改名", "导入"))
         self.popup(self.plan_button, choices)
 
@@ -179,30 +181,45 @@ class TaskWindow(Editor):
             if self.invalid or self.empty_stocks:
                 raise ConfigError("请修正数字后保存")
             if action == "导入":
-                path = filedialog.askopenfilename(parent=self.root, filetypes=[("方案", "*.toml *.json")])
+                path = filedialog.askopenfilename(parent=self.root, filetypes=[
+                    ("任务库或单份方案", "*.tasks.desktop.json *.toml *.json"),
+                    ("任务库", "*.tasks.desktop.json"), ("单份方案", "*.toml *.json")])
                 if not path:
                     return
-                plan = read_plan(Path(path))
-                pref = Preferences(False, not any(t.strategy == "event_line" for t in enabled(plan)))
+                if path.lower().endswith(".tasks.desktop.json"):
+                    document = read_desktop_plans(Path(path))
+                    name = simpledialog.askstring("导入方案库", "选择要导入的方案名称\n" + "、".join(document["plans"]),
+                                                  initialvalue=document["current"], parent=self.root)
+                    if not name:
+                        return
+                    if name not in document["plans"]:
+                        raise ConfigError("找不到指定的方案")
+                    plan, pref = import_desktop_plan(document, name)
+                elif path.lower().endswith(".desktop.json"):
+                    raise ConfigError("仅支持 *.tasks.desktop.json 任务库或单份 TOML、JSON 方案")
+                else:
+                    plan = read_plan(Path(path))
+                    pref = Preferences(False, not any(t.strategy == "event_line" for t in enabled(plan)))
             elif action == "新建":
                 plan, pref = RoutineConfig((new_task("collect"),), name="新方案"), Preferences()
             if action != "保存":
                 name = simpledialog.askstring(action, "方案名称", parent=self.root,
-                    initialvalue=plan.name + (" 副本" if action in ("复制", "另存为") else ""))
+                    initialvalue=plan.name + (" 副本" if action in ("复制", "另存为", "导入") else ""))
                 if not name or not name.strip():
                     return
                 if name.strip() in self.library.plans:
                     raise ConfigError("请使用未占用的方案名称")
                 plan = replace(plan, name=name.strip())
             self.library.save(plan, pref, rename=self.plan.name if action == "改名" else None)
+            if action == "导入":
+                self.mode.set("离线预演")
             self.select(plan.name)
         except ERRORS as exc:
             self.error(exc)
 
     def add_menu(self):
         choices = []
-        for k in ("collect", "request", "train", "resources", "clan_games", "event", "event_reward",
-                  "ore_inventory", "gift"):
+        for k in ("collect", "request", "train", "resources", "clan_games", "event", "ore_inventory", "gift"):
             name = {"clan_games": "部落竞赛", "event": "刷活动"}.get(k, title(new_task(k)))
             choices.append((name, lambda kind=k: self.add(kind)))
         self.popup(self.add_btn, choices)
@@ -230,14 +247,11 @@ class TaskWindow(Editor):
             new = replace(t, id="task_" + uuid4().hex[:12], enabled=t.strategy != "event_line" and t.enabled)
             self.index += 1
             tasks.insert(self.index, new)
-            if t.id in self.pref.fixed:
-                self.pref = replace(self.pref, fixed=(*self.pref.fixed, new.id))
         elif action == "移除":
             self.empty_stocks.discard(t.id)
             tasks.pop(self.index)
             self.index = max(0, min(self.index, len(tasks)-1))
-            self.pref = replace(self.pref, fixed=tuple(k for k in self.pref.fixed if k != t.id),
-                                pause_after="" if self.pref.pause_after == t.id else self.pref.pause_after,
+            self.pref = replace(self.pref, pause_after="" if self.pref.pause_after == t.id else self.pref.pause_after,
                                 farm=self.pref.farm if any(i.strategy == "event_line" for i in tasks) else ())
         else:
             return self.move(self.index, self.index + (1 if action == "下移" else -1))
@@ -278,8 +292,6 @@ class TaskWindow(Editor):
     def check(self, i):
         tasks = list(self.plan.tasks)
         t = tasks[i]
-        if t.kind == "donate":
-            return
         tasks[i] = replace(t, enabled=not t.enabled)
         self.plan = replace(self.plan, tasks=tuple(tasks))
         self.tick(self.checks[i], not t.enabled)
@@ -347,9 +359,7 @@ class TaskWindow(Editor):
             border.pack(side="left", padx=(2, 6))
             tick = button(border, "", lambda j=i: self.check(j), size=14, bold=True, padx=0, pady=0)
             tick.place(x=1, y=1, width=19, height=19)
-            self.tick(tick, t.enabled and t.kind != "donate")
-            if t.kind == "donate":
-                tick.config(state="disabled")
+            self.tick(tick, t.enabled)
             self.checks.append(tick)
             badge = label(line, "", size=13, color=BLUE if active else MUTED, side="right")
             badge.pack_configure(padx=(0, 7))
@@ -385,15 +395,12 @@ class TaskWindow(Editor):
             text = ""
             if task.strategy == "event_line":
                 text = "补库" if self.pref.farm else "单场"
-            elif task.kind in BATTLE_KINDS or task.kind == "donate":
+            elif task.kind in BATTLE_KINDS:
                 text = short_goal(task)
             badge.configure(text=text if len(text) <= 7 else text[:6]+"…")
         if self.busy:
             return
         cap = self.library.options.max_runs
-        if self.combo:
-            from .combo import MAX_BATTLES
-            cap = MAX_BATTLES
         try:
             blockers = issues(self.plan, self.pref, cap if live else None)
         except ERRORS as exc:
@@ -421,7 +428,7 @@ class TaskWindow(Editor):
         if self.invalid or self.empty_stocks:
             raise ConfigError("请修正无效的数值")
         self.library.check()
-        return freeze(self.path, self.library.options, self.plan, self.pref, combo=self.combo, resume=resume,
+        return freeze(self.path, self.library.options, self.plan, self.pref, resume=resume,
                       live=self.mode.get() == "实机执行" if live is None else live,
                       recovery=self.recovery, consent=consent, free_overflow=self.free_overflow)
 
@@ -442,13 +449,9 @@ class TaskWindow(Editor):
                 detail = f"{i:02}   {title(t)}  ·  {target_text(t) if t.kind != 'event' else short_goal(t)}"
                 if t.games_mode in ("accept_one", "continuous"):
                     detail += f"。最多 {t.max_challenges if t.games_mode == 'continuous' else 1} 条。" + ACCEPT_RISK
-                if t.kind == "event_reward":
-                    detail += "  ·  " + {"shiny": "闪亮矿石", "glowy": "璀璨矿石"}.get(t.free_reward_target, "")
                 if t.kind in BATTLE_KINDS and t.games_mode != "read_only":
-                    name = ("战前固定计划" if t.id in job.pref.fixed else "活动赠兵一字划"
-                            if t.strategy == "event_line" else Path(t.strategy_file).name
-                            if t.strategy_file and Path(t.strategy_file).name != "single_edge.toml"
-                            else STYLES.get(t.strategy, t.strategy))
+                    name = ("活动赠兵一字划" if t.strategy == "event_line"
+                            else "免费检查" if job.pref.free_only else "DeepSeek 战前固定计划")
                     detail += f"\n      {name}  ·  {executor(t, job.pref)}  ·  每场最多 {min(total, t.max_searches)} 次搜敌"
                     detail += f"\n      本项上限 {t.max_battles} 场，{t.max_duration_sec / 60:g} 分钟。"
                     detail += "达标后结束整轮。" if t.stop_on_goal else "达标后继续。"
@@ -495,7 +498,7 @@ class TaskWindow(Editor):
         from .preflight import record
         try:
             job = self.snapshot(live=False)
-            result = record(job.prepare(), "desktop")
+            result = record(job.prepare(), "desktop", free_only=job.pref.free_only)
             messages = list(result["blockers"])
             try:
                 self.snapshot(live=True).prepare()
@@ -553,58 +556,15 @@ class TaskWindow(Editor):
                 self.error(exc)
         button(panel, "应用到草稿", apply, color=BLUE, bg=SOFT).pack(anchor="e")
         divider(panel, 10)
-        label(row(panel), "策略文件、配兵和法术分页采集、活动只读检查", bold=True)
-        button(panel, "打开原有工具窗口  ›", lambda: run(self.legacy_tools), color=BLUE).pack(anchor="w")
-        divider(panel, 6)
-        label(row(panel), "验收与续办", bold=True)
-        bottom = row(panel, pady=4)
-        button(bottom, "载入组合 1.5", lambda: run(self.combo_plan), color=BLUE).pack(side="left")
+        label(row(panel), "DeepSeek 战前固定计划", bold=True)
+        label(row(panel), "实机会发送脱敏阵图并按次计费。请核对预算，在基础配置 [hybrid_ai] 中设置\n"
+              "battle_enabled = true 和 strict_scout_names = true。竞赛战斗还需 activity_enabled = true。\n"
+              f"密钥环境变量为 {self.library.base.hybrid_ai.api_key_env}。更改后请重新打开软件。",
+              color=MUTED, wraplength=610, size=13)
         if self.pending():
-            button(bottom, "继续余下任务", lambda: run(lambda: self.start(resume=True)), color=BLUE).pack(side="left")
-        label(row(panel), "组合验收需单独选择实机并开始。自动启动关闭，最长 110 分钟。", color=MUTED, size=13)
+            button(panel, "继续余下任务", lambda: run(lambda: self.start(resume=True)), color=BLUE).pack(anchor="w")
         label(row(panel, pady=6), "快捷键   空格勾选   Alt + ↑ / ↓ 排序   Ctrl + Enter 开始   Esc 停止或返回",
               color=MUTED, size=13)
-
-    def combo_plan(self):
-        from .combo import combo_plan
-        self.plan = combo_plan()
-        self.pref = Preferences(False, False)
-        self.combo, self.recovery, self.free_overflow = True, False, False
-        self.drafts = {}
-        self.empty_stocks = set()
-        self.index = 2
-        self.render()
-
-    def legacy_tools(self):
-        from .gui import AutoCOCApp
-        if self.tool_app and self.tool_app.root.winfo_exists():
-            self.tool_app.root.lift()
-            return
-        desktop = self
-
-        class DataTools(AutoCOCApp):
-            def _confirm(self, action):
-                if desktop.busy or self.controller.running:
-                    desktop.error("已有任务正在运行，请先停止并等待核验结束")
-                    return False
-                return messagebox.askyesno("仅本次实机读取", action + "需要操作游戏并保存截图。"
-                                           "请确认指定实例空闲且游戏位于主村。是否继续？",
-                                           default="no", parent=self.root)
-
-            def start_picker(self):
-                if self._confirm("配兵和法术分页采集"):
-                    super().start_picker()
-
-            def start_event_check(self):
-                if self._confirm("检查活动进度"):
-                    super().start_event_check()
-
-        win = tk.Toplevel(self.root)
-        self.tool_app = tools = DataTools(win, self.path, controller=ToolsController())
-        tools.pages.select(1)
-        tools.start_button.configure(command=lambda: self.error("请在日常任务窗口开始本轮"))
-        tools.single_button.configure(command=lambda: self.error("请载入「打一场」方案"))
-        win.title("AutoCOC · 策略与数据工具")
 
     def view_frame(self, path):
         try:
@@ -798,8 +758,6 @@ class TaskWindow(Editor):
         for t in self.job.config.routine.tasks:
             battle = t.kind in BATTLE_KINDS and t.strategy != "event_line" and t.games_mode != "read_only"
             tasks[t.id] = short_goal(t) if battle else title(t)
-        if self.job.combo:
-            tasks["farm"] = "组合刷资源"
         if kind == "startup":
             self.progress_note = data["text"]
         elif kind == "task_started":
@@ -861,19 +819,14 @@ class TaskWindow(Editor):
         if repaint and self.showing_progress:
             self.progress_view()
         # Worker exit can race the last queue read. Consume its final report before destroying Tk.
-        if self.closing and not self.busy and not self.controller.running and not self.tools_running():
+        if self.closing and not self.busy and not self.controller.running:
             self.root.destroy()
             return
         self.root.after(70, self.poll)
 
-    def tools_running(self):
-        return self.tool_app is not None and self.tool_app.controller.running
-
     def close(self):
-        if self.busy or self.controller.running or self.tools_running():
+        if self.busy or self.controller.running:
             self.closing = True
-            if self.tools_running():
-                self.tool_app.close()
             self.stop()
         else:
             self.root.destroy()

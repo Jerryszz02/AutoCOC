@@ -1,7 +1,7 @@
 """The only startup authority for the task desktop. Called inside live_guard."""
 from contextlib import contextmanager
 import ctypes
-from datetime import datetime, timedelta
+from datetime import timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -60,8 +60,8 @@ def account_reference():
     target = folder / "task-home.png"
     marker = folder / "task-home.json"
     if not target.exists() and not marker.exists():
-        from .tool_campaign import reference_home
-        from .hybrid_samples_capture import _check_home
+        from .account_guard import reference_home
+        from .device_reader import _check_home
         data = reference_home().read_bytes()
         _check_home(data, data)
         with target.open("xb") as stream:
@@ -163,7 +163,7 @@ def idle_dialog(frame):
 
 def verify_reload(config, session):
     """Only the one verified idle reload may replace the game's window token."""
-    from .hybrid_samples_capture import _Reader
+    from .device_reader import _Reader
 
     old = session.reader
     original = old.binding

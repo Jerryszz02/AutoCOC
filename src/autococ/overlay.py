@@ -25,8 +25,8 @@ CLOSE = Path(__file__).resolve().parents[2] / "assets/catalogs/hero_detail_close
 DENY = re.compile(r"支付|宝石|购买|充值|元|升级|更新|账户|账号|登录|绑定|验证|连接|设备|重载|"
                   r"确定|确认|取消|领取|密码|捐赠|请求|战斗结束|搜索对手|￥|¥|\$|"
                   r"buy|login|update|purchase|confirm|account|payment|gems?", re.I)
-BOUNDARIES = {"launch", "collect", "request", "train", "battle", "donate",
-              "after_collect", "after_request", "after_train", "after_donate"}
+BOUNDARIES = {"launch", "collect", "request", "train", "battle",
+              "after_collect", "after_request", "after_train"}
 
 
 def candidate(frame):

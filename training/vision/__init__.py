@@ -1,1 +1,0 @@
-"""Versioned vision dataset utilities."""

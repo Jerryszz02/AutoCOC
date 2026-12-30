@@ -362,7 +362,7 @@ def test_idle_recovery_requires_exact_message_and_permission(tmp_path, monkeypat
 
 @pytest.mark.parametrize("change", ["window", "display", "device", "moving", "old_capture"])
 def test_reload_requires_stable_game_on_the_same_display(tmp_path, monkeypatch, change):
-    from autococ import hybrid_samples_capture
+    from autococ import device_reader
     binding = ("same", "2", "new-window")
     fresh = NS(binding=binding, serial=boot.SERIAL)
     if change == "display":
@@ -374,7 +374,7 @@ def test_reload_requires_stable_game_on_the_same_display(tmp_path, monkeypatch, 
     session = NS(reader=reader, check_device=Mock())
     if change == "old_capture":
         session.check_device.side_effect = FlowError("stale session")
-    monkeypatch.setattr(hybrid_samples_capture, "_Reader", lambda _: fresh)
+    monkeypatch.setattr(device_reader, "_Reader", lambda _: fresh)
     if change == "window":
         boot.verify_reload(None, session)
         assert reader.binding == binding
@@ -394,7 +394,7 @@ def test_startup_black_transition_is_never_a_usable_frame(tmp_path, monkeypatch,
                                                           pixel, retries):
     import numpy as np
     from autococ import images
-    from autococ.live_acceptance import LiveSession
+    from autococ.live_session import LiveSession
     rig = Rig(monkeypatch, tmp_path, "village")
     capture = Mock()
     capture.capture_screenshot_artifact.return_value = NS(width=2560, height=1440)
@@ -415,7 +415,7 @@ def test_startup_black_transition_is_never_a_usable_frame(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("cancel", [True, False])
 def test_startup_rechecks_after_black_or_stops(monkeypatch, tmp_path, cancel):
-    from autococ.live_acceptance import LiveSession
+    from autococ.live_session import LiveSession
     from autococ.session import BlackFrame
     from autococ.single_round import RoundSession
 
@@ -522,8 +522,8 @@ def test_defense_must_still_observe_two_homes(tmp_path, monkeypatch):
 ])
 def test_account_glint_discards_failed_image_and_needs_two_clean_homes(monkeypatch, tmp_path, case):
     import numpy as np
-    from autococ import hybrid_samples_capture as capture
-    from autococ import live_acceptance as live
+    from autococ import device_reader as capture
+    from autococ import live_session as live
     from autococ.single_round import RoundSession
 
     session = live.LiveSession(Rig(monkeypatch, tmp_path, "village").config, Mock(), Mock(), tmp_path)
@@ -585,8 +585,8 @@ def test_account_glint_discards_failed_image_and_needs_two_clean_homes(monkeypat
 ])
 def test_returning_from_settlement_discards_only_bright_glyph_edges(monkeypatch, tmp_path, case):
     import numpy as np
-    from autococ import hybrid_samples_capture as capture
-    from autococ import live_acceptance as live
+    from autococ import device_reader as capture
+    from autococ import live_session as live
     from autococ.single_round import RoundSession, PendingAction
 
     session = live.LiveSession(Rig(monkeypatch, tmp_path, "village").config, Mock(), Mock(), tmp_path)
@@ -657,7 +657,7 @@ def test_returning_from_settlement_discards_only_bright_glyph_edges(monkeypatch,
 def test_balance_clipped_gem_digit_requires_original_pixels_and_two_new_homes(monkeypatch, tmp_path, case, task):
     import cv2
     import numpy as np
-    from autococ import live_acceptance as live, single_round as sr
+    from autococ import live_session as live, single_round as sr
     from autococ.reporting import TaskResult
 
     session = live.LiveSession(Rig(monkeypatch, tmp_path, "village").config, Mock(), Mock(), tmp_path)
@@ -672,7 +672,9 @@ def test_balance_clipped_gem_digit_requires_original_pixels_and_two_new_homes(mo
     if case != "no_desktop":
         session.desktop_allowance = object()
     monkeypatch.setattr(live, "account", Mock())
-    monkeypatch.setattr(sr, "verified_battle", lambda *_: True)
+    session.live_timeline = True
+    session.config = replace(session.config, hybrid_ai=replace(session.config.hybrid_ai, battle_enabled=True))
+    monkeypatch.setattr("autococ.live_battle.verified", lambda *_: True)
     monkeypatch.setattr(sr, "home_navigation_verified", lambda f: f.scene == "village")
     expected = dict(gold=10000, elixir=20000, dark_elixir=500, gems=1234)
     frames = []

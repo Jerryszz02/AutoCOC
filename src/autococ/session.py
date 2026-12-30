@@ -78,7 +78,6 @@ class GameSession:
         self.deadline = time.monotonic() + config.stop.max_duration_sec
         self.task_deadline = self.deadline
         self.last_snapshot: SceneSnapshot | None = None
-        self._enrichable_capture: dict[str, object] | None = None
         self.frame_number = 0
         self.action_count = 0
         self._input_attempt_generation = 0
@@ -88,11 +87,6 @@ class GameSession:
         self.logger = logger or logging.getLogger(__name__)
         self.client_version = "unknown"
         self.client_version_code: int | None = None
-        self.vision_model_error: str | None = None
-        self.prepared_building_model = None
-        from .evidence import EvidenceBudget
-        self.evidence_budget = (EvidenceBudget(self._frame_directory(), config.vision_agent.evidence_limit_mb * 1024 * 1024)
-                                if config.vision_agent.enabled else None)
 
     @classmethod
     def connect(cls, config: AppConfig, adb: ADBClient, serial: str, directory: Path,
@@ -179,27 +173,6 @@ class GameSession:
             except Exception:
                 pass
             session.recognizer.client_version = session.client_version
-            if getattr(config, "vision_agent", None) is not None and config.vision_agent.enabled:
-                from .model_vision import BuildingModel, SceneModel, ModelUnavailable
-                model_dir = Path(config.vision_agent.model_dir)
-                if not config.vision_agent.model_dir:
-                    session.vision_model_error = "Model directory is not configured"
-                else:
-                    if not model_dir.is_absolute():
-                        model_dir = config.source_path.resolve().parent / model_dir
-                    try:
-                        scene_model = SceneModel(model_dir / "scene", client_version=session.client_version)
-                        building_model = BuildingModel(model_dir / "building", client_version=session.client_version)
-                        from .model_release import require_released_model
-                        for model in (scene_model, building_model):
-                            require_released_model(model)
-                        session.recognizer.scene_model = scene_model
-                        session.prepared_building_model = building_model
-                    except (ModelUnavailable, OSError, ValueError) as exc:
-                        session.vision_model_error = str(exc)
-                        session.recognizer.scene_model = None
-                        session.recognizer.building_model = None
-                        session.prepared_building_model = None
             session.event("session_connected", launch_requested=launch,
                           launch_issued=launch and not already_foreground,
                           reused_foreground=already_foreground,
@@ -266,40 +239,18 @@ class GameSession:
         self._uncertain_input = False
         self.check_deadline()
 
-    def observe(self, label: str = "observe", *, purpose: str = "full", slot: dict | None = None,
-                _transient: bool = False) -> SceneSnapshot:
+    def observe(self, label: str = "observe", *, purpose: str = "full", slot: dict | None = None) -> SceneSnapshot:
         self.check_deadline()
         previous = self.last_snapshot
         self.last_snapshot = None
-        self._enrichable_capture = None
         self.frame_number += 1
         safe_label = "".join(c if c.isalnum() or c in "-_" else "-" for c in label)
         path = self._frame_directory() / f"{self.frame_number:05d}-{safe_label}.png"
         captured_at = time.monotonic()
-        artifact = (self.evidence_budget.capture(self.capture, path, transient=_transient) if self.evidence_budget is not None
-                    else self.capture.capture_screenshot_artifact(path))
+        artifact = self.capture.capture_screenshot_artifact(path)
         requested_at = getattr(artifact, "requested_at_monotonic", None)
         if isinstance(requested_at, (int, float)) and math.isfinite(requested_at):
             captured_at = min(captured_at, requested_at)
-        capture_binding = None
-        if purpose == "line_boundary_wait":
-            pixels_ready_at = getattr(artifact, "pixels_ready_at_monotonic", None)
-            frame_id = getattr(artifact, "frame_id", None)
-            requested_utc = getattr(artifact, "requested_at_utc", None)
-            if (Path(artifact.path).resolve() != path.resolve()
-                    or type(requested_at) not in (int, float) or not math.isfinite(requested_at)
-                    or type(pixels_ready_at) not in (int, float) or not math.isfinite(pixels_ready_at)
-                    or pixels_ready_at < requested_at or not isinstance(frame_id, str) or not frame_id
-                    or not isinstance(requested_utc, str) or not requested_utc):
-                raise FlowError("Boundary capture provenance is incomplete")
-            with path.open("rb") as source:
-                frame_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
-            capture_binding = {"path": path.resolve(), "sha256": frame_sha256,
-                               "frame_id": frame_id, "captured_at": captured_at,
-                               "requested_at": requested_at, "pixels_ready_at": pixels_ready_at,
-                               "requested_utc": requested_utc, "frame_number": self.frame_number,
-                               "action_count": self.action_count,
-                               "input_attempt_generation": self._input_attempt_generation}
         resolution = (artifact.width, artifact.height)
         if self._binding is not None and (self.single_round and resolution != (2560, 1440)
                 or self.frame_number > 1 and resolution != self.context.screen_resolution):
@@ -321,12 +272,7 @@ class GameSession:
         if purpose != "full":
             snapshot = self.recognizer.recognize_battle(path, purpose=purpose, slot=slot, previous=previous)
         else:
-            if self.config.vision_agent.enabled and (
-                    getattr(self.recognizer, "scene_model", None) is not None or
-                    getattr(self.recognizer, "building_model", None) is not None):
-                snapshot = self.recognizer.recognize(path, captured_at=captured_at)
-            else:
-                snapshot = self.recognizer.recognize(path)
+            snapshot = self.recognizer.recognize(path)
         snapshot.observations["recognition_elapsed_sec"] = time.monotonic() - recognition_started
         snapshot.observations["observation_elapsed_sec"] = time.monotonic() - captured_at
         snapshot.observations["observed_at_monotonic"] = captured_at
@@ -350,120 +296,17 @@ class GameSession:
         if snapshot.scene == "enemy_village" and self.single_round:
             snapshot.observations["scout_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         self.last_snapshot = snapshot
-        if self.evidence_budget is not None:
-            snapshot.observations["evidence_retention"] = "transient" if _transient else "retained"
         self.event("observation", frame=str(path), scene=snapshot.scene, confidence=snapshot.confidence,
                    observations=snapshot.observations)
-        if capture_binding is not None:
-            capture_binding["snapshot"] = snapshot
-            self._enrichable_capture = capture_binding
         self.logger.info("scene=%s confidence=%.2f capture=%.3fs recognition=%.3fs total=%.3fs frame=%s",
                          snapshot.scene, snapshot.confidence, snapshot.observations["capture_elapsed_sec"],
                          snapshot.observations["recognition_elapsed_sec"],
                          snapshot.observations["observation_elapsed_sec"], path.name)
         return snapshot
 
-    def enrich_current_boundary_capture(self, snapshot: SceneSnapshot, *, expires_at: float) -> SceneSnapshot:
-        """Fully recognize the latest immutable fast frame without another capture."""
-        current = self.last_snapshot
-        binding = self._enrichable_capture
-        # An unsuccessful enrichment must never leave the fast frame actionable.
-        self.last_snapshot = None
-        self._enrichable_capture = None
-        try:
-            self.check_deadline()
-            if (binding is None or current is not snapshot or binding.get("snapshot") is not snapshot
-                    or snapshot.observations.get("recognition_scope") != "line_boundary_wait"
-                    or snapshot.observations.get("fast_fallback") is not False
-                    or type(expires_at) not in (int, float) or not math.isfinite(expires_at)
-                    or self.frame_number != binding["frame_number"]
-                    or self.action_count != binding["action_count"]
-                    or self._input_attempt_generation != binding["input_attempt_generation"]
-                    or snapshot.screenshot_path.resolve() != binding["path"]):
-                raise FlowError("Boundary enrichment source is no longer current")
-            for key, value in (("frame_id", binding["frame_id"]),
-                               ("observed_at_monotonic", binding["captured_at"]),
-                               ("requested_at_monotonic", binding["requested_at"]),
-                               ("pixels_ready_at_monotonic", binding["pixels_ready_at"]),
-                               ("captured_at_utc", binding["requested_utc"]),
-                               ("capture_timestamp_basis", "capture_request_start")):
-                if snapshot.observations.get(key) != value:
-                    raise FlowError("Boundary enrichment capture metadata changed")
-            deadline = min(expires_at, self.deadline, self.task_deadline,
-                           binding["captured_at"] + 30)
-            if time.monotonic() >= deadline:
-                raise FlowError("Boundary enrichment deadline expired")
-
-            def unchanged() -> bool:
-                if (self.last_snapshot is not None or self.frame_number != binding["frame_number"]
-                        or self.action_count != binding["action_count"]
-                        or self._input_attempt_generation != binding["input_attempt_generation"]):
-                    return False
-                try:
-                    with snapshot.screenshot_path.open("rb") as source:
-                        return hashlib.file_digest(source, "sha256").hexdigest() == binding["sha256"]
-                except OSError:
-                    return False
-
-            if not unchanged():
-                raise FlowError("Boundary enrichment source pixels changed")
-            started = time.monotonic()
-            full = self.recognizer.recognize(snapshot.screenshot_path, captured_at=binding["captured_at"])
-            self.check_deadline()
-            if time.monotonic() >= deadline:
-                raise FlowError("Boundary enrichment deadline expired")
-            if (not unchanged() or full.screenshot_path.resolve() != binding["path"]
-                    or full.scene != "enemy_village" or not math.isfinite(full.confidence)
-                    or full.confidence < .8 or full.observations.get("recognition_scope", "full") != "full"
-                    or full.observations.get("fast_fallback") is True):
-                raise FlowError("Boundary enrichment full recognition is unverified")
-            for key, value in (("frame_id", binding["frame_id"]),
-                               ("observed_at_monotonic", binding["captured_at"]),
-                               ("requested_at_monotonic", binding["requested_at"]),
-                               ("pixels_ready_at_monotonic", binding["pixels_ready_at"]),
-                               ("captured_at_utc", binding["requested_utc"]),
-                               ("capture_timestamp_basis", "capture_request_start")):
-                if key in full.observations and full.observations[key] != value:
-                    raise FlowError("Boundary enrichment full output changed capture metadata")
-            observations = dict(full.observations)
-            for key in ("observed_at_monotonic", "captured_at_utc", "capture_timestamp_basis",
-                        "frame_id", "requested_at_monotonic", "pixels_ready_at_monotonic",
-                        "payload_ready_at_monotonic", "published_at_monotonic", "pixels_elapsed_sec",
-                        "encode_elapsed_sec", "handoff_elapsed_sec", "capture_method",
-                        "capture_elapsed_sec", "evidence_retention"):
-                if key in snapshot.observations:
-                    observations[key] = snapshot.observations[key]
-            observations["recognition_scope"] = "full"
-            observations["recognition_elapsed_sec"] = time.monotonic() - started
-            observations["observation_elapsed_sec"] = time.monotonic() - binding["captured_at"]
-            enriched = replace(full, observations=observations)
-            self.event("recognition_enrichment", frame=str(enriched.screenshot_path),
-                       frame_id=binding["frame_id"], frame_sha256=binding["sha256"],
-                       observed_at_monotonic=binding["captured_at"],
-                       requested_at_monotonic=binding["requested_at"],
-                       pixels_ready_at_monotonic=binding["pixels_ready_at"],
-                       action_count=binding["action_count"], scene=enriched.scene,
-                       confidence=enriched.confidence, observations=enriched.observations)
-            self.check_deadline()
-            if time.monotonic() >= deadline or not unchanged():
-                raise FlowError("Boundary enrichment expired before publication")
-            self.last_snapshot = enriched
-            return enriched
-        except BaseException:
-            self.last_snapshot = None
-            raise
-
     def wait_for(self, scenes: set[str], *, timeout_sec: float = 30, label: str = "wait",
                  purpose: str = "full", poll_interval_sec: float | None = None) -> SceneSnapshot:
         deadline = min(time.monotonic() + timeout_sec, self.deadline, self.task_deadline)
-        if self.evidence_budget is not None:
-            try:
-                return self._wait_for_bounded_evidence(scenes, deadline, label, purpose, poll_interval_sec)
-            finally:
-                if self.last_snapshot is not None:
-                    self.evidence_budget.retain(self.last_snapshot.screenshot_path)
-                    self.last_snapshot.observations["evidence_retention"] = "retained"
-                    self.event("wait_evidence_retained", frame=str(self.last_snapshot.screenshot_path))
         while True:
             if time.monotonic() >= deadline:
                 raise FlowError(f"Expected {sorted(scenes)} before deadline")
@@ -471,25 +314,6 @@ class GameSession:
             if time.monotonic() >= deadline:
                 raise FlowError(f"Expected {sorted(scenes)} before deadline; frame={snapshot.screenshot_path}")
             if snapshot.scene in scenes and math.isfinite(snapshot.confidence) and snapshot.confidence >= 0.8:
-                return snapshot
-            if snapshot.scene in {"maintenance", "disconnected", "account_in_use"}:
-                raise FlowError(f"Game interruption: {snapshot.scene}")
-            interval = self.config.runtime.poll_interval_sec if poll_interval_sec is None else poll_interval_sec
-            next_poll = min(time.monotonic() + interval, deadline)
-            while time.monotonic() < next_poll:
-                self.check_deadline()
-                time.sleep(min(.1, max(0, next_poll - time.monotonic())))
-
-    def _wait_for_bounded_evidence(self, scenes: set[str], deadline: float, label: str,
-                                   purpose: str, poll_interval_sec: float | None) -> SceneSnapshot:
-        """Recycle this wait's intermediate polls; retain the result or last failure."""
-        while True:
-            if time.monotonic() >= deadline:
-                raise FlowError(f"Expected {sorted(scenes)} before deadline")
-            snapshot = self.observe(label, purpose=purpose, _transient=True)
-            if time.monotonic() >= deadline:
-                raise FlowError(f"Expected {sorted(scenes)} before deadline; frame={snapshot.screenshot_path}")
-            if snapshot.scene in scenes and math.isfinite(snapshot.confidence) and snapshot.confidence >= .8:
                 return snapshot
             if snapshot.scene in {"maintenance", "disconnected", "account_in_use"}:
                 raise FlowError(f"Game interruption: {snapshot.scene}")
@@ -526,7 +350,7 @@ class GameSession:
         """Record the one HOME input that may authorize a narrow unknown-scene close."""
         from .resource_capacity import _LAYOUT
 
-        if ((self.client_version, self.client_version_code) not in {("18.647.2", 180647003), ("19.32.21", 190032022)}
+        if ((self.client_version, self.client_version_code) != ("19.32.21", 190032022)
                 or resource not in _LAYOUT or point != _LAYOUT[resource][0]
                 or snapshot.scene != "village"):
             raise FlowError("Resource tooltip open is not verified")
@@ -543,8 +367,8 @@ class GameSession:
         self.check_deadline()
         active = self._active_resource_capacity
         age = time.monotonic() - float(snapshot.observations.get("observed_at_monotonic", 0))
-        if ((self.client_version, self.client_version_code) not in {("18.647.2", 180647003), ("19.32.21", 190032022)}
-                or resource not in _LAYOUT or point != ((980, 12) if self.client_version == "19.32.21" else _LAYOUT[resource][0])
+        if ((self.client_version, self.client_version_code) != ("19.32.21", 190032022)
+                or resource not in _LAYOUT or point != (980, 12)
                 or snapshot is not self.last_snapshot or snapshot.scene != "unknown"
                 or not math.isfinite(age) or not 0 <= age <= 30
                 or not isinstance(active, dict) or active.get("resource") != resource
@@ -577,7 +401,7 @@ class GameSession:
                           plan_id: str) -> None:
         """One bounded input for an already frozen battle plan, without observation.
 
-        Only prepared_battle calls this after validating its separate plan
+        The fixed timeline calls this after validating its separate plan
         permission. An uncertain transport result is never retried here.
         """
         self.check_deadline()
@@ -641,108 +465,6 @@ class GameSession:
         self.last_snapshot = None
         with self.device_call("swipe"):
             self.context.swipe(*start, *end, 800)
-
-    def swipe_battle_bar(self, snapshot: SceneSnapshot, *, direction: str, reason: str) -> None:
-        """Scroll only the positively observed deployment toolbar.
-
-        Left/right describe the finger gesture. No old card coordinate remains
-        actionable after a swipe; the caller must capture the new viewport.
-        """
-        self._validate_snapshot(snapshot)
-        if (snapshot.scene not in {"enemy_village", "battle"} or direction not in {"left", "right"}
-                or tuple(self.config.game.baseline_resolution) != (1280, 720)):
-            raise FlowError("Battle toolbar scroll requires a recognized battle and supported layout")
-        battle = snapshot.observations.get("battle")
-        slots = battle.get("slots", []) if isinstance(battle, dict) else []
-        anchors = []
-        for card in slots:
-            if not isinstance(card, dict) or card.get("kind") not in {"troop", "spell", "hero", "siege"}:
-                continue
-            box, point = card.get("bbox"), card.get("point")
-            evidence = card.get("evidence")
-            if (not isinstance(box, (tuple, list)) or len(box) != 4
-                    or not isinstance(point, (tuple, list)) or len(point) != 2
-                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in (*box, *point))
-                    or not (0 <= box[0] < point[0] < box[2] <= 1280
-                            and 575 <= box[1] < point[1] < box[3] <= 720)
-                    or not (40 <= box[2] - box[0] <= 180 and 70 <= box[3] - box[1] <= 145)
-                    or not isinstance(evidence, dict) or evidence.get("method") != "independent_card_border"):
-                continue
-            identity = card.get("confidence")
-            reading = evidence.get("count")
-            quantity = reading.get("confidence") if isinstance(reading, dict) else None
-            known_identity = bool(card.get("unit_id")) and type(identity) in (int, float) and .9 <= identity <= 1
-            known_count = (type(card.get("count")) is int and card["count"] >= 0
-                           and type(quantity) in (int, float) and .9 <= quantity <= 1)
-            if known_identity or known_count:
-                anchors.append(box)
-        if len(anchors) < 2 or len({round(box[0]) for box in anchors}) < 2:
-            raise FlowError("Battle toolbar lacks independent current-frame card anchors")
-        top, bottom = max(box[1] for box in anchors), min(box[3] for box in anchors)
-        if bottom - top < 60:
-            raise FlowError("Battle toolbar cards do not share one confirmed row")
-        y = round((top + bottom) / 2)
-        start, end = ((1060, y), (220, y)) if direction == "left" else ((220, y), (1060, y))
-        self.event("swipe_battle_bar", frame=str(snapshot.screenshot_path), scene=snapshot.scene,
-                   start=list(start), end=list(end), direction=direction, reason=reason)
-        with self.device_call("swipe"):
-            self.context.swipe(*start, *end, 550)
-        self.last_snapshot = None
-
-    def swipe_army_catalog(self, snapshot: SceneSnapshot, *, direction: str, reason: str) -> None:
-        """Page the open troop/spell picker, after validating its current frame.
-
-        The gesture stays inside the card grid and never reaches the add/remove
-        controls above it or the edge arrow. A new observation is required for
-        each page; callers cannot reuse an old editor position.
-        """
-        self._validate_snapshot(snapshot)
-        if snapshot.scene != "training" or direction not in {"next", "previous"}:
-            raise FlowError("Army catalog swipe requires an observed training editor and direction")
-        texts = snapshot.observations.get("ocr") or []
-        if not any("编辑军队配置" in str(item.get("text", ""))
-                   and 450 <= (item.get("bbox") or [0])[0] <= 750 for item in texts):
-            raise FlowError("Army configuration editor title is not visible")
-        import cv2
-        import numpy as np
-        image = cv2.imread(str(snapshot.screenshot_path))
-        if image is None:
-            raise FlowError("Army catalog frame cannot be decoded")
-        height, width = image.shape[:2]
-        x1, x2 = round(250 * width / 1280), round(1100 * width / 1280)
-        y1, y2 = round(480 * height / 720), round(555 * height / 720)
-        hsv = cv2.cvtColor(image[y1:y2, x1:x2], cv2.COLOR_BGR2HSV)
-        # The expanded picker has saturated blue or red/gold super-troop
-        # cards here; a collapsed picker leaves the dark panel in this area.
-        card_fraction = float(np.mean((hsv[:, :, 1] >= 75) & (hsv[:, :, 2] >= 125)))
-        if card_fraction < 0.22:
-            raise FlowError("Expanded army card catalog is not visible")
-        start, end = ((980, 500), (330, 500)) if direction == "next" else ((330, 500), (980, 500))
-        self.event("swipe_army_catalog", frame=str(snapshot.screenshot_path),
-                   scene=snapshot.scene, start=list(start), end=list(end),
-                   direction=direction, reason=reason)
-        with self.device_call("swipe"):
-            self.context.swipe(*start, *end, 550)
-
-    def close_army_catalog(self, snapshot: SceneSnapshot, *, reason: str) -> None:
-        """Dismiss the open army picker without editing a card or the preset."""
-        self.check_deadline()
-        if snapshot is not self.last_snapshot:
-            raise FlowError("Army picker close refers to an obsolete observation")
-        age = time.monotonic() - float(snapshot.observations.get("observed_at_monotonic", 0))
-        if not 0 <= age <= 30 or snapshot.scene not in {"training", "unknown"}:
-            raise FlowError("Army picker close requires a fresh editor frame")
-        texts = snapshot.observations.get("ocr") or []
-        has_capacity = any(re.fullmatch(r"\d+/\d+", str(x.get("text", "")))
-                           and 450 <= (x.get("bbox") or [0])[0] <= 750
-                           and 50 <= (x.get("bbox") or [0, 0])[1] <= 200 for x in texts)
-        picker_numbers = sum(bool(re.fullmatch(r"\d{1,2}", str(x.get("text", ""))))
-                             and (x.get("bbox") or [0, 0])[1] >= 480 for x in texts)
-        if not has_capacity or picker_numbers < 8:
-            raise FlowError("Expanded army picker cannot be confirmed in this frame")
-        self.event("close_army_catalog", frame=str(snapshot.screenshot_path), reason=reason)
-        with self.device_call("back"):
-            self.context.back()
 
     @staticmethod
     def buttons(snapshot: SceneSnapshot, name: str) -> list[dict]:

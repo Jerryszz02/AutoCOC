@@ -28,7 +28,7 @@ from .scene import SceneSnapshot
 from .single_round import PRICE, ROOT, SingleRunner, prepare_queue
 from .social import request_reinforcements
 from .timeline_execution import SimClock, SimDevice, execute
-from .tool_campaign import verify_ledger
+from .account_guard import verify_ledger
 from .village import collect_resources
 
 
@@ -50,7 +50,7 @@ def preview(routine):
 
 
 def default_routine():
-    path = ROOT / "docs/examples/hybrid-daily.toml"
+    path = ROOT / "docs/examples/deepseek-daily.toml"
     return routine_from_dict(tomllib.loads(path.read_text("utf8"))["routine"])
 
 
@@ -239,7 +239,7 @@ def _battle(task, routine, journal, report, scenario):
         base = example_scout()
         scout = replace(base, opponent=f"opponent-{journal.searches}", view=f"view-{journal.searches}",
                         seen_at=clock.now(), expires=clock.now()+30, round_end=limit,
-                        goal=task.resource_filter, searches_left=allowed-index-1)
+                        searches_left=allowed-index-1)
         clock.ms += 1100  # Two simulated stable observations after the cloud transition.
 
         def reply(request, deadline):
@@ -248,8 +248,6 @@ def _battle(task, routine, journal, report, scenario):
             raw = example_reply(request, deadline)
             if scenario == "unknown" or scenario == "skip" and index == 0:
                 data = dict(json.loads(raw), decision=scenario, actions=[])
-                if scenario == "unknown":
-                    data["resources"] = None
                 return json.dumps(data)
             return raw
 

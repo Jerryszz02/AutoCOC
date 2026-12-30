@@ -3,7 +3,7 @@
 import unittest
 
 from autococ.errors import ConfigError
-from autococ.routine_config import ResourceFilter, TaskSpec, routine_from_dict, routine_to_dict
+from autococ.routine_config import TaskSpec, routine_from_dict, routine_to_dict
 
 
 class RoutineFilterDefaultsTests(unittest.TestCase):
@@ -18,57 +18,44 @@ class RoutineFilterDefaultsTests(unittest.TestCase):
             routine_from_dict({"tasks": [{"id": "ores", "kind": "ore_inventory",
                                           "free_reward_target": "shiny"}]})
 
-    def test_free_event_reward_requires_explicit_known_target_only_when_enabled(self):
-        for payload in ({"id": "reward", "kind": "event_reward"},
-                        {"id": "reward", "kind": "event_reward", "free_reward_target": "paid"},
-                        {"id": "reward", "kind": "event_reward", "free_reward_target": ""}):
-            with self.assertRaises(ConfigError):
-                routine_from_dict({"tasks": [payload]})
-        disabled = routine_from_dict({"tasks": [{"id": "reward", "kind": "event_reward",
-                                                "enabled": False}]})
-        self.assertEqual(disabled.tasks[0].free_reward_target, "")
-        for target in ("shiny", "glowy"):
-            routine = routine_from_dict({"tasks": [{"id": "reward", "kind": "event_reward",
-                                                    "free_reward_target": target}]})
-            self.assertEqual(routine_from_dict(routine_to_dict(routine)), routine)
-        with self.assertRaises(ConfigError):
-            routine_from_dict({"tasks": [{"id": "battle", "kind": "event",
-                                          "free_reward_target": "shiny"}]})
+    def test_obsolete_tasks_are_rejected_before_the_queue_can_start(self):
+        for kind in ("donate", "event_reward"):
+            with self.subTest(kind=kind), self.assertRaises(ConfigError):
+                routine_from_dict({"tasks": [{"id": "old", "kind": kind}]})
 
-    def test_battle_task_defaults_match_direct_and_parsed_construction(self):
-        expected = {
-            "resources": ResourceFilter(min_total=300000),
-            "event": ResourceFilter(enabled=False),
-            "clan_games": ResourceFilter(enabled=False),
-        }
-        for kind, rule in expected.items():
+    def test_default_filter_is_disabled_for_all_battle_goals(self):
+        for kind, options in (("resources", {}), ("event", {"event_track": "battle_treasure", "goal": {"target": 3}}),
+                              ("clan_games", {"games_mode": "current"})):
             with self.subTest(kind=kind):
-                direct = TaskSpec(kind, kind)
-                parsed = routine_from_dict({"tasks": [{"id": kind, "kind": kind}]}).tasks[0]
-                self.assertEqual(direct.resource_filter, rule)
-                self.assertEqual(parsed.resource_filter, rule)
-                direct.validate()
-
-    def test_explicit_conditions_are_not_augmented_by_defaults(self):
-        for kind in ("resources", "event", "clan_games"):
-            with self.subTest(kind=kind):
-                selected = ResourceFilter(enabled=True, min_dark_elixir=9000)
-                direct = TaskSpec(kind, kind, resource_filter=selected)
-                parsed = routine_from_dict({"tasks": [{"id": kind, "kind": kind,
-                    "resource_filter": {"enabled": True, "min_dark_elixir": 9000}}]}).tasks[0]
-                self.assertEqual(direct.resource_filter, selected)
-                self.assertEqual(parsed.resource_filter, selected)
-                self.assertIsNone(parsed.resource_filter.min_total)
-
-    def test_explicit_invalid_filter_still_fails_validation(self):
-        for value in (None, {"enabled": False}, "disabled"):
-            with self.subTest(value=value):
+                task = {"id": "battle", "kind": kind, "strategy": "edrag_hybrid", **options}
+                parsed = routine_from_dict({"tasks": [task]})
+                self.assertNotIn("resource_filter", routine_to_dict(parsed)["tasks"][0])
+                self.assertEqual(routine_from_dict(routine_to_dict(parsed)), parsed)
+                task["resource_filter"] = {"enabled": True, "min_dark_elixir": 9000}
                 with self.assertRaises(ConfigError):
-                    TaskSpec("event", "event", resource_filter=value).validate()
-        with self.assertRaises(ConfigError):
-            routine_from_dict({"tasks": [{"id": "event", "kind": "event",
-                "resource_filter": {"enabled": "false"}}]})
+                    routine_from_dict({"tasks": [task]})
 
+    def test_empty_removed_fields_are_read_only_compatibility_data(self):
+        old = {"id": "collect", "kind": "collect", "strategy": "two_edge",
+               "free_reward_target": "", "strategy_file": "",
+               "goal": {"adapter_path": "", "building_type": ""}}
+        plan = routine_from_dict({"tasks": [old]})
+        assert plan.tasks == (TaskSpec("collect", "collect"),)
+        modern = routine_to_dict(plan)["tasks"][0]
+        assert not {"free_reward_target", "strategy_file"}.intersection(modern)
+        assert not {"adapter_path", "building_type"}.intersection(modern["goal"])
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_read_only_has_no_implicit_battle_strategy(self):
+        task = TaskSpec("board", "clan_games", games_mode="read_only")
+        task.validate()
+        self.assertFalse(task.strategy)
+        self.assertFalse(hasattr(task, "resource_filter"))
+
+    def test_filter_removed_during_import_and_never_reactivated(self):
+        row = {"id": "farm", "kind": "resources", "strategy": "edrag_hybrid"}
+        for value in (None, {"enabled": "false"}, "disabled", {"enabled": False, "min_gold": 20}):
+            with self.subTest(value=value), self.assertRaises(ConfigError):
+                routine_from_dict({"tasks": [dict(row, resource_filter=value)]})
+        task = dict(row, resource_filter={"enabled": False, "min_gold": None})
+        parsed = routine_from_dict({"tasks": [task]})
+        self.assertEqual(routine_to_dict(parsed), routine_to_dict(routine_from_dict({"tasks": [row]})))

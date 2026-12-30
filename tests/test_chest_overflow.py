@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from autococ import campaign_chest, timeline_rewards as rewards
-from autococ.hybrid_acceptance import Refused
+from autococ.errors import Refused
 from autococ.ocr import OCRText
 from autococ.scene import SceneSnapshot
 

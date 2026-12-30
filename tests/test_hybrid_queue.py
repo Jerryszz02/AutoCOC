@@ -15,10 +15,11 @@ from autococ.errors import ConfigError, FlowError
 from autococ.flow import FlowRunner
 from autococ.reporting import TaskResult, resource_metrics
 from autococ.routine_config import GoalConfig, RoutineConfig, TaskSpec, routine_from_dict, routine_to_dict
-from autococ.single_round import PRICE, ROSTER, PendingAction, RoundSession, SingleRunner, prepare_queue, queue_runner
+from autococ.single_round import PRICE, PendingAction, RoundSession, SingleRunner, prepare_queue
 
 
 def games(mode="current", **kwargs):
+    kwargs.setdefault("strategy", "" if mode == "read_only" else "edrag_hybrid")
     return TaskSpec("battle", "clan_games", games_mode=mode, **kwargs)
 
 
@@ -29,7 +30,7 @@ def config(tmp_path, *tasks, **options):
     plan = RoutineConfig(tasks, **options)
     return replace(app, runtime=replace(app.runtime, report_dir=tmp_path),
                    adb=replace(app.adb, manual_serial="127.0.0.1:16416"), mumu=MuMuConfig(tmp_path, 1),
-                   hybrid_ai=HybridAIConfig(battle_enabled=True, activity_enabled=True), routine=plan)
+                   hybrid_ai=HybridAIConfig(battle_enabled=True, activity_enabled=True, strict_scout_names=True), routine=plan)
 
 
 def test_shared_config(tmp_path):
@@ -39,7 +40,7 @@ def test_shared_config(tmp_path):
     path.write_text('[hybrid_ai]\nactivity_enabled=true\nmax_requests=5', encoding="utf8")
     assert load_config(path).hybrid_ai == HybridAIConfig(activity_enabled=True, max_requests=5)
     for text in ('hybrid_ai=1', '[hybrid_ai]\nunknown=1', '[hybrid_ai]\nmax_requests=true',
-                 '[battle]\nstrategy="edrag_hybrid"'):
+                 '[battle]\nstrategy="obsolete"'):
         path.write_text(text, encoding="utf8")
         with pytest.raises(ConfigError):
             load_config(path)
@@ -67,14 +68,11 @@ def test_isolation(tmp_path, monkeypatch):
         with pytest.raises(ConfigError):
             prepare_queue(config(tmp_path, games("read_only"), old))
         legacy = config(tmp_path, old)
-        assert prepare_queue(legacy) == legacy
+        with pytest.raises(ConfigError):
+            prepare_queue(legacy)
     app = prepare_queue(config(tmp_path, task))
     with pytest.raises(ConfigError):
         FlowRunner(app, None, "offline").run_routine(app.routine)
-    runner = queue_runner(app, None, "offline")
-    runner.combo_acceptance = True
-    with pytest.raises(ConfigError):
-        runner.run_routine(app.routine)
 
 
 class OfflineSession(RoundSession):
@@ -92,22 +90,11 @@ class OfflineSession(RoundSession):
         return self.last_snapshot
 
 
-def hybrid_deployment():
-    from autococ.hybrid_battle import BATCHES
-    line = [[384 - 12*i, 160 + 9*i] for i in range(10)]
-    actions, evidence = [], []
-    for i, (index, old, new, slots) in enumerate(BATCHES):
-        points = [line[slot] for slot in slots]
-        before, after = f"before{i}", f"after{i}"
-        evidence.extend((before, after))
-        actions.append(dict(action="deploy_troop", unit_id=ROSTER[index][0], source="army",
-                            card_bbox=[100*index, 600, 100*index+90, 710], points=points,
-                            issued_points=points, before_count=old, after_count=new, consumed=old-new,
-                            issued_placements=old-new, attempted_placements=old-new,
-                            before_frame=before, after_frame=after))
-    return dict(verified=True, completed=True, strategy="edrag_hybrid", actions=actions, evidence=evidence,
-                direction="A", line=line, funnel="both_observed", issued_placements=17, deployed_units=17,
-                attempted_placements=17, offensive_actions=17, spells_used=0, hero_abilities=0, siege_deployed=0)
+def timeline_deployment():
+    command = dict(card="test")
+    return dict(strategy="timeline-1", completed=True, verified=True,
+                plan=[dict(select=None, command=command)],
+                actions=[dict(**command, status="confirmed", before_frame="a", after_frame="b")])
 
 
 @pytest.fixture
@@ -121,6 +108,7 @@ def offline(tmp_path, monkeypatch):
     def connect(cfg, adb, serial, directory, **options):
         session = OfflineSession(cfg, None, None, directory, stop_event=state.stop)
         session.client_version = "19.32.21"
+        session.live_timeline = True
         session.pending = PendingAction(tmp_path / "pending.json", directory.name)
         session.pending.check()
         session.stock = dict(gold=10000, elixir=20, dark_elixir=30, gems=4)
@@ -129,19 +117,18 @@ def offline(tmp_path, monkeypatch):
 
     def combat_result(session):
         battle = session.config.battle
-        state.calls.append((battle.strategy, Path(battle.strategy_file).name, battle.max_searches))
+        state.calls.append((battle.strategy, battle.max_searches))
         if not state.unreserved:
             session.reserve_search(PRICE, 0)
         before = dict(session.stock)
         session.stock["gold"] += 200
         after = session.observe("settled")
-        actions = [dict(unit_id=name, before_count=n, consumed=n, issued_placements=n,
-                        after_count=0, before_frame="before", after_frame="after") for name, n in ROSTER]
-        deployment = dict(completed=True, verified=True, deployed_units=17, issued_placements=17, actions=actions)
-        if battle.strategy == "edrag_hybrid":
-            assert battle.resource_filter.enabled
-            if not state.invalid:
-                deployment = hybrid_deployment()
+        assert battle.strategy == "edrag_hybrid"
+        assert session.live_timeline is True
+        assert not hasattr(battle, "resource_filter")
+        deployment = timeline_deployment()
+        if state.invalid:
+            deployment["strategy"] = "obsolete"
         metrics = dict(strategy=battle.strategy, rounds_completed=1, inventory_reconciled=True, returned_home=True, stars=1,
                        victory=True, deployment=deployment, resources_before=before,
                        resources_after=dict(session.stock), loot_gold=2000, bonus_gold=0,
@@ -150,7 +137,7 @@ def offline(tmp_path, monkeypatch):
 
     def run(app):
         safe = prepare_queue(app)
-        runner = queue_runner(safe, None, "offline", stop_event=state.stop)
+        runner = SingleRunner(safe, None, "offline", stop_event=state.stop)
         assert type(runner) is SingleRunner
         runner.session_factory = connect
         return runner.run_routine(safe.routine)
@@ -221,10 +208,10 @@ def test_shared_battle_to_verified_score_and_full_inventory(tmp_path, monkeypatc
     simulated_board(monkeypatch, offline, "active" if mode == "current" else "board")
     game = games(mode, max_challenges=count, strategy="edrag_hybrid", personal_target=count * 100)
     goal = GoalConfig(full_resources=("gold",)) if count == 2 else GoalConfig(resource_targets={"gold": 10200})
-    stats = offline.run(config(tmp_path, game, TaskSpec("farm", "resources", goal=goal)))
+    stats = offline.run(config(tmp_path, game, TaskSpec("farm", "resources", strategy="edrag_hybrid", goal=goal)))
     assert not stats.failures, stats.stop_reason
     assert stats.goals_completed == 2 and stats.battles_completed == stats.battles_won == count
-    assert offline.calls == [("edrag_hybrid", "single_edge.toml", 2 - i) for i in range(count)]
+    assert offline.calls == [("edrag_hybrid", 2 - i) for i in range(count)]
     assert offline.accepts == (count if mode == "continuous" else 0)
     assert stats.task_results[-1].reason == "goal_reached"
     receipt = stats.task_results[-2].metrics
@@ -257,7 +244,7 @@ def test_no_retry_or_following_task_on_uncertainty(tmp_path, monkeypatch, offlin
 
     monkeypatch.setattr(clan_games, "run_clan_games", run)
     stats = offline.run(config(tmp_path, games("accept_one", strategy="edrag_hybrid"),
-                               TaskSpec("farm", "resources")))
+                               TaskSpec("farm", "resources", strategy="edrag_hybrid")))
     assert len(offline.calls) == int(failure in {"invalid", "unreserved"})
     assert stats.battles_completed == 0 and all(r.task != "farm" for r in stats.task_results)
     assert stats.task_results[-1].status == ("cancelled" if failure == "stopped" else "failed")
@@ -273,7 +260,7 @@ def test_budget_and_acceptance_guard_before_input(tmp_path, monkeypatch, offline
 
     monkeypatch.setattr(clan_games, "run_clan_games", unauthorized)
     mode = limit if limit in {"current", "read_only"} else "continuous"
-    game = games(mode, strategy="edrag_hybrid", max_duration_sec=300 if limit == "task" else 900)
+    game = games(mode, max_duration_sec=300 if limit == "task" else 900)
     app = config(tmp_path, game, max_duration_sec=300 if limit == "time" else 900,
                  max_gold=PRICE - 1 if limit == "gold" else PRICE * 2)
     if limit == "requests":
@@ -297,7 +284,7 @@ def test_round_cap_and_no_reuse_of_search_budget(tmp_path, monkeypatch, offline)
     app = config(tmp_path, games(), TaskSpec("farm", "resources", strategy="edrag_hybrid"))
     stats = offline.run(replace(app, stop=replace(app.stop, max_runs=1)))
     assert stats.battles_completed == 1 and stats.stop_reason == "task_limit_reached"
-    assert offline.calls == [("two_edge", "single_edge.toml", 2)]
+    assert offline.calls == [("edrag_hybrid", 2)]
     assert offline.session.searches_left == 1
 
 
@@ -311,7 +298,7 @@ def test_reached_personal_goal_before_any_action(tmp_path, monkeypatch, offline)
         return result
     monkeypatch.setattr(clan_games, "Navigator", board)
     stats = offline.run(config(tmp_path, games("continuous", stop_on_goal=True),
-                               TaskSpec("farm", "resources")))
+                               TaskSpec("farm", "resources", strategy="edrag_hybrid")))
     assert stats.goals_completed == 1 and stats.stop_reason == "goal_reached"
     assert not offline.accepts and not offline.calls
 
@@ -325,13 +312,24 @@ def test_read_only_without_ai_never_accepts_or_searches(tmp_path, monkeypatch, o
     assert not stats.battles_completed and not stats.goals_completed and not offline.accepts
 
 
+def test_read_only_does_not_inherit_later_battle_permissions(tmp_path, monkeypatch, offline):
+    simulated_board(monkeypatch, offline, "board")
+    monkeypatch.setattr(clan_games, "_client", lambda _: pytest.fail("unauthorized AI call"))
+    first = replace(games("read_only", stop_on_goal=True), id="inspect")
+    app = config(tmp_path, first, games("continuous"))
+    stats = offline.run(app)
+    assert not stats.failures and stats.stop_reason == "goal_reached"
+    assert not offline.calls and not offline.accepts
+    assert not stats.provenance["hybrid_ai"]["records"]
+
+
 def test_hybrid_resource_battle_then_budget_blocks_next_task(tmp_path, offline):
     app = config(tmp_path, TaskSpec("farm", "resources", strategy="edrag_hybrid", goal=GoalConfig(battles=1)),
-                 TaskSpec("another", "resources", goal=GoalConfig(battles=1)), max_gold=PRICE)
+                 TaskSpec("another", "resources", strategy="edrag_hybrid", goal=GoalConfig(battles=1)), max_gold=PRICE)
     stats = offline.run(app)
     assert stats.stop_reason == "task_limit_reached"
     assert stats.battles_completed == 1 and offline.session.searches_left == 0
-    assert offline.calls == [("edrag_hybrid", "single_edge.toml", 1)]
+    assert offline.calls == [("edrag_hybrid", 1)]
     assert resource_metrics(stats)["resources"]["gold"]["search_spend"] == PRICE
 
 

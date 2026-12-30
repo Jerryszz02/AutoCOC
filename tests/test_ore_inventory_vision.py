@@ -17,12 +17,13 @@ def readings(name="first"):
             for item in json.loads((FIXTURES / f"{name}.ocr.json").read_text(encoding="utf8"))]
 
 
-def recognize(texts, *, name="first", version="18.647.2"):
+def recognize(texts, *, name="first", version="19.32.21"):
     provider = Mock()
     provider.recognize.return_value = texts
     provider.recognize_line.return_value = []
     recognizer = ScreenshotRecognizer(provider=provider)
     recognizer.client_version = version
+    recognizer.read_current_ores = True
     return recognizer.recognize(FIXTURES / f"{name}.png", battle_details=False)
 
 
@@ -49,7 +50,7 @@ class OreInventoryVisionTests(unittest.TestCase):
                 self.assertNotIn("close_ore_inventory", [b["name"] for b in result.observations["buttons"]])
 
     def test_other_client_versions_never_use_the_sampled_ore_page(self):
-        for version in (None, "18.647.1", "18.647.3"):
+        for version in (None, "18.647.2", "19.32.22"):
             with self.subTest(version=version):
                 result = recognize(readings(), version=version)
                 self.assertIsNone(result.observations["ore_inventory"])
@@ -76,7 +77,8 @@ class OreInventoryVisionTests(unittest.TestCase):
                  OCRText("今日活动", .999, (210, 110, 290, 135)),
                  OCRText("X", .999, (1040, 35, 1070, 65))]
         result = recognize(readings() + event)
-        self.assertEqual(result.scene, "popup")
+        self.assertEqual(result.scene, "unknown")
+        self.assertEqual(result.observations["buttons"], [])
         self.assertIsNotNone(result.observations["event_panel"])
         self.assertIsNone(result.observations["ore_inventory"])
         self.assertNotIn("close_ore_inventory", [b["name"] for b in result.observations["buttons"]])

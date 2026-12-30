@@ -6,15 +6,15 @@ from unittest.mock import Mock
 
 import pytest
 
-from autococ import battle_treasure as hunt, live_acceptance
+from autococ import battle_treasure as hunt, live_session
 from autococ.errors import CapabilityUnavailable, ConfigError, FlowError
 from autococ.routine_config import GoalConfig, RoutineConfig, TaskSpec, routine_to_dict
 from autococ.task_plans import Preferences, new_task, packed, short_goal, unpacked
-from test_task_dispatch import choose, device, offline, only, tk_host, window
+from test_task_dispatch import device, offline, only, tk_host, window
 
 
 def task(goal=9):
-    return TaskSpec("hunt", "event", event_track="battle_treasure", goal=GoalConfig(target=goal), max_searches=1)
+    return TaskSpec("hunt", "event", strategy="edrag_hybrid", event_track="battle_treasure", goal=GoalConfig(target=goal), max_searches=1)
 
 
 def menu(text):
@@ -34,18 +34,17 @@ def stamp(f, i):
     return f
 
 
-def test_roundtrip_and_old_plan_signature():
-    old = new_task("event")
-    plan = RoutineConfig((old, task()))
+def test_roundtrip_and_fixed_strategy():
+    plan = RoutineConfig((new_task("collect"), task()))
     first, second = routine_to_dict(plan)["tasks"]
     assert "event_track" not in first and second["event_track"] == "battle_treasure"
     assert unpacked(packed(plan, Preferences())) == (plan, Preferences())
     assert short_goal(task(10)) == "战场寻宝10个"
 
 
-@pytest.mark.parametrize("bad", [dict(kind="resources"), dict(strategy="edrag_hybrid"),
+@pytest.mark.parametrize("bad", [dict(kind="resources"), dict(strategy="two_edge"),
     dict(event_track="unknown"), dict(goal=GoalConfig(target=11)), dict(goal=GoalConfig(target=0)),
-    dict(goal=GoalConfig(target=1, adapter_path="old")), dict(goal=GoalConfig(battles=1)), dict(goal=GoalConfig())])
+    dict(goal=GoalConfig(battles=1)), dict(goal=GoalConfig())])
 def test_reject_invalid_track(bad):
     with pytest.raises(ConfigError):
         replace(task(), **bad).validate()
@@ -132,7 +131,7 @@ def test_two_independent_reads_and_return(tmp_path, case):
 
 @pytest.fixture
 def menus(device, monkeypatch):
-    connect = live_acceptance.connect
+    connect = live_session.connect
     state = NS(readings=["8/10", "9/10"], inputs=[])
 
     def open_session(*args, **kwargs):
@@ -158,35 +157,23 @@ def menus(device, monkeypatch):
         s.observe, s.click, s.back = view, click, back
         return s
 
-    monkeypatch.setattr(live_acceptance, "connect", open_session)
+    monkeypatch.setattr(live_session, "connect", open_session)
     return state
 
 
 def set_hunt(w, goal):
     w.controls["刷活动"].invoke()
-    choose(w, "活动类型", "战场寻宝")
-    entry = w.controls["累计收集"]
+    entry = w.controls["战场寻宝 · 累计收集"]
     entry.delete(0, "end")
     entry.insert(0, str(goal))
     assert w.selected.goal == GoalConfig(target=goal)
 
 
-def test_event_editor_keeps_separate_goals_and_old_adapter(window):
-    w = window
-    w.controls["刷活动"].invoke()
-    w.set_goal(target=101, adapter_path="previous.toml")
-    legacy = w.selected
-    set_hunt(w, 8)
-    updated = w.selected
-    assert not updated.goal.adapter_path and w.controls["进攻方式"].get() == "单边投放"
-    choose(w, "活动类型", "原活动适配")
-    assert w.selected == legacy
-    choose(w, "活动类型", "战场寻宝")
-    assert w.selected == updated
-    choose(w, "活动类型", "原活动适配")
-    w.controls["指定场数"].invoke()
-    w.controls["刷活动"].invoke()
-    assert w.selected == legacy
+def test_event_editor_only_offers_fixed_plan(window):
+    set_hunt(window, 8)
+    assert window.selected.strategy == "edrag_hybrid"
+    assert not hasattr(window.selected, "resource_filter")
+    assert "活动类型" not in window.controls and "进攻方式" not in window.controls
 
 
 @pytest.mark.parametrize("case", ["advance", "unchanged", "limit", "already", "unreleased", "missing", "free"])
@@ -212,7 +199,8 @@ def test_event_battle_roundtrip(window, device, menus, case):
     assert not device.session.pending.path.exists()
     assert menus.inputs == ["attack", "back"] * (n + 1)
     row = stats.provenance["desktop"]
-    assert row["steps"][0]["executor"] == "battle_treasure_single_edge"
+    assert row["steps"][0]["executor"] == ("check_only" if case == "free" else "live_battle")
+    assert all(strategy == "edrag_hybrid" and live for strategy, live, _ in device.calls)
     if case in ("already", "advance", "unchanged"):
         assert stats.goals_completed == 1
         assert row["goals"][-1]["progress"]["battle_treasure"] == dict(collected=9, unlocked=10, target=9)

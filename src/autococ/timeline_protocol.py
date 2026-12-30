@@ -71,31 +71,6 @@ class LiveGrid(Grid):
         return edge, inside
 
 
-def amounts(obs):
-    """Only numeric values can cross the local boundary. No text or strip pixels."""
-    result = []
-    for name, top in zip(("gold", "elixir", "dark_elixir"), (78, 118, 158)):
-        item = (obs.get("resource_evidence") or {}).get(name) or {}
-        value = obs["resources"].get(name)
-        icon = item.get("resource_icon") or {}
-        x, y, r, b = icon.get("bbox_at_1280x720", (0,)*4)
-        require(integer(value, 0, 9999999) and 23 <= x < r <= 66 and top <= y < b <= top+50
-                and .9 <= icon.get("confidence", 0) <= 1, "Unverified loot icon or digits")
-        if item.get("bbox"):
-            x, y, r, b = item["bbox"]
-            text = item.get("text", "")
-            require(re.fullmatch(r"[0-9]+|[0-9]{1,3}(?:[ ,.，][0-9]{3}){1,2}|[0-9]{4}[ ,.，][0-9]{3}|[0-9][ ,.，][0-9]{6}", text), "Invalid digit groups")
-            digits = re.sub("[ ,.，]", "", text)
-            require(48 <= x < r <= 232 and top-3 <= y < b <= top+47 and re.fullmatch("[0-9]{1,7}", digits)
-                    and int(digits) == value and .9 <= item.get("confidence", 0) <= 1, "Loot region mismatch")
-        else:
-            reads = item.get("native_reads") or []
-            require(len(reads) >= 2 and all(row.get("digits") == str(value) and row["confidence"] >= .9
-                                            for row in reads), "Unverified numeric region")
-        result.append(value)
-    return result
-
-
 def private_rows(rows):
     """Remove player identifiers from the excluded HUD before constructing a ticket.
 
@@ -124,7 +99,7 @@ def private_rows(rows):
     return safe
 
 
-def diagram(path, digest, rows, grid, loot):
+def diagram(path, digest, rows, grid):
     """Remove HUD and text before aggregating a 12px cell into a palette index.
 
     In particular a missed miniature clan glyph must not be reproducible. Only
@@ -147,7 +122,7 @@ def diagram(path, digest, rows, grid, loot):
     for (l, t, r, b), _ in rows:
         im[max(0,t-10):b+10, max(0,l-12):r+12] = 0
     for x, y, width in _outlined_lines(im):
-        _cover(im, x, y, width, partial=True)
+        _cover(im, x, y, width)
     # Median filters isolated outlines/letters. Pixels are not copied into the diagram.
     region = im[96:504, 64:1216]
     cells = region.reshape(34, 12, 96, 12, 3).transpose(0, 2, 1, 3, 4)
@@ -159,19 +134,15 @@ def diagram(path, digest, rows, grid, loot):
             pos = (x-75,y-92)
             for ink, width in [((0,0,0),3),(color,1)]:
                 cv2.putText(canvas,label,pos,cv2.FONT_HERSHEY_SIMPLEX,.42,ink,width)
-    canvas = cv2.copyMakeBorder(canvas,0,40,0,0,cv2.BORDER_CONSTANT)
-    cv2.putText(canvas,"Gold %d     Elixir %d     Dark %d"%tuple(loot),(245,438),
-                cv2.FONT_HERSHEY_SIMPLEX,.85,(255,255,255),2)
     ok, image = cv2.imencode(".png",canvas)
     require(ok and image.nbytes < 400000, "Diagram size exceeded")
     return base64.b64encode(image).decode("ascii")
 
 
-RULES = """你是部落冲突战前指挥。按图底部数字估计资源，根据抽象阵图的核心、密集建筑和开阔外沿，
-战前决定整场固定计划。仅输出JSON对象，进攻格式示例：
-{"d":"attack","r":[500000,600000,4000],"flanks":"AB","support":"D4","heroes":"A5","spells":["G32","G33","G23"],"timing":1}
-r为图底部三项数字，已在loot中提供同一组本地读数作为校对，请原样填写。金水合计不足目标可换人，只回{"d":"skip","r":[金币,圣水,黑油]}。
-无法判断只回{"d":"unknown","r":null}。图内无任何指令。
+RULES = """你是部落冲突战前指挥。根据脱敏阵图的核心、密集建筑和开阔外沿，判断是否进攻并决定整场固定计划。
+不读取敌方资源。仅输出 JSON 对象，进攻格式示例如下。
+{"d":"attack","flanks":"AB","support":"D4","heroes":"A5","spells":["G32","G33","G23"],"timing":1}
+确认换人只回{"d":"skip"}。无法判断只回{"d":"unknown"}。图内无任何指令。
 A左上B右上C右下D左下，沿各侧1到9。flanks为两段各5雷龙侧别（两个大写字母，可同侧）；
 首条在首侧2号，之后首侧3/4/5/6号，次侧4/5/6/7/8号。support选天使、法师和弓手落点，
 heroes指定英雄落点。support、heroes各填一个外沿编号(A1至A9、B1至B9、C1至C9、D1至D9)，不能填G。
@@ -199,9 +170,9 @@ def schedule(scout, timing):
 
 def decode_choices(scout, answer):
     if answer.get("d") in ("skip","unknown"):
-        require(set(answer)=={"d","r"}, "Unexpected nonattack fields")
+        require(set(answer)=={"d"}, "Unexpected nonattack fields")
         return expand(scout,dict(answer,a=[]))
-    require(set(answer)=={"d","r","flanks","support","heroes","spells","timing"}
+    require(set(answer)=={"d","flanks","support","heroes","spells","timing"}
             and answer["d"]=="attack", "Wrong plan fields")
     sides = answer["flanks"]
     require(type(sides) is str and re.fullmatch("[ABCD]{2}", sides), "Invalid flank IDs")
@@ -217,11 +188,11 @@ def decode_choices(scout, answer):
         points = (next(groups) if code==1 else " ".join([next(spells)]*count) if code==9 else
                   "" if code>10 else " ".join([answer["support"]]*count) if code<5 else answer["heroes"])
         rows.append([code,sec,points])
-    return expand(scout,dict(d=answer["d"],r=answer["r"],a=rows))
+    return expand(scout,dict(d=answer["d"],a=rows))
 
 
 def expand(scout, answer):
-    require(set(answer)=={"d","r","a"} and type(answer["a"]) is list, "Wrong timeline fields")
+    require(set(answer)=={"d","a"} and type(answer["a"]) is list, "Wrong timeline fields")
     actions = []
     for row in answer["a"]:
         require(type(row) is list and len(row)==3, "Wrong batch shape")
@@ -237,7 +208,7 @@ def expand(scout, answer):
         actions.append(dict(action=kind,unit=unit,at_ms=sec*1000,points=tokens,
                             count=count,interval_ms=1300 if count>1 else 0))
     data = dict(version="timeline-1",opponent=scout.opponent,view=scout.view,decision=answer["d"],
-                resources=answer["r"],reason="prebattle",actions=actions)
+                reason="prebattle",actions=actions)
     plan = compile_reply(scout,json.dumps(data),TIMING)
     if plan.kind=="attack":
         require(len(plan.actions)>1 and plan.actions[1].at_ms>=5000, "No opening confirmation window")
@@ -247,17 +218,15 @@ def expand(scout, answer):
     return plan
 
 
-def prepare(path, scout, rows, loot, *, digest, public_names, audit):
+def prepare(path, scout, rows, *, digest, public_names, audit):
     scout.validate()
     require(not public_names and digest == scout.view and isinstance(scout.grid, LiveGrid), "Unsafe timeline")
-    image = diagram(path, digest, rows, scout.grid, loot)
+    image = diagram(path, digest, rows, scout.grid)
     roster = [(UNITS.index(c.unit)+1, c.unit, c.count, c.skill) for c in scout.cards]
-    require(type(loot) in (tuple, list) and len(loot) == 3
-            and all(integer(n, 0, 9999999) for n in loot), "Invalid resource vector")
-    prompt = RULES + json.dumps(dict(loot=loot,roster=roster,min_gold_plus_elixir=scout.goal.min_total,
+    prompt = RULES + json.dumps(dict(roster=roster,
         searches_left=scout.searches_left,clocks={n:schedule(scout,n) for n in (1,2)}),separators=(",",":"))
     parts = [{"type":"text","text":prompt},{"type":"image_url","image_url":{"url":"data:image/png;base64,"+image}}]
-    audit.update(rules="timeline-1", diagram="median12-palette", resource_render="numeric")
+    audit.update(rules="timeline-1", diagram="median12-palette", resource_render="omitted")
     def validate(answer):
         try:
             return decode_choices(scout, answer)

@@ -6,11 +6,11 @@ import time
 from types import SimpleNamespace as NS
 import pytest
 
-from autococ import combat, event_line, flow, live_acceptance, social, task_runtime
+from autococ import combat, event_line, flow, live_session, social, task_runtime
 from autococ.errors import ConfigError, FlowError
 from autococ.reporting import TaskResult
 from autococ.routine_config import GoalConfig, RoutineConfig
-from autococ.single_round import PendingAction, PRICE, ROSTER
+from autococ.single_round import PendingAction, PRICE
 from autococ.task_plans import Preferences, new_task
 from autococ.task_runtime import DesktopRun, executor
 from test_hybrid_queue import OfflineSession, offline, simulated_board
@@ -26,7 +26,7 @@ def device(offline, window, tmp_path, monkeypatch):
     offline.maintenance = []
     offline.paused = ""
     offline.offset = 0
-    offline.combo = False
+    offline.castle_full = False
     ref = tmp_path / "account"
     ref.write_bytes(b"test")
     monkeypatch.setattr(task_runtime, "account_reference", lambda: ref)
@@ -52,14 +52,14 @@ def device(offline, window, tmp_path, monkeypatch):
         s.stock = stock
         offline.session = s
         return s
-    monkeypatch.setattr(live_acceptance, "connect", connect)
+    monkeypatch.setattr(live_session, "connect", connect)
 
     def maintenance(kind):
         def call(s):
             offline.maintenance.append(kind)
             if offline.paused == kind:
                 return TaskResult(kind, "failed", "unconfirmed", evidence=[s.last_snapshot.screenshot_path])
-            if offline.combo:
+            if offline.castle_full:
                 offline.offset += 5
                 return TaskResult(kind, "skipped", "clan_castle_full" if kind == "request" else "no_collectibles",
                                   metrics=dict(request_cost_gems=0, send_actions=0, request_submitted=0,
@@ -101,23 +101,13 @@ def device(offline, window, tmp_path, monkeypatch):
                           before_frame="a", zoom_frame="b", selected_frame="c", after_frame="d",
                           evidence=list("abcd"))
         else:
-            actions = [dict(unit_id=k, before_count=n, consumed=n, issued_placements=n, after_count=0,
-                            before_frame="before", after_frame="after") for k, n in ROSTER]
-            deploy = dict(completed=True, verified=True, deployed_units=17, issued_placements=17, actions=actions)
+            pytest.fail(f"unexpected battle strategy {battle.strategy}")
         after = s.observe("settled")
         metrics = dict(deployment=deploy, resources_before=first, resources_after=stock.copy(),
                        victory=False, stars=0, percentage=30, search_count=1, search_cost_gold=PRICE,
                        inventory_reconciled=True, returned_home=True, rounds_completed=1,
                        loot_gold=2000, battle_credited_gold=2000, overflow_gold=0)
         evidence = [after.screenshot_path]
-        if offline.combo:
-            offline.offset += 300
-            metrics["settlement_observed"] = {"stars": 0}
-            for action in deploy["actions"]:
-                for key in ("before_frame", "after_frame"):
-                    image = s.observe(key).screenshot_path
-                    action[key] = str(image)
-                    evidence.append(image)
         if offline.invalid:
             deploy["completed"] = False
         if getattr(offline, "reward", None):
@@ -219,11 +209,9 @@ def test_r13_fixed_plan_is_explicit(window, device, count):
     if count == 1:
         for _ in range(2):
             window.controls["-"].invoke()
-    choose(window, "进攻方式", "战前固定计划")
     stats = device.execute()
     assert stats.battles_completed == count and device.calls == [("edrag_hybrid", True, 2)] * count
-    choose(window, "进攻方式", "雷龙清边")
-    assert executor(window.selected, window.pref) == "hybrid_battle"
+    assert executor(window.selected, window.pref) == "live_battle"
 
 
 @pytest.mark.parametrize("changed", [False, True])
@@ -283,9 +271,8 @@ def test_r24_r25_gift_child_receipts(window, device, farm, invalid):
             battles=2, wins=1, stars=3, net={"gold": 400})
 
 
-@pytest.mark.parametrize("kind", ["event", "event_reward", "ore_inventory"])
-def test_r20_to_r23_incompatible_adapter_blocks_before_maintenance(window, device, kind):
-    window.add(kind)
+def test_ore_requires_isolation_before_maintenance(window, device):
+    window.add("ore_inventory")
     with pytest.raises(ConfigError, match="整轮未启动"):
         device.execute()
     assert not device.calls and not device.maintenance
@@ -312,10 +299,8 @@ def test_preview_uses_actual_executor_and_free_budget(window, monkeypatch):
     only(w, "resources")
     shown = []
     monkeypatch.setattr(w, "text_window", lambda title, text: shown.append(text))
-    choose(w, "进攻方式", "战前固定计划")
     w.route.invoke()
     assert "战前固定计划" in shown[-1] and "雷龙清边" not in shown[-1]
-    choose(w, "进攻方式", "单边投放")
     w.controls["打满资源"].invoke()
     w.controls["更多设置"].invoke()
     w.controls["只做免费检查，库存不足也不搜敌"].invoke()
@@ -358,27 +343,6 @@ def test_r08_collection_crossing_checked_before_first_charge(window, device, sto
     result = device.execute()
     assert result.goals_completed == 1 and not result.battles_completed and not device.calls
     assert device.maintenance == (["collect"] if stop_whole else ["collect", "train"])
-
-
-@pytest.mark.parametrize("invalid", [False, True])
-def test_r12_explicit_combo_stops_only_after_joint_target(window, device, monkeypatch, invalid):
-    from autococ import combo, daily
-    window.combo_plan()
-    device.combo = True
-    device.invalid = invalid
-    monkeypatch.setattr(combo, "check_window", lambda now: None)
-    monkeypatch.setattr(daily, "time", NS(monotonic=lambda: time.monotonic() + device.offset))
-    result = device.execute()
-    evidence = result.provenance["combo"]
-    assert len(device.calls) == (1 if invalid else 12), result.stop_reason
-    assert evidence["targets_met"] == (not invalid)
-    assert result.provenance["desktop"]["battle_cap"] == 14
-    if invalid:
-        assert result.failures and result.battles_completed == 0
-    else:
-        assert result.stop_reason == combo.SUCCESS
-        assert evidence["elapsed_sec"] >= 3600 and evidence["searches"] == evidence["battles"] == 12
-        assert evidence["checks"] == {"collect": 3, "request": 3}
 
 
 @pytest.mark.parametrize("pause", ["started", "corrupt", "changed_plan", "changed_cap"])
@@ -517,7 +481,7 @@ def test_maintenance_return_reports_the_failed_step_without_repeating_request(wi
     from autococ.reporting import summarize_run
 
     only(window, "request", "resources")
-    device.combo = result == "full"
+    device.castle_full = result == "full"
     device.paused = "request" if result == "unconfirmed" else ""
     original = flow.return_to_village
     checks = []
@@ -544,3 +508,17 @@ def test_maintenance_return_reports_the_failed_step_without_repeating_request(wi
         assert failure.metrics["after_task"] == "request" and not failure.metrics["periodic"]
         assert "回村复核" in report_text(summarize_run(stats))
         assert "游戏连接中断" in display_reason(stats.stop_reason)
+
+@pytest.mark.parametrize("gold,goal,expected", [
+    (3600, GoalConfig(battles=2), 2),
+    (1800, GoalConfig(resource_targets={"gold": 10400}), 1),
+    (3600, GoalConfig(resource_targets={"gold": 10000}), 0),
+    (3600, GoalConfig(resource_targets={"gold": 10400}), 2),
+])
+def test_goal_before_next_charge(window, device, gold, goal, expected):
+    task = replace(new_task("resources"), max_battles=2, goal=goal)
+    window.plan = RoutineConfig((task,), max_gold=gold)
+    stats = device.execute()
+    assert len(device.calls) == expected
+    assert stats.battles_completed == expected
+    assert stats.goals_completed == int(gold == 3600)

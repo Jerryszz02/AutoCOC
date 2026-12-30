@@ -1,8 +1,6 @@
 """Session-scoped DeepSeek vision advice. Both switches default to off.
 
-start_battle(*, image_path, directions, zones, request_id, deadline) -> BattleTicket
-(done(), result(), cancel()). IDs are short ASCII labels e.g. A, B, Z1.
-Result: entry (ordered direction IDs, [] means skip), threat (zone IDs), reason.
+start_timeline(scout, frame) returns one ticket for the current redacted scout.
 
 choose_activity(*, image_path, roi, candidates, context, request_id, deadline)
 returns {page: board/detail/active/completed/other, choice: card ID or None,
@@ -187,13 +185,8 @@ class DeepSeekClient:
         self._blocked = False
         self.records = []
 
-    def start_battle(self, *, image_path: Path, directions: dict[str, tuple[float, float]],
-                     zones: dict[str, tuple[float, float]], request_id: str,
-                     deadline: float) -> BattleTicket:
-        return self._start("battle", image_path, request_id, deadline, (directions, zones))
-
     def start_timeline(self, scout, frame):
-        from .timeline_protocol import amounts, private_rows
+        from .timeline_protocol import private_rows
         if (self._session is None or self._session.last_snapshot is not frame
                 or not self.config.strict_scout_names or scout.view != frame.observations.get("scout_sha256")):
             raise FlowError("Timeline requires a current private scout")
@@ -202,7 +195,7 @@ class DeepSeekClient:
         except ValueError:
             raise FlowError("Sensitive or missing scout evidence") from None
         return self._start("battle", frame.screenshot_path, scout.opponent, scout.deadline,
-                           (scout, rows, amounts(frame.observations)))
+                           (scout, rows))
 
     def choose_activity(self, *, image_path: Path, roi: tuple[float, float, float, float],
                         candidates: dict[str, dict], context: dict, request_id: str,
@@ -227,20 +220,16 @@ class DeepSeekClient:
             if kind == "battle" and (frame.scene != "enemy_village"
                                      or (frame.observations.get("battle") or {}).get("phase") != "scout"):
                 raise FlowError("DeepSeek requires a scout frame")
-            if kind == "battle" and hasattr(self._session, "capture"):
-                from .deepseek_images import check_scout
+            if kind == "battle":
                 obs = frame.observations
                 try:
                     rows = [(r.get("bbox"), r["text"]) for r in obs.get("ocr", ())]
-                    if len(args) == 3:
-                        from .timeline_protocol import private_rows
-                        if args[1] != private_rows(rows):
-                            raise ValueError("Changed scout crop")
-                    else:
-                        check_scout(rows)
+                    from .timeline_protocol import private_rows
+                    if args[1] != private_rows(rows):
+                        raise ValueError("Changed scout crop")
                 except ValueError:
                     raise FlowError("Sensitive or missing scout evidence") from None
-                if (not .8 <= frame.confidence <= 1 or obs.get("resource_source") != "enemy_available"
+                if (not .8 <= frame.confidence <= 1
                         or obs.get("surrender_dialog") or obs.get("event_panel")
                         or obs.get("account_in_use") or not obs.get("scout_sha256")
                         or tuple(obs.get("source_resolution", ())) != (2560, 1440)
@@ -296,10 +285,10 @@ class DeepSeekClient:
         outcome = "invalid request"
         response_part = None
         try:
-            from .deepseek_protocol import RULE_VERSION, prepare, parse, decode
+            from .deepseek_protocol import prepare, parse, decode
 
             if ticket.kind == "battle":
-                record["rules"] = RULE_VERSION
+                record["rules"] = "timeline-1"
 
             ticket.remaining()
             if self._transport is _post and not os.environ.get(self.config.api_key_env):
@@ -310,7 +299,7 @@ class DeepSeekClient:
                 raise FlowError(outcome)
             from .deepseek_images import ScoutRedactionError
             try:
-                if ticket.kind == "battle" and len(args) == 3:
+                if ticket.kind == "battle":
                     from .timeline_protocol import prepare as timeline_payload
                     payload, validate = timeline_payload(path, *args, **ticket.privacy)
                 else:
@@ -329,8 +318,10 @@ class DeepSeekClient:
                 if ticket.privacy and (getattr(self._session, "searches_left", None) != ticket.opponent
                                        or getattr(self._session, "battle_id", None) != ticket.battle_id):
                     raise FlowError("Scout changed")
-                if ticket.kind == "battle" and current is not None and (
-                        current.scene != "enemy_village"
+                if ticket.kind == "battle" and (
+                        current is None or current.screenshot_path != path
+                        or current.observations.get("scout_sha256") != ticket.privacy["digest"]
+                        or current.scene != "enemy_village"
                         or (current.observations.get("battle") or {}).get("phase") != "scout"):
                     raise FlowError("Scout ended")
             outcome = "transport failed"
@@ -367,10 +358,6 @@ class DeepSeekClient:
             outcome = ticket._inactive() or outcome
             if outcome == "invalid response" and response_part is not None:
                 record["rejected_part"] = response_part
-                if ticket.kind == "battle" and response_part == "schema":
-                    from .deepseek_protocol import SCOUT_REJECTIONS, InvalidScoutAdvice
-                    if isinstance(exc, InvalidScoutAdvice) and exc.code in SCOUT_REJECTIONS:
-                        record["schema_rejection"] = exc.code
         finally:
             ticket._error = outcome
             if ticket.http_status is not None:

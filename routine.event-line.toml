@@ -14,8 +14,5 @@ max_battles = 1
 max_searches = 1
 max_duration_sec = 800
 
-[routine.tasks.resource_filter]
-enabled = false
-
 [routine.tasks.goal]
 battles = 1

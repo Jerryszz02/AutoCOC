@@ -136,7 +136,7 @@ def _moving(a, b, point):
 
 def _clear_approach(session, frame, previous, item, end):
     """An extra native capture may veto an authorized pair, never authorize a tap."""
-    from .hybrid_samples_capture import _check_home
+    from .device_reader import _check_home
 
     first = Path(previous["frame"])
     if _sha256(first) != previous["sha256"]:
@@ -150,8 +150,7 @@ def _clear_approach(session, frame, previous, item, end):
     if path.exists():
         raise FlowError("铁匠铺复核图已存在")
     started = time.monotonic()
-    artifact = (session.evidence_budget.capture(session.capture, path, transient=False)
-                if session.evidence_budget is not None else session.capture.capture_screenshot_artifact(path))
+    artifact = session.capture.capture_screenshot_artifact(path)
     now = time.monotonic()
     if (artifact.path != path or (artifact.width, artifact.height) != (2560, 1440)
             or not artifact.frame_id or artifact.frame_id in (previous["frame_id"], item["frame_id"])

@@ -18,15 +18,15 @@ def until(w, complete, seconds=10):
     while not complete() and time.monotonic() < deadline:
         w.root.update()
         time.sleep(.01)
-    assert complete()
+    assert complete(), w.result["stop_reason"] if w.result else w.progress_note
 
 
 def isolate_worker(w, device, monkeypatch):
     w.controller.stop_event = device.stop
     w.mode.set("实机执行")
     w.summary()
-    monkeypatch.setattr(task_runtime, "record", lambda *args: dict(
-        fingerprint="simulator", revision="offline", model_requests=0, blockers=[]))
+    monkeypatch.setattr(task_runtime, "record", lambda config, *args, **kwargs: dict(
+        fingerprint="simulator", revision="offline", model_requests=int(config.hybrid_ai.battle_enabled), blockers=[]))
 
 
 @pytest.mark.parametrize("stage", ["模拟器", "ADB", "游戏", "主村", "搜敌前", "手势", "核账"])
@@ -86,8 +86,7 @@ def test_stop_from_native_button(tmp_path, window, device, monkeypatch, stage):
           round((time.monotonic() - started) * 1000), "inputs_after_stop", len(late))
 
 
-def test_competing_desktop_cli_picker_and_repeat_start(tmp_path, monkeypatch, window, device):
-    from autococ.picker_collection import collect_picker
+def test_competing_desktops_and_repeat_start(tmp_path, monkeypatch, window, device):
     w = window
     isolate_worker(w, device, monkeypatch)
     entered = Event()
@@ -114,9 +113,7 @@ def test_competing_desktop_cli_picker_and_repeat_start(tmp_path, monkeypatch, wi
         assert result[-1]["summary"]["failures"] == 1
         with pytest.raises(FlowError, match="已有日常"):
             with live_guard(w.job.prepare()):
-                pytest.fail("CLI acquired a second lease")
-        with pytest.raises(FlowError, match="已有日常"):
-            collect_picker(w.path, tmp_path / "isolated-picker")
+                pytest.fail("acquired a second lease")
         assert launches == ["only"]
     finally:
         w.stop()
@@ -215,24 +212,3 @@ def test_close_waits_for_worker_and_keeps_the_specific_log(window, device, monke
     assert info["snapshot"]["sha256"] in (w.folder / info["log"]).read_text("utf8")
     with run_lock():
         pass
-
-
-@pytest.mark.parametrize("role", ["check", "picker"])
-def test_tools_do_not_connect_during_reserved_shift(tmp_path, monkeypatch, role):
-    from autococ.config import load_config
-    from autococ import picker_collection
-    controller = task_runtime.ToolsController()
-    def blocked(*args):
-        raise FlowError("MAA")
-    monkeypatch.setattr(task_runtime, "available", blocked)
-    unexpected = Mock(side_effect=AssertionError("contact"))
-    monkeypatch.setattr(controller, "_event_check_locked", unexpected)
-    monkeypatch.setattr(picker_collection, "collect_picker", unexpected)
-    if role == "check":
-        cfg = tmp_path / "config.toml"
-        cfg.write_text("", "utf8")
-        controller._run_event_check(load_config(cfg), cfg)
-    else:
-        controller._run_picker(tmp_path / "config.toml", tmp_path / "result", 1, 90)
-    assert controller.events.get_nowait()["result"]["reason"] == "MAA"
-    assert not unexpected.called

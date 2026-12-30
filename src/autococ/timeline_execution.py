@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from .battle_timeline import Decision, require
-from .prepared_battle import ActionReceipt, PreparedInput
+from .battle_timeline import ActionReceipt, PreparedInput
 
 
 @dataclass

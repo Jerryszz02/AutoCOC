@@ -10,15 +10,14 @@ import numpy as np
 from .battle_timeline import Scout, Card, require
 from .battle_vision import selected_card_bbox
 from .deepseek_client import get_client
-from .deployment import _remaining
 from .errors import FlowError, DeploymentError
 from .hybrid_battle import (_Attack, _TransientShift, Window, _motion, _preview, _clear_view, _input_window,
-                            _roster, _verify_scout_clock)
+                            _remaining, _roster, _verify_scout_clock)
 from .hybrid_battle_map import image_at
 from .session import issue_zoom
 from .single_round import ROOT, ROSTER, PRICE
 from .terrain import camera_feature_scope
-from .timeline_protocol import LiveGrid, amounts
+from .timeline_protocol import LiveGrid
 
 # The currently visible clan cards, siege and conditional revival spell are
 # never inferred from order. Only the full, positively matched army cards enter.
@@ -120,29 +119,6 @@ def same_card(left, right):
             and abs(left.point[0]-right.point[0]) <= 5 and abs(left.point[1]-right.point[1]) <= 3)
 
 
-def incomplete_loot(obs, expected):
-    """A single absent row can be reread. A conflicting value cannot."""
-    values = [obs["resources"].get(k) for k in ("gold", "elixir", "dark_elixir")]
-    return (values.count(None) == 1 and
-            all(v is None or type(v) is int and v == n for v, n in zip(values, expected)))
-
-
-def same_loot_glyphs(first, second, expected, actual):
-    """Allow one fresh read of unchanged white digits after an OCR deletion."""
-    changed = [i for i, pair in enumerate(zip(expected, actual)) if pair[0] != pair[1]]
-    if len(changed) != 1:
-        return False
-    i, = changed
-    a, b = sorted([str(expected[i]), str(actual[i])], key=len)
-    if not any(a == b[:j] + b[j+1:] for j in range(len(b))):
-        return False
-    y = (88, 128, 168)[i]
-    right = 64 + 16*len(b)
-    masks = [cv2.inRange(im[y:y+26, 58:right], (200,)*3, (255,)*3) for im in (first, second)]
-    return (min(map(cv2.countNonZero, masks)) >= 120 and
-            cv2.matchTemplate(*masks, cv2.TM_CCOEFF_NORMED)[0, 0] >= .985)
-
-
 def verify_alignment(base, previous, current):
     """Only the original scout may authorize input. An adjacent-frame
     match can justify waiting for a new frame, never accepting this one.
@@ -180,18 +156,6 @@ class Battle:
         from .hybrid_battle import decision_deadline
         a.window = window = Window(expires,decision_deadline(first,expires,min(s.task_deadline,s.deadline)),
                                    second,right)
-        missing_latest = any(self.scout.observations["resources"].get(k) is None
-                             for k in ("gold", "elixir", "dark_elixir"))
-        full, other = (previous, self.scout) if missing_latest else (self.scout, previous)
-        expected = amounts(full.observations)
-        if incomplete_loot(other.observations, expected):
-            a.observe("first-loot-reread")
-            _verify_scout_clock(s, a.frame, window)
-            window.tighten(a.frame)
-            _motion(self.scout, a.frame)
-            require(amounts(a.frame.observations) == expected, "Unverified scout loot")
-        else:
-            require(amounts(other.observations) == expected, "Scout amount changed")
         self.log["expires"] = window.expires
         a.verify_cards()
         manifest = self.scout.observations.get("expected_army_manifest") or {}
@@ -206,18 +170,6 @@ class Battle:
             a.observe("zoom")
             _verify_scout_clock(s,a.frame,window)
             window.tighten(a.frame)
-            missing = incomplete_loot(a.frame.observations, expected)
-            actual = None if missing else amounts(a.frame.observations)
-            if expected != actual:
-                suspect = a.frame
-                require(missing or same_loot_glyphs(image_at(self.scout.screenshot_path),
-                                         image_at(suspect.screenshot_path), expected, actual),
-                        "Opponent changed during zoom")
-                a.observe("loot-reread")
-                _verify_scout_clock(s, a.frame, window)
-                window.tighten(a.frame)
-                _motion(suspect, a.frame)
-                require(amounts(a.frame.observations) == expected, "Unstable zoom loot")
             if _motion(before,a.frame,zoom=True):
                 break
         else:
@@ -227,8 +179,8 @@ class Battle:
         prior_cards = roster(before)
         cards = tuple(c for c in roster(a.frame)
                       if any(same_card(c, p) for p in prior_cards))
-        require(len(cards)==4+len(EXTRA) and all(c.kind=="troop" for c in cards[:4]) and amounts(before.observations)==amounts(a.frame.observations),
-                "Scout roster or loot changed")
+        require(len(cards)==4+len(EXTRA) and all(c.kind=="troop" for c in cards[:4]),
+                "Scout roster changed")
         for card in cards:
             x = card.point[0]
             if card.kind == "hero":
@@ -241,8 +193,7 @@ class Battle:
         first = previous.observations["observed_at_monotonic"]
         scout = Scout(f"{s.battle_id}-{s.searches_left}",a.frame.observations["scout_sha256"],cards,
                       first,min(first+30,window.expires),min(s.task_deadline,s.deadline),s.searches_left,
-                      s.config.battle.resource_filter,
-                      LiveGrid.calibrated(image_at(before.screenshot_path), image_at(a.frame.screenshot_path)))
+                      grid=LiveGrid.calibrated(image_at(before.screenshot_path), image_at(a.frame.screenshot_path)))
         self.log["opponent"] = scout.opponent
         s.event("timeline_attempt",opponent=scout.opponent,view=scout.view,deadline=scout.deadline)
         ticket = get_client(s).start_timeline(scout,a.frame)
@@ -253,17 +204,12 @@ class Battle:
         finally:
             ticket.cancel()
             s.event("timeline_model",record=get_client(s).records[-1])
-        self.log.update(decision_sec=time.monotonic()-self.start, decision=plan.kind, estimates=plan.resources)
+        self.log.update(decision_sec=time.monotonic()-self.start, decision=plan.kind)
         require(plan.scout==scout and time.monotonic()<scout.deadline, "Late or stale plan")
         if plan.kind=="skip":
-            self.log.update(retryable=True,advice=dict(reason="skip"))
+            self.log.update(retryable=True)
             raise FlowError("Model requested another opponent")
-        from .battle import BattleTarget, score_target
-        local = tuple(amounts(a.frame.observations))
-        self.log["local_loot"] = local
-        require(plan.kind=="attack" and score_target(BattleTarget(*local),s.config.battle).should_attack
-                and all(abs(x-y)<=max(10,y*.01) for x,y in zip(plan.resources,local)),
-                "Undecided, below goal or incompatible estimate")
+        require(plan.kind == "attack", "No attack authorized by the model")
         self.plan = plan
         self.log["plan"] = [asdict(item) for item in plan.actions]
         s.event("timeline_locked",plan=self.log["plan"],opponent=scout.opponent)
@@ -294,8 +240,6 @@ class Battle:
             self.s.event("timeline_camera_reread", action=effect.action_id)
             time.sleep(.12)
             return self.observe(True, effect=effect, rereads=rereads - 1)
-        if (not active or transitioning) and frame.observations.get("recognition_scope")=="full":
-            require(amounts(self.base.observations)==amounts(frame.observations), "Opponent changed")
         if transitioning:
             time.sleep(.25)
             return self.observe(True)

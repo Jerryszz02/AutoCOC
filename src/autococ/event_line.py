@@ -31,11 +31,9 @@ def check_profile(session):
             and getattr(session, "verified_home", False) is True
             and (session.client_version, session.client_version_code) == ("19.32.21", 190032022)
             and session.native is not None and session.searches_left == battle.max_searches == 1
-            and battle.objective == "resources" and not battle.target_building
-            and not battle.strategy_file and not battle.post_deployment_hero_skill
-            and battle.resource_filter is not None and not battle.resource_filter.enabled
-            and not config.vision_agent.enabled and not config.hybrid_ai.battle_enabled
-            and not config.hybrid_ai.activity_enabled, "Event line needs the guarded one-search profile")
+            and battle.strategy == "event_line" and battle.objective == "resources"
+            and not config.hybrid_ai.battle_enabled and not config.hybrid_ai.activity_enabled,
+            "Event line needs the guarded one-search profile")
 
 
 @dataclass(frozen=True)

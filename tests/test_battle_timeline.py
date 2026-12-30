@@ -42,7 +42,7 @@ def test_four_sides_and_all_effects_at_absolute_times():
 @pytest.mark.parametrize("change", [
     "late", "early_skill", "repeat_hero", "repeat_skill", "cost", "sequence", "conflict", "malformed",
     "huge", "bool", "unit", "overcount", "missing", "grid", "spell", "points", "injected", "wrong_opponent",
-    "wrong_view", "wrong_version", "wrong_kind", "empty", "low_loot", "trailing", "raw_xy", "wrong_source",
+    "wrong_view", "wrong_version", "wrong_kind", "empty", "invalid_amounts", "trailing", "raw_xy", "wrong_source",
 ])
 def test_entire_reply_rejected_before_first_input(change):
     scout = example_scout()
@@ -93,8 +93,8 @@ def test_entire_reply_rejected_before_first_input(change):
         rows[-1]["action"] = "deploy_troop"
     if change == "empty":
         reply["actions"] = []
-    if change == "low_loot":
-        reply["resources"] = [1, 2, 3]
+    if change == "invalid_amounts":
+        reply["resources"] = [1, 2, -3]
     if change == "trailing":
         reply["extra"] = 0
     if change == "raw_xy":
@@ -158,8 +158,6 @@ def test_troop_only_shifted_grid_and_tightening():
 def test_skip_is_not_an_attack(decision):
     scout = example_scout()
     reply = dict(data(scout), decision=decision, actions=[])
-    if decision == "unknown":
-        reply["resources"] = None
     plan = compile_reply(scout, json.dumps(reply))
     device = SimDevice.for_scout(SimClock(), scout)
     with pytest.raises(FlowError):
@@ -210,32 +208,10 @@ def test_missing_available_skill_or_hero(index):
         compile_reply(scout, json.dumps(reply))
 
 
-def test_strict_crop_preview_refuses_stale_or_unmasked_input(tmp_path, monkeypatch):
-    import hashlib
-    import numpy as np
-    from autococ import deepseek_images, hybrid_battle_map
-    from autococ.battle_timeline import inspect_visual_input
-    from autococ.scene import SceneSnapshot
-
-    image = tmp_path / "mock"
-    image.write_bytes(b"frame1")
-    scout = replace(example_scout(), view=hashlib.sha256(image.read_bytes()).hexdigest())
-    evidence = {name: dict(bbox=(60, top, 124, top+20), text="12 345", confidence=.98)
-                for name, top in (("gold", 88), ("elixir", 125), ("dark_elixir", 165))}
-    frame = SceneSnapshot("enemy_village", 1, image, dict(battle=dict(phase="scout"), resource_evidence=evidence))
-
-    def verify(kind, path, edge, spells, *, digest):
-        assert kind == "battle" and digest == scout.view and path == image
-        assert len(edge) == 36 and len(spells) == 25
-        raise ValueError("redaction refused")
-
-    monkeypatch.setattr(deepseek_images, "render", verify)
-    assert inspect_visual_input(scout, frame) == dict(map="blocked", resources="blocked", outbound=False)
-    monkeypatch.setattr(deepseek_images, "render", lambda *args, **kwargs: b"masked")
-    monkeypatch.setattr(hybrid_battle_map, "image_at", lambda _: np.zeros((720, 1280, 3), np.uint8))
-    assert inspect_visual_input(scout, frame)["resources"] == "local_only"
-    evidence["elixir"]["text"] = "user"
-    assert inspect_visual_input(scout, frame)["resources"] == "blocked"
-    image.write_bytes(b"other")
+def test_model_attack_has_no_enemy_resource_fields():
+    scout = example_scout()
+    assert "goal" not in scout.request() and "resources" not in data(scout)
+    plan = compile_reply(scout, json.dumps(data(scout)))
+    assert plan.kind == "attack" and plan.actions
     with pytest.raises(FlowError):
-        inspect_visual_input(scout, frame)
+        compile_reply(scout, json.dumps(dict(data(scout), resources=[1, 2, 3])))

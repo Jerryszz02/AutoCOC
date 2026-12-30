@@ -6,12 +6,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 import tomllib
-import warnings
-import math
 
 from .errors import ConfigError
-from .strategies import STRATEGIES
-from .routine_config import ResourceFilter, RoutineConfig, routine_from_dict
+from .routine_config import RoutineConfig, reject_opponent_filter, routine_from_dict
 
 
 if TYPE_CHECKING:
@@ -25,7 +22,6 @@ def _hybrid_ai(raw=None) -> HybridAIConfig:
 
 VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR"}
 VALID_COLOR_SPACES = {"HSV", "RGB", "BGR"}
-KNOWN_TASKS = {"launch", "collect", "train", "battle", "settle", "recover", "donate", "request"}
 
 
 @dataclass(frozen=True)
@@ -54,38 +50,6 @@ class RuntimeConfig:
     task_timeout_sec: int = 300
     poll_interval_sec: float = 1.0
     png_compression_level: int = 1
-
-
-@dataclass(frozen=True)
-class VisionAgentConfig:
-    enabled: bool = False
-    model_dir: str = ""
-    preparation_reserve_sec: float = 5.0
-    mode: str = "continuous"
-    evidence_limit_mb: int = 256
-    layout_profile: str = ""
-    jev_enabled: bool = False
-    jev_model: str = "jev-1.13.0"
-    jev_timeout_sec: float = 2.0
-    guide_file: str = ""
-
-    def __post_init__(self) -> None:
-        for name in ("enabled", "jev_enabled"):
-            if type(getattr(self, name)) is not bool:
-                raise ConfigError(f"vision_agent.{name} must be a boolean")
-        for name in ("model_dir", "layout_profile", "guide_file", "jev_model"):
-            if not isinstance(getattr(self, name), str):
-                raise ConfigError(f"vision_agent.{name} must be a string")
-        if self.mode not in {"continuous", "enhanced"}:
-            raise ConfigError("vision_agent.mode must be continuous or enhanced")
-        for name, lower, upper in (("preparation_reserve_sec", 1, 30), ("jev_timeout_sec", .05, 10)):
-            value = getattr(self, name)
-            if type(value) not in (int, float) or not math.isfinite(value) or not lower <= value <= upper:
-                raise ConfigError(f"vision_agent.{name} must be finite and between {lower} and {upper}")
-        if type(self.evidence_limit_mb) is not int or not 1 <= self.evidence_limit_mb <= 4096:
-            raise ConfigError("vision_agent.evidence_limit_mb must be an integer between 1 and 4096")
-        if not self.jev_model or self.jev_model in {"jev-latest", "jev-preview"}:
-            raise ConfigError("vision_agent.jev_model must name a pinned model version")
 
 
 @dataclass(frozen=True)
@@ -131,48 +95,20 @@ class ProfileConfig:
 @dataclass(frozen=True)
 class BattleConfig:
     objective: str = "resources"
-    min_expected_resources: int = 300000
     max_searches: int = 30
     deploy_timeout_sec: int = 180
-    strategy: str = "verified"
-    resource_filter: ResourceFilter | None = None
-    strategy_file: str = ""
-    target_building: str = ""
+    strategy: str = "edrag_hybrid"
     settlement_timeout_sec: int | None = 240
-    line_execution_mode: str = "verified"
-    line_tactics: str = "single_edge"
-    post_deployment_hero_skill: str = ""
-    hero_skill_delay_sec: int = 20
 
     def __post_init__(self) -> None:
-        if self.strategy not in STRATEGIES and self.strategy not in ("edrag_hybrid", "event_line"):
-            raise ConfigError(f"battle.strategy must be one of {tuple(STRATEGIES)}")
-        if (self.line_execution_mode not in {"verified", "continuous"}
-                or self.line_execution_mode == "continuous" and self.strategy != "edrag_line"):
-            raise ConfigError("battle.line_execution_mode continuous requires edrag_line")
-        if (self.line_tactics not in {"single_edge", "two_edge_split", "two_edge_probed_anchors",
-                                      "two_edge_furnace_mixed_probes"} or
-                self.line_tactics != "single_edge" and
-                (self.line_execution_mode != "continuous" or self.strategy != "edrag_line")):
-            raise ConfigError("battle.line_tactics two-edge modes require continuous edrag_line")
-        if (not isinstance(self.post_deployment_hero_skill, str)
-                or self.post_deployment_hero_skill not in {"", "grand_warden"}
-                or self.post_deployment_hero_skill and (
-                    self.line_execution_mode != "continuous" or self.strategy != "edrag_line"
-                    or self.strategy_file)):
-            raise ConfigError("battle.post_deployment_hero_skill requires built-in continuous edrag_line and grand_warden")
-        if type(self.hero_skill_delay_sec) is not int or not 0 <= self.hero_skill_delay_sec <= 30:
-            raise ConfigError("battle.hero_skill_delay_sec must be an integer between 0 and 30")
+        if self.strategy not in ("edrag_hybrid", "event_line"):
+            raise ConfigError("请使用 DeepSeek 战前计划或独立的活动赠兵任务")
         if self.objective not in {"resources", "event", "clan_games"}:
             raise ConfigError("battle.objective must be resources, event or clan_games")
-        if self.resource_filter is not None:
-            self.resource_filter.validate()
-        if not isinstance(self.strategy_file, str) or self.target_building not in {"", "air_defense", "spell_factory"}:
-            raise ConfigError("Invalid strategy_file or target_building")
-        for name, minimum in (("min_expected_resources", 0), ("max_searches", 1), ("deploy_timeout_sec", 1)):
+        for name in ("max_searches", "deploy_timeout_sec"):
             value = getattr(self, name)
-            if type(value) is not int or value < minimum:
-                raise ConfigError(f"battle.{name} must be an integer >= {minimum}")
+            if type(value) is not int or value < 1:
+                raise ConfigError(f"battle.{name} must be a positive integer")
         if self.settlement_timeout_sec is not None and (
                 type(self.settlement_timeout_sec) is not int or self.settlement_timeout_sec < 1):
             raise ConfigError("battle.settlement_timeout_sec must be a positive integer")
@@ -207,7 +143,6 @@ class AppConfig:
     source_path: Path
     mumu: MuMuConfig | None = None
     routine: RoutineConfig | None = None
-    vision_agent: VisionAgentConfig = VisionAgentConfig()
     hybrid_ai: HybridAIConfig = field(default_factory=_hybrid_ai)
 
 
@@ -225,12 +160,14 @@ def load_config(path: str | Path = "config.toml") -> AppConfig:
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"Invalid TOML in {config_path}: {exc}") from exc
 
+    if _section(raw, "vision_agent").get("enabled"):
+        raise ConfigError("本地战斗模型已移除，请在桌面重新选择 DeepSeek 战前计划")
+
     adb_config = _load_adb(_section(raw, "adb"))
     runtime_config = _load_runtime(_section(raw, "runtime"))
     game_config = _load_game(_section(raw, "game"))
     vision_config = _load_vision(_section(raw, "vision"))
     ocr_config = _load_ocr(_section(raw, "ocr"))
-    profiles = _load_profiles(_section(raw, "profiles"))
     battle_config = _load_battle(_section(raw, "battle"))
     reporting_config = _load_reporting(_section(raw, "reporting"))
     stop_config = _load_stop(_section(raw, "stop"))
@@ -241,14 +178,13 @@ def load_config(path: str | Path = "config.toml") -> AppConfig:
         game=game_config,
         vision=vision_config,
         ocr=ocr_config,
-        profiles=profiles,
+        profiles={},  # Only a prepared queue can supply its runtime profile.
         battle=battle_config,
         reporting=reporting_config,
         stop=stop_config,
         source_path=config_path,
         mumu=_load_mumu(_section(raw, "mumu")) if "mumu" in raw else None,
         routine=routine_from_dict(_section(raw, "routine")) if "routine" in raw else None,
-        vision_agent=load_vision_agent(_section(raw, "vision_agent")),
         hybrid_ai=_hybrid_ai(_section(raw, "hybrid_ai")),
     )
 
@@ -295,13 +231,6 @@ def _load_runtime(section: dict[str, Any]) -> RuntimeConfig:
     )
 
 
-def load_vision_agent(section: dict[str, Any]) -> VisionAgentConfig:
-    try:
-        return VisionAgentConfig(**section)
-    except TypeError as exc:
-        raise ConfigError(f"Invalid vision_agent settings: {exc}") from exc
-
-
 def _load_game(section: dict[str, Any]) -> GameConfig:
     display_id = None
     if "display_id" in section:
@@ -343,58 +272,20 @@ def _load_ocr(section: dict[str, Any]) -> OCRConfig:
     )
 
 
-def _load_profiles(section: dict[str, Any]) -> dict[str, ProfileConfig]:
-    if not section:
-        return {
-            "core-loop": ProfileConfig(("launch", "collect", "request", "donate", "battle")),
-            "village-only": ProfileConfig(("launch", "collect", "request", "donate")),
-            "battle-only": ProfileConfig(("launch", "battle")),
-            "social-only": ProfileConfig(("launch", "request", "donate")),
-        }
-
-    profiles: dict[str, ProfileConfig] = {}
-    for name, value in section.items():
-        if not isinstance(value, dict):
-            raise ConfigError(f"profiles.{name} must be a TOML table")
-        tasks = tuple(_string_list(value, "enabled_tasks", []))
-        if not tasks:
-            raise ConfigError(f"profiles.{name}.enabled_tasks must not be empty")
-        unknown_tasks = sorted(set(tasks) - KNOWN_TASKS)
-        if unknown_tasks:
-            raise ConfigError(f"profiles.{name}.enabled_tasks contains unknown tasks: {unknown_tasks}")
-        profiles[name] = ProfileConfig(tasks)
-    return profiles
-
-
 def _load_battle(section: dict[str, Any]) -> BattleConfig:
-    if section.get("strategy") in ("edrag_hybrid", "event_line"):
-        raise ConfigError(f"{section['strategy']} is only available in guarded daily tasks")
-    legacy = sorted(set(section) & {"resource_weight", "trophy_weight", "win_rate_weight", "training_cost_weight"})
-    if legacy:
-        warnings.warn(
-            "Ignored obsolete battle weights: " + ", ".join(legacy)
-            + ". Remove these keys; resources selection uses only the gold + elixir threshold.",
-            UserWarning, stacklevel=2,
-        )
-    resource_filter = None
-    if "resource_filter" in section:
-        try:
-            resource_filter = ResourceFilter(**_section(section, "resource_filter"))
-        except TypeError as exc:
-            raise ConfigError(f"Invalid battle.resource_filter: {exc}") from exc
+    # Older base configs set two_edge even when no routine was selected.
+    # It conveys no permission to run a paid task. Only the desktop can do so.
+    if section.get("strategy", "edrag_hybrid") not in ("edrag_hybrid", "two_edge", "verified"):
+        raise ConfigError("配置包含已停用的战斗策略，请移除后在桌面选择新方案")
+    if any(_string(section, key, "") for key in ("strategy_file", "target_building")):
+        raise ConfigError("不再执行本地策略文件或指定建筑脚本")
+    if any(section.get(k) for k in ("line_tactics", "post_deployment_hero_skill", "line_execution_mode")):
+        raise ConfigError("不再支持本地投放参数")
+    reject_opponent_filter(section)
     return BattleConfig(
         objective=_string(section, "objective", "resources"),
-        min_expected_resources=_non_negative_int(section, "min_expected_resources", 300000),
         max_searches=_positive_int(section, "max_searches", 30),
         deploy_timeout_sec=_positive_int(section, "deploy_timeout_sec", 180),
-        strategy=_string(section, "strategy", "verified"),
-        line_execution_mode=_string(section, "line_execution_mode", "verified"),
-        line_tactics=_string(section, "line_tactics", "single_edge"),
-        post_deployment_hero_skill=_string(section, "post_deployment_hero_skill", ""),
-        hero_skill_delay_sec=_non_negative_int(section, "hero_skill_delay_sec", 20),
-        resource_filter=resource_filter,
-        strategy_file=_string(section, "strategy_file", ""),
-        target_building=_string(section, "target_building", ""),
         settlement_timeout_sec=_positive_int(section, "settlement_timeout_sec", 240),
     )
 

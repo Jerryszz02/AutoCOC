@@ -232,135 +232,26 @@ def timed_list():
             entry("2345", [1128, 122, 1219, 148]), entry("123", [1157, 172, 1221, 200])]
 
 
-@pytest.mark.parametrize("fault", ["", "short", "past", "long", "extra", "prefix", "offset", "confidence",
-                                   "day", "misplaced", "one", "other", "payment", "amount", "minus", "duplicate",
-                                   "panel", "repeat", "cloud", "cancel", "button"])
-def test_merged_clan_clock_is_only_a_passive_anchor(fault):
-    from autococ import tool_campaign as c
-    data = timed_list()
-    frame = SceneSnapshot("unknown", 0, None, dict(ocr=data, event_panel={"events": True}))
-    balances = dict(gold=123456, elixir=1234567, dark_elixir=2345, gems=123)
-    times = {"short": "剩余时间:1小时1分", "past": "剩余时间：0小时0分钟", "long": "剩余时间：24小时8分",
-             "extra": "剩余时间：3小时40分钟续时", "prefix": "剩余：2小时18分钟", "day": "剩余时间：1天2小时"}
-    if fault in times:
-        data[3]["text"] = times[fault]
-    if fault == "offset":
-        data[3]["bbox"][0] = 790
-    if fault == "confidence":
-        data[3]["confidence"] = .94
-    if fault == "misplaced":
-        data[3]["bbox"][1:4:2] = [300, 330]
-    if fault == "one":
-        del data[5:8]
-    if fault == "other":
-        data[2]["text"] = "另外的活动"
-    if fault == "payment":
-        data.append(entry("支付", [750, 420, 850, 450]))
-    if fault == "amount":
-        balances["elixir"] += 1
-    if fault == "minus":
-        data[9]["text"] = "-1234567"
-    if fault == "duplicate":
-        data.append(dict(data[3]))
-    if fault == "panel":
-        frame.observations["event_panel"] = None
-    if fault == "repeat":
-        frame.observations["repeated_pixels"] = True
-    if fault == "cloud":
-        frame.observations["cloud_cover"] = dict(obscured=True)
-    if fault == "cancel":
-        frame.observations["surrender_dialog"] = dict(active=True)
-    if fault == "button":
-        data[4]["text"] = "领取"
-    if fault in ("", "short"):
-        assert nav.safe_event_list(frame) and len(nav._event_rows(frame)) == 2
-        assert c._list_exit_target(frame, balances) == nav.open_control(frame)
-    else:
-        with pytest.raises((c.REFUSED, FlowError)):
-            c._list_exit_target(frame, balances)
+@pytest.mark.parametrize("clock", ["剩余时间：7小时36分钟", "剩余时间:1小时1分"])
+def test_merged_clan_clock_and_button_require_the_same_section(clock):
+    rows = timed_list()
+    rows[3]["text"] = clock
+    frame = SceneSnapshot("unknown", 0, None, dict(ocr=rows, event_panel={"events": True}))
+    assert nav.safe_event_list(frame)
+    assert len(nav._event_rows(frame)) == 2
+    assert nav.open_control(frame) == nav.center(rows[4]["bbox"])
+    rows[4]["text"] = "领取"
+    with pytest.raises(FlowError):
+        nav.open_control(frame)
 
 
-@pytest.mark.parametrize("fault", ["ok", "high", "wrong", "weak", "size", "missing", "multiple",
-                                   "low", "offset", "mismatch", "extra", "prompt", "no_reader", "no_image"])
-def test_dim_event_balance_needs_unambiguous_native_digits(monkeypatch, fault):
-    from autococ import images, tool_campaign as c
-    data = timed_list()
-    data[9]["confidence"] = {"high": .96, "low": .89}.get(fault, .944)
-    if fault == "offset":
-        data[9]["bbox"][0] = 1111
-    if fault == "mismatch":
-        data[9]["text"] = "1-234-568"
-    if fault == "extra":
-        data.append(dict(data[9]))
-    if fault == "prompt":
-        data.append(entry("支付", [750, 420, 850, 450]))
-    frame = SceneSnapshot("unknown", 0, None, dict(ocr=data, event_panel={"events": True}))
-    balances = dict(gold=123456, elixir=1234567, dark_elixir=2345, gems=123)
-    shape = (720, 1280, 3) if fault == "size" else (1440, 2560, 3)
-    monkeypatch.setattr(images, "read_frame", lambda _: None if fault == "no_image" else np.zeros(shape))
-
-    def read(image):
-        assert image.shape == (74, 226, 3)
-        row = NS(text="1234568" if fault == "wrong" else "1234567", confidence=.97 if fault == "weak" else .99)
-        return [row]*{"missing": 0, "multiple": 2}.get(fault, 1)
-
-    provider = None if fault == "no_reader" else NS(recognize_line_image=read)
-    if fault in ("ok", "high"):
-        assert c._list_exit_target(frame, balances, provider=provider) == nav.open_control(frame)
-    else:
-        with pytest.raises(FlowError):
-            c._list_exit_target(frame, balances, provider=provider)
-
-
-@pytest.mark.parametrize("fault", ["", "clock", "label", "wrong_row", "offset", "duration", "weak", "missing",
-                                   "repeat", "extra", "confirm", "purchase", "open", "gems", "bottom", "shift"])
-def test_first_scroll_requires_two_timed_rows_and_bottom_heading(fault):
-    from autococ import tool_campaign as c
-    data = timed_list()[:2] + [
-        entry("活动预告", [214, 181, 290, 208]), entry("剩余时间：", [826, 181, 912, 208]),
-        entry("2天1小时", [947, 176, 1054, 209]), entry("突袭周末", [216, 394, 290, 420]),
-        entry("剩余时间：3小时27分钟", [825, 390, 1054, 420]), entry("部落竞赛", [216, 608, 290, 634]),
-    ] + timed_list()[8:]
-    balances = dict(gold=123456, elixir=1234567, dark_elixir=2345, gems=123)
-    frame = SceneSnapshot("unknown", 0, None, dict(ocr=data, event_panel={"events": True}))
-    if fault == "clock":
-        data[6]["text"] = "剩余时间：0小时0分"
-    if fault == "label":
-        data[5]["text"] = "其他活动"
-    if fault == "wrong_row":
-        data[6]["bbox"] = [825, 384, 1054, 412]
-    if fault == "offset":
-        data[5]["bbox"][0] = 190
-    if fault == "duration":
-        data[6]["text"] = "剩余时间：3小时60分钟"
-    if fault == "weak":
-        data[6]["confidence"] = .94
-    if fault == "missing":
-        del data[3]
-    if fault == "repeat":
-        data.append(data[6].copy())
-    if fault == "extra":
-        data.append(data[7].copy())
-    if fault == "confirm":
-        data.append(entry("确认", [670, 438, 728, 465]))
-    if fault == "purchase":
-        data.append(entry("购买宝石", [670, 438, 781, 465]))
-    if fault == "open":
-        data.append(entry("打开", [928, 650, 966, 677]))
-    if fault == "gems":
-        balances["gems"] += 1
-    if fault == "bottom":
-        data[7]["text"] = "部落冲突"
-    if fault == "shift":
-        data[7]["bbox"] = [216, 598, 290, 620]
-    if not fault:
-        assert nav.event_list(frame) and nav.safe_event_list(frame)
-        assert c._list_exit_target(frame, balances) == ("partial", 194, 407, 621)
-        with pytest.raises(FlowError):
-            nav.open_control(frame)
-    else:
-        with pytest.raises(FlowError):
-            c._list_exit_target(frame, balances)
+@pytest.mark.parametrize("clock", ["剩余时间：0小时0分钟", "剩余时间：3小时40分钟续时", "剩余时间：1天2小时"])
+def test_invalid_or_expired_merged_clock_is_not_an_event_anchor(clock):
+    rows = timed_list()
+    rows[3]["text"] = clock
+    frame = SceneSnapshot("unknown", 0, None, dict(ocr=rows, event_panel={"events": True}))
+    assert len(nav._event_rows(frame)) == 1
+    assert all(name != "部落竞赛" for name, _ in nav._event_rows(frame))
 
 
 def _first_events():
@@ -809,8 +700,9 @@ def test_queue_and_protocol_offline(tmp_path, monkeypatch):
     session.observe = observe_with_inventory
     session.transitions = [("board", 100, 0), ("board", 200, 0)]
     session.config.stop = NS(max_runs=10)
-    session.config.battle = NS(strategy="two_edge")
-    session.config.hybrid_ai = HybridAIConfig(activity_enabled=True)
+    session.config.battle = NS(strategy="edrag_hybrid")
+    session.live_timeline = True
+    session.config.hybrid_ai = HybridAIConfig(activity_enabled=True, battle_enabled=True, strict_scout_names=True)
     session._hybrid_client = DeepSeekClient(session.config.hybrid_ai, transport=offline_transport, session=session)
     monkeypatch.setattr(nav, "calendar_point", lambda *a: (314, 674))
     monkeypatch.setattr(deepseek_protocol, "render", lambda *a: b"offline")
@@ -823,7 +715,8 @@ def test_queue_and_protocol_offline(tmp_path, monkeypatch):
         return TaskResult(task.id, "succeeded", "offline", metrics=session.battle(),
                           evidence=[session.last_snapshot.screenshot_path]), True
 
-    task = TaskSpec("games", "clan_games", games_mode="continuous", personal_target=200, max_challenges=3)
+    task = TaskSpec("games", "clan_games", strategy="edrag_hybrid", games_mode="continuous",
+                    personal_target=200, max_challenges=3)
     result = games_task(runner, session, task, time.monotonic(), stats, execute)
     assert result.status == "succeeded" and result.metrics["challenges_completed"] == 2
     assert result.metrics["battle_ids"] == ["1", "2"] and result.metrics["personal_score"] == 200
@@ -868,20 +761,6 @@ def test_calendar_bad_evidence_before_any_tap(tmp_path, case, reason):
     with pytest.raises(FlowError, match=reason):
         nav.Navigator(session, None, []).open()
     assert not session.actions and not session.pending.action
-
-
-@pytest.mark.parametrize("mode,quantity,expected", [
-    ("current", 100000, 1), ("current", 50000, 0), ("accept_one", 100000, 0),
-])
-def test_comparison_never_uses_a_second_battle_or_an_unrequested_active_card(replay, mode, quantity, expected):
-    replay.campaign_trial = True
-    replay.page = "active"
-    replay.profile["estimates"]["loot_gold"][0] = quantity
-    replay.save()
-    replay.transitions = [("completed", 100, 0)]
-    result = replay.run(mode, max_battles=1)
-    assert replay.fights == expected and result["challenges_completed"] == expected
-    assert result["challenges_accepted"] == 0 and len(replay.calls) == expected
 
 
 @pytest.mark.parametrize("fault", ["", "other_panel", "stale", "pending", "changed"])

@@ -8,9 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from autococ.config import load_config
-from autococ.desktop import RunOptions, save_options, settings_path
 from autococ.errors import ConfigError, FlowError
-from autococ.plans import read_plan, save_library
 from autococ.routine_config import GoalConfig, RoutineConfig, TaskSpec
 from autococ.task_ledger import Allowance
 from autococ.task_plans import Library, Preferences, defaults, enabled, packed, searches
@@ -113,7 +111,7 @@ def test_control_paths_and_guarded_reopen(window):
     w.controls["本项时长"].insert(0, "10.5")
     assert w.selected.max_duration_sec == 630
     w.row_action("复制")
-    assert len({t.id for t in w.plan.tasks}) == 6
+    assert len({t.id for t in w.plan.tasks}) == 5
     w.controls["-"].invoke()
     assert w.plan.tasks[3].goal.battles == 3 and w.selected.goal.battles == 2
     w.mode.set("实机执行")
@@ -125,26 +123,21 @@ def test_control_paths_and_guarded_reopen(window):
     assert w.library is None and w.primary["state"] == "disabled"
 
 
-@pytest.mark.parametrize("idx", range(10))
+@pytest.mark.parametrize("idx", range(7))
 def test_round_trip_baselines(tmp_path, monkeypatch, idx):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     cfg = base(tmp_path)
-    files = ("routine.example.toml", "docs/examples/hybrid-daily.toml",
-             "docs/examples/clan-games-read-only.toml", "routine.event-line.toml",
-             "routine.current-18-647-2.toml")
     p = defaults()[0].tasks[3]
     duplicate = RoutineConfig((p, replace(p, id="second", goal=GoalConfig(resource_targets={"gold": 7}),
                             max_duration_sec=1351)), max_gold=9000, max_searches=5, name="同类不同参数")
-    plans = [*defaults()[1:5], *(read_plan(ROOT / f) for f in files), duplicate]
-    plan = plans[idx]
-    settings = settings_path(cfg.source_path)
-    old = cfg.source_path.with_suffix(".plans.desktop.json")
-    save_library(old, {plan.name: plan})
-    save_options(settings, replace(RunOptions.from_config(cfg), routine=plan, dry_run=False))
-    before = {p: p.read_bytes() for p in (old, settings, cfg.source_path)}
+    plan = (*defaults(), duplicate)[idx]
+    old = cfg.source_path.with_suffix(".tasks.desktop.json")
+    old.write_bytes(b'{"version":1,"tasks":[{"strategy":"two_edge"}]}')
+    before = {p: p.read_bytes() for p in (old, cfg.source_path)}
     library = Library(cfg)
-    loaded, pref = library.plans[library.current]
-    assert loaded == plan and not pref.emulator and library.options.dry_run
+    assert library.previous_library and library.options.dry_run
+    assert not library.path.exists() and library.path != old
+    loaded, pref = plan, Preferences(emulator=False)
     library.save(loaded, pref)
     library.save(replace(plan, name="副本"), pref)
     library.save(replace(plan, name="改名"), pref, rename="副本")
@@ -207,13 +200,19 @@ def test_zero_paid_actions_when_only_maintenance(window, kind):
     assert [t.kind for t in enabled(w.snapshot(live=True).prepare().routine)] == [kind]
 
 
-def test_combo_is_explicit_and_locked(window):
+def test_only_deepseek_and_dedicated_gift_are_available(window):
     w = window
-    w.combo_plan()
-    assert w.snapshot(live=True).prepare().routine.max_searches == 24
-    w.controls["-"].invoke()
-    with pytest.raises(ConfigError):
-        w.snapshot(live=True)
+    assert not hasattr(w, "combo_plan") and not hasattr(w, "legacy_tools")
+    assert "进攻方式" not in w.controls
+    w.controls["更多设置"].invoke()
+    assert "资源筛选" not in w.controls
+    w.controls["刷活动"].invoke()
+    assert w.selected.event_track == "battle_treasure"
+    assert w.selected.strategy == "edrag_hybrid" and not hasattr(w.selected, "resource_filter")
+    w.row_action("复制")
+    w.save()
+    w.open(w.path)
+    assert all(t.strategy == "edrag_hybrid" for t in enabled(w.plan) if t.kind == "event")
 
 
 def test_fold_preserves_fields_and_bad_input(window):
@@ -266,7 +265,6 @@ def test_control_enter_must_not_activate_focused_button(window):
     ("no_collectibles", "可收取"),
     ("collected_resources", "入库"),
     ("storage_full", "已满"),
-    ("daily task failed: first: Unconfirmed scout resource reading", "侦察"),
     ("daily task failed: first: No stable free chest successor", "免费宝箱"),
     ("daily task failed: gold storage tooltip/Home navigation could not be verified; detail left untouched",
      "金库"),
@@ -297,7 +295,7 @@ def test_chest_permission_is_only_for_this_start(window):
 
 
 @pytest.mark.parametrize("change,shown", [
-    ({}, True), ({"returned_home": False}, False), ({"strategy": "single_edge"}, False),
+    ({}, True), ({"returned_home": False}, False), ({"strategy": "edrag_hybrid"}, False),
     ({"deployment_error": "Timer expired"}, False), ({"deployment": {"issued_placements": 1}}, False),
 ])
 def test_limited_gift_report_explains_missing_card_only_before_attempt(change, shown):
@@ -359,3 +357,80 @@ def test_progress_labels_use_readable_inventory_and_counts(window, current, goal
                  goal_current=current, goal_target=goal))
     assert w.progress_note == w.route["text"] == "检查目标   " + text
     assert "gems" not in w.progress_note and "{" not in w.progress_note
+
+@pytest.mark.parametrize("strategy,fixed,allowed", [
+    ("edrag_hybrid", ["resources"], True), ("edrag_hybrid", [], False), ("two_edge", [], False)])
+def test_compatible_desktop_plan_requires_explicit_import(window, tmp_path, monkeypatch, strategy, fixed, allowed):
+    from autococ.task_plans import digest
+
+    item = packed(window.plan, window.pref)
+    item["plan"]["tasks"][3]["strategy"] = strategy
+    item["settings"]["fixed"] = fixed
+    item["sha256"] = digest({k: item[k] for k in ("plan", "settings")})
+    doc = {"version": 1, "plans": {window.plan.name: item}, "current": window.plan.name}
+    doc["digest"] = digest(doc)
+    path = tmp_path / "earlier.tasks.desktop.json"
+    path.write_text(json.dumps(doc), encoding="utf8")
+    before = path.read_bytes()
+    monkeypatch.setattr("tkinter.filedialog.askopenfilename", lambda **kw: str(path))
+    replies = iter([window.plan.name, "导入副本"])
+    monkeypatch.setattr("tkinter.simpledialog.askstring", lambda *a, **kw: next(replies))
+    monkeypatch.setattr(window, "error", Mock())
+    window.mode.set("实机执行")
+    window.save("导入")
+    assert window.error.called is not allowed
+    assert ("导入副本" in window.library.plans) is allowed
+    if allowed:
+        assert window.mode.get() == "离线预演" and window.selected.strategy == "edrag_hybrid"
+    assert path.read_bytes() == before and not window.controller.running
+
+def test_existing_base_config_never_grants_paid_execution(window):
+    w = window
+    config = w.path.parent / "existing.toml"
+    config.write_text('[battle]\nstrategy="two_edge"\n', encoding="utf8")
+    original = config.read_bytes()
+    w.open(config)
+    assert w.library and w.mode.get() == "离线预演" and w.primary["state"] == "normal"
+    assert "DeepSeek 战斗未启用" in w.cost["text"] and "元" not in w.cost["text"]
+    job = w.snapshot()
+    assert job.config.runtime.dry_run and not job.prepare().hybrid_ai.battle_enabled
+    assert w.selected.strategy == "edrag_hybrid"
+    assert all(not hasattr(t, "resource_filter") for plan in defaults() for t in plan.tasks)
+    with pytest.raises(ConfigError, match="DeepSeek.*battle_enabled.*strict_scout_names"):
+        w.snapshot(live=True).prepare()
+    assert not w.controller.running and config.read_bytes() == original
+
+
+def test_model_status_names_missing_settings_without_disclosing_credentials(window, monkeypatch):
+    w = window
+    base_config = w.library.base
+    ai = base_config.hybrid_ai
+    monkeypatch.delenv(ai.api_key_env, raising=False)
+    w.summary()
+    assert f"未配置环境变量 {ai.api_key_env}" in w.cost["text"]
+    monkeypatch.setenv(ai.api_key_env, "test-value-not-for-display")
+    w.summary()
+    assert "最多 20 次 / 1.00 元" in w.cost["text"] and "test-value" not in w.cost["text"]
+    w.library.base = replace(base_config, hybrid_ai=replace(ai, strict_scout_names=False, activity_enabled=False))
+    w.summary()
+    assert "严格遮挡未启用" in w.cost["text"]
+    w.controls["部落竞赛"].invoke()
+    assert "DeepSeek 关闭" in w.cost["text"]
+    w.library.base = replace(base_config, hybrid_ai=replace(ai, activity_enabled=False))
+    combo = w.controls["竞赛方式"]
+    combo.set("续做已接挑战")
+    combo.event_generate("<<ComboboxSelected>>")
+    assert "竞赛识别未启用" in w.cost["text"]
+
+
+@pytest.mark.parametrize("suffix", [".desktop.json", ".plans.desktop.json"])
+def test_old_settings_are_not_advertised_as_importable_task_libraries(window, monkeypatch, suffix):
+    path = window.path.with_suffix(suffix)
+    path.write_bytes(b"{}")
+    window.open(window.path)
+    assert not window.library.previous_library and "任务库" not in window.cost["text"]
+    monkeypatch.setattr("tkinter.filedialog.askopenfilename", lambda **kw: str(path))
+    monkeypatch.setattr(window, "error", Mock())
+    window.save("导入")
+    assert "*.tasks.desktop.json" in str(window.error.call_args.args[0])
+    assert path.read_bytes() == b"{}" and not window.library.path.exists()

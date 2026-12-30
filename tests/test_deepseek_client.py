@@ -2,7 +2,6 @@
 import base64
 from dataclasses import FrozenInstanceError, replace
 import json
-from pathlib import Path
 from threading import Event
 import time
 from types import SimpleNamespace
@@ -11,12 +10,12 @@ import cv2
 import numpy as np
 import pytest
 
-from autococ import deepseek_client as api, deepseek_images as images, deepseek_protocol as protocol
+from autococ import deepseek_client as api, deepseek_images as images
 from autococ.errors import ConfigError, FlowError
 
 
-CONFIG = api.HybridAIConfig(battle_enabled=True, activity_enabled=True)
-VALID = dict(entry=["B", "A"], threat=["Z2"], reason="avoid_sweeper")
+CONFIG = api.HybridAIConfig(battle_enabled=True, activity_enabled=True, strict_scout_names=True)
+VALID = dict(d="skip")
 CARD = dict(village="home", mode="multiplayer", objective="loot_gold", cumulative=True,
             target=50000, points=200, duration_sec=7200, requires_win=False)
 CHOSEN = dict(page="board", choice="C1", cards=[dict(CARD, id="C1")], reason="efficiency")
@@ -38,7 +37,7 @@ def offline(monkeypatch):
 @pytest.fixture
 def frame(tmp_path):
     path = tmp_path / (SECRET + ".png")
-    cv2.imencode(".png", np.full((720, 1280, 3), 91, np.uint8))[1].tofile(path)
+    cv2.imencode(".png", np.full((1440, 2560, 3), (65, 135, 47), np.uint8))[1].tofile(path)
     return path
 
 
@@ -57,10 +56,29 @@ def fake(answer=VALID, sent=None):
     return api.DeepSeekClient(CONFIG, transport=transport)
 
 
-def battle(client, frame, **overrides):
-    return client.start_battle(**(dict(image_path=frame, request_id=SECRET, deadline=time.monotonic()+5,
-                                       directions={"A": (.25, .30), "B": (.25, .60)},
-                                       zones={"Z2": (.36, .55)}) | overrides))
+def battle(client, frame, *, request_id="battle-1", deadline=None, mutate=None):
+    import hashlib
+    from autococ.scene import SceneSnapshot
+    from autococ.battle_timeline import Card, Scout
+    from autococ.timeline_protocol import LiveGrid
+    digest = hashlib.sha256(frame.read_bytes()).hexdigest()
+    obs = dict(battle={"phase": "scout"}, scout_sha256=digest, source_resolution=(2560, 1440),
+               buttons=[dict(name="next"), dict(name="end_battle")],
+               ocr=[dict(text="下一个", bbox=(1152, 480, 1232, 519)),
+                    dict(text="结束战斗", bbox=(60, 527, 126, 552)),
+                    dict(text=SECRET, bbox=(62, 38, 168, 63))])
+    shot = SceneSnapshot("enemy_village", .99, frame, obs)
+    if client._session is None:
+        client._session = SimpleNamespace(config=SimpleNamespace(hybrid_ai=client.config))
+    session = client._session
+    session.battle_id, session.searches_left, session.last_snapshot = "battle", 1, shot
+    now = api.time.monotonic()
+    mark = now+5 if deadline is None else deadline
+    scout = Scout(request_id, digest, (Card("electro_dragon", "troop", 10, (60,653)),),
+                  now, mark+5, now+600, 1, grid=LiveGrid())
+    if mutate:
+        mutate(session, obs)
+    return client.start_timeline(scout, shot)
 
 
 def activity(client, frame, **overrides):
@@ -112,37 +130,33 @@ def test_session_permissions_and_missing_key(frame):
         api.get_client(session)
     dry = SimpleNamespace(config=SimpleNamespace(hybrid_ai=CONFIG, runtime=SimpleNamespace(dry_run=True)))
     with pytest.raises(FlowError, match="disabled"):
-        battle(api.get_client(dry), frame)
+        activity(api.get_client(dry), frame)
     with pytest.raises(FlowError, match="disabled"):
         battle(api.DeepSeekClient(replace(CONFIG, battle_enabled=False)), frame)
 
 
 def test_real_session_guard(frame):
-    session = SimpleNamespace(config=SimpleNamespace(hybrid_ai=CONFIG), last_snapshot=None)
-    with pytest.raises(FlowError, match="frame"):
-        battle(api.get_client(session), frame)
-    session.last_snapshot = SimpleNamespace(screenshot_path=frame, scene="battle", observations={})
-    with pytest.raises(FlowError, match="scout"):
-        battle(api.get_client(session), frame)
+    client = api.DeepSeekClient(CONFIG)
+    with pytest.raises(FlowError, match="private scout"):
+        battle(client, frame, mutate=lambda s, obs: setattr(s, "last_snapshot", None))
+    with pytest.raises(FlowError, match="scout frame"):
+        battle(client, frame, mutate=lambda s, obs: obs.update(battle={"phase": "active"}))
 
 
 def test_battle_payload_and_redaction(frame):
     sent = []
     client = fake(sent=sent)
     ticket = battle(client, frame)
-    assert ticket.result() == VALID and ticket.done()
+    assert ticket.result().kind == "skip" and ticket.done()
     payload, = sent
     assert payload["model"] == "deepseek-flash" and payload["thinking"] == {"type": "disabled"}
     assert payload["response_format"] == {"type": "json_object"} and "tools" not in payload
     text, crop = unpack(payload)
-    assert all(s in text for s in (protocol.RULE_VERSION, "同一侧两端", "8条", "10雷龙", "逆风", "分流",
-                                   "投石炮", "建筑连续", '"skip"', '"directions":["A","B"]', '"zones":["Z2"]'))
-    assert SECRET not in text and "0.25" not in text and "Z1" not in text
-    assert '["avoid_sweeper","chain","core","funnel"]' in text and "原样选一个字符串" in text
-    assert crop.shape == (418, 1080, 3)
-    assert not crop[0:140, :160].any() and not crop[130:150, 510:620].any()
-    assert (crop[240, 620] == 91).all()
-    assert (crop == images._YELLOW).all(axis=2).any() and (crop == images._RED).all(axis=2).any()
+    assert "按" in text and '"skip"' in text
+    assert SECRET not in text and "min_gold_plus_elixir" not in text and "loot" not in text
+    assert crop.shape == (408, 1152, 3)
+    assert not crop[:90, :160].any() and not crop[:90, -160:].any()
+    assert client.records[0]["resource_render"] == "omitted"
     record, = client.records
     assert record["estimated_cny"] == .00656 and record["reserved_cny"] == .05
     assert SECRET not in str(record)
@@ -151,16 +165,15 @@ def test_battle_payload_and_redaction(frame):
         ticket.result()
 
 
-def test_explicit_skip(frame):
-    skip = dict(entry=[], threat=[], reason="skip")
-    assert battle(fake(skip), frame).result() == skip
+@pytest.mark.parametrize("kind", ["skip", "unknown"])
+def test_explicit_skip_or_unknown(frame, kind):
+    assert battle(fake(dict(d=kind)), frame).result().kind == kind
 
 
 @pytest.mark.parametrize("bad", [
-    dict(VALID, reason="skip"), dict(VALID, reason=SECRET), dict(VALID, entry=["X"]),
-    dict(VALID, entry=[]), dict(VALID, entry=["A", "A"]), dict(VALID, threat=["Z3"]),
-    dict(VALID, threat=[.5]), dict(VALID, coordinates=[1, 2]), dict(VALID, tool_calls=[]),
-    "", '{"entry":["A"],"entry":[],"reason":"skip","threat":[]}', "not json",
+    dict(VALID, reason=SECRET), dict(VALID, d="anything"), dict(VALID, r=[True, .5, 0]),
+    dict(VALID, coordinates=[1, 2]), dict(VALID, tool_calls=[]),
+    "", '{"d":"attack","d":"skip","r":null}', "not json",
 ])
 def test_invalid_battle_response(frame, bad):
     with pytest.raises(FlowError, match="invalid response"):
@@ -198,30 +211,8 @@ def test_invalid_reply_records_only_a_local_category_without_retry(frame, raw, p
     assert sent == [True]
 
 
-@pytest.mark.parametrize("change,code", [
-    ({SECRET: 0}, "fields"), (dict(entry=[{}]), "entry_type"),
-    (dict(entry=["A", "A"]), "entry_duplicate"), (dict(entry=[SECRET]), "entry_unknown"),
-    (dict(threat=SECRET), "threat_type"), (dict(threat=["Z2", "Z2"]), "threat_duplicate"),
-    (dict(threat=[SECRET]), "threat_unknown"), (dict(reason=SECRET), "reason"),
-    (dict(entry=[], reason="skip"), "skip"),
-])
-def test_rejected_scout_records_fixed_code_without_using_the_reply(frame, change, code):
-    sent = []
-    client = fake(dict(VALID, **change), sent)
-    with pytest.raises(FlowError, match="invalid response"):
-        battle(client, frame).result()
-    record, = client.records
-    assert record["rejected_part"] == "schema" and record["schema_rejection"] == code
-    assert code in protocol.SCOUT_REJECTIONS and SECRET not in str(record)
-    assert len(sent) == 1 and record["reserved_cny"] == .05
-
-
 def test_invalid_geometry_and_empty_ocr(frame, monkeypatch):
     sent = []
-    for points in ({}, {"A": (1.1, .5)}, {"A": (float("nan"), .5)}, {SECRET: (.5, .5)},
-                   {"A": (.5, .5), "B": (.5, .5)}, {"A": (.01, .52)}):
-        with pytest.raises(FlowError):
-            battle(fake(sent=sent), frame, directions=points).result()
     with pytest.raises(FlowError):
         activity(fake(sent=sent), frame, roi=(0, 0, 1, 1))
     monkeypatch.setattr(images, "_text_boxes", lambda *a, **kw: [])
@@ -236,7 +227,7 @@ def test_activity_numbered_private_terms_only(frame):
     text, crop = unpack(sent[0])
     assert "C1" in text and "remaining_points" in text and "estimated_sec" in text
     assert SECRET not in text and "bbox" not in text and "50000" not in text and "chat" not in text
-    assert not crop[80:101, 35:175].any() and (crop[185:205, 200:289] == 91).all()
+    assert not crop[80:101, 35:175].any() and (crop[185:205, 200:289] == (65,135,47)).all()
     assert (crop == images._YELLOW).all(axis=2).any()
 
 
@@ -279,11 +270,11 @@ def test_budget_shared_even_on_failure(frame):
 def test_no_duplicate_or_stale_result(frame):
     client = fake()
     first = battle(client, frame)
-    assert first.result() == VALID
+    assert first.result().kind == "skip"
     with pytest.raises(FlowError, match="Duplicate"):
         battle(client, frame, request_id="new-id")
     with pytest.raises(FlowError, match="Duplicate"):
-        battle(client, Path("other.png"))
+        battle(client, frame)
     with pytest.raises(FlowError):
         activity(client, frame)
     with pytest.raises(FlowError, match="cancelled"):
@@ -328,21 +319,22 @@ def test_monotonic_window_and_stale_read(monkeypatch, frame, latency, valid):
     ticket = battle(client, frame, deadline=115.)
     assert ticket._finished.wait(2)
     if valid:
-        assert ticket.result() == VALID
+        assert ticket.result().kind == "skip"
     stamp[0] = 115.
     with pytest.raises(FlowError, match="timeout"):
         ticket.result()
+
     assert client.records[0]["outcome"] == ("ok" if valid else "timeout")
 
 
-def test_scout_privacy_failure_is_local_and_never_sent(frame, monkeypatch):
+def test_scout_privacy_failure_is_local_and_never_sent(frame):
     sent = []
     client = fake(sent=sent)
-    monkeypatch.setattr(images, "_text_boxes", lambda *a, **kw: [])
+    def missing_hud(session, obs):
+        obs["ocr"].pop(0)
     with pytest.raises(FlowError, match="local redaction refused") as error:
-        battle(client, frame).result()
+        battle(client, frame, mutate=missing_hud).result()
     assert not sent and "http_status" not in client.records[0]
-    assert client.records[0]["outcome"] == "local redaction refused"
     assert SECRET not in str(error.value) + repr(client.records)
 
 
@@ -404,7 +396,7 @@ def test_fixed_https_no_redirect_or_retry(frame, monkeypatch, status, remaining)
     client = api.DeepSeekClient(CONFIG, transport=lambda *args: api._post(*args))
     ticket = battle(client, frame)
     if status == 200 and not remaining:
-        assert ticket.result() == VALID and ticket.first_body_ms is not None
+        assert ticket.result().kind == "skip" and ticket.first_body_ms is not None
     else:
         with pytest.raises(FlowError):
             ticket.result()
@@ -414,17 +406,12 @@ def test_fixed_https_no_redirect_or_retry(frame, monkeypatch, status, remaining)
 
 
 def test_battle_and_games_real_callers(frame):
-    from autococ.hybrid_battle import DIRECTIONS, ZONES, _advice
     from autococ.clan_games import _check_model
     from autococ.clan_games_scene import Card, Reading
-    scout = SimpleNamespace(screenshot_path=frame, scene="enemy_village", observations={"battle": {"phase": "scout"}})
-    session = SimpleNamespace(config=SimpleNamespace(hybrid_ai=CONFIG), last_snapshot=scout)
-    client = api.get_client(session)
-    client._transport = lambda *args: envelope(VALID)
-    ticket = battle(client, frame, directions=DIRECTIONS, zones=ZONES)
-    assert ticket._finished.wait(3)
-    assert _advice(ticket, ticket.deadline) == VALID
-    ticket.cancel()
+    client = fake()
+    assert battle(client, frame).result().kind == "skip"
+    session = client._session
+    session._hybrid_client = client
     session.last_snapshot = SimpleNamespace(screenshot_path=frame, scene="goal_panel")
     client._transport = lambda *args: envelope(CHOSEN)
     result = activity(api.get_client(session), frame)
@@ -432,18 +419,21 @@ def test_battle_and_games_real_callers(frame):
     assert [record["kind"] for record in client.records] == ["battle", "activity"]
 
 
-def test_cancel_or_changed_phase_during_image_processing(frame, monkeypatch):
-    session = SimpleNamespace(config=SimpleNamespace(hybrid_ai=CONFIG))
-    session.last_snapshot = SimpleNamespace(screenshot_path=frame, scene="enemy_village",
-                                            observations={"battle": {"phase": "scout"}})
-    client = api.get_client(session)
+@pytest.mark.parametrize("change", ["missing", "file", "hash", "phase"])
+def test_cancel_or_changed_phase_during_image_processing(frame, monkeypatch, change):
+    from autococ import timeline_protocol
     sent = []
-    client._transport = lambda *args: sent.append(True)
-
+    client = fake(sent=sent)
     def change_scene(*args):
-        session.last_snapshot.scene = "battle"
-        return b"not sent"
-    monkeypatch.setattr(protocol, "render", change_scene)
+        shot = client._session.last_snapshot
+        client._session.last_snapshot = {
+            "missing": None,
+            "file": replace(shot, screenshot_path=frame.with_name("different.png")),
+            "hash": replace(shot, observations=dict(shot.observations, scout_sha256="different")),
+            "phase": replace(shot, scene="battle"),
+        }[change]
+        return "not sent"
+    monkeypatch.setattr(timeline_protocol, "diagram", change_scene)
     with pytest.raises(FlowError):
         battle(client, frame).result()
     assert not sent
@@ -457,7 +447,8 @@ def test_no_payload_after_cancel_during_image_processing(frame, monkeypatch):
         started.set()
         resume.wait(2)
         return b"not sent"
-    monkeypatch.setattr(protocol, "render", pending)
+    from autococ import timeline_protocol
+    monkeypatch.setattr(timeline_protocol, "diagram", pending)
     ticket = battle(fake(sent=sent), frame)
     try:
         assert started.wait(2)
@@ -488,65 +479,28 @@ def test_no_budget_reset_when_unexpected_usage(frame):
 
 
 @pytest.mark.parametrize("condition", [
-    "public", "strict", "another", "stale", "popup", "error", "通知", "#P2YQRV", "聊天",
-    "登录", "付款", "账号ID", "supercell", "验证码", "支付", "密钥", "missing_hud", "changed",
-    "duplicate_button", "unbound", "frozen",
+    "public", "stale", "popup", "通知", "#P2YQRV", "聊天", "登录", "付款",
+    "账号ID", "supercell", "验证码", "支付", "密钥", "duplicate_button", "unbound", "frozen",
 ])
-def test_bound_scout_wire_policy(frame, monkeypatch, condition):
-    import hashlib
-    from autococ import hybrid_redaction as redaction
-    from autococ.scene import SceneSnapshot
-    cv2.imencode(".png", np.full((1440, 2560, 3), (65, 135, 47), np.uint8))[1].tofile(frame)
+def test_bound_scout_wire_policy(frame, condition):
     sent = []
-    cfg = replace(CONFIG, strict_scout_names=condition == "strict")
-    obs = dict(battle={"phase": "scout"}, source_resolution=[2560, 1440], resource_source="enemy_available",
-               buttons=[dict(name="next"), dict(name="end_battle")], ocr=[dict(text="下一个")],
-               scout_sha256=hashlib.sha256(frame.read_bytes()).hexdigest())
-    session = SimpleNamespace(capture=object(), config=SimpleNamespace(hybrid_ai=cfg),
-                              battle_id="battle", searches_left=1,
-                              last_snapshot=SceneSnapshot("enemy_village", .99, frame, obs))
-    def labels(*args, **kwargs):
-        if condition == "error":
-            raise ValueError("unknown error")
-        if condition == "another":
-            session.searches_left = 0
-        raise redaction.PublicLabelUncertain("public name")
-    def boxes(*args, **kwargs):
-        rows = [((1152, 480, 1232, 519), "下一个"), ((60, 527, 126, 552), "结束战斗"),
-                ((62, 38, 168, 63), "公开名称"), ((400, 300, 490, 313), "公开部落名")]
-        if condition == "missing_hud":
-            return rows[1:]
-        if condition not in {"public", "strict", "another", "error", "changed", "stale", "popup"}:
-            rows.append(((340, 260, 440, 290), condition))
-        return rows
-    monkeypatch.setattr(images, "_text_boxes", boxes)
-    monkeypatch.setattr(redaction, "_castle_label", labels)
-    if condition == "stale":
-        obs["scout_sha256"] = "0"*64
-    if condition == "popup":
-        obs["event_panel"] = {"status": "unknown"}
-    if condition == "unbound":
-        session.battle_id = None
-    if condition == "duplicate_button":
-        obs["buttons"].append(dict(name="next"))
-    if condition == "frozen":
-        obs["repeated_pixels"] = True
-    if condition == "changed":
-        session.last_snapshot = replace(session.last_snapshot, scene="battle")
-    def transport(payload, *args):
-        sent.append(payload)
-        return envelope()
-    client = api.DeepSeekClient(cfg, transport=transport, session=session)
-    if condition == "public":
-        battle(client, frame).result()
-        assert len(sent) == 1
-        prompt, pixels = unpack(sent[0])
-        assert pixels.shape == (418, 1080, 3) and pixels[200, 600].any()
-        assert not pixels[190:203, 300:390].any() and not pixels[-26:].any()
-        assert "公开" not in prompt and SECRET not in str(sent[0])
-        with pytest.raises(FlowError, match="Duplicate"):
-            battle(client, frame, request_id="other")
-    else:
-        with pytest.raises(FlowError):
-            battle(client, frame).result()
-        assert not sent
+    config = replace(CONFIG, strict_scout_names=condition != "public")
+    client = api.DeepSeekClient(config, transport=lambda *args: sent.append(True))
+
+    def mutate(session, obs):
+        if condition == "stale":
+            obs["scout_sha256"] = "0"*64
+        elif condition == "popup":
+            obs["event_panel"] = {"status": "unknown"}
+        elif condition == "unbound":
+            session.battle_id = None
+        elif condition == "duplicate_button":
+            obs["buttons"].append(dict(name="next"))
+        elif condition == "frozen":
+            obs["repeated_pixels"] = True
+        elif condition != "public":
+            obs["ocr"].append(dict(text=condition, bbox=(340, 260, 440, 290)))
+
+    with pytest.raises(FlowError):
+        battle(client, frame, mutate=mutate).result()
+    assert not sent

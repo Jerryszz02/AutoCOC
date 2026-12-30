@@ -77,7 +77,7 @@ def read_treasure(session, task, balance, previous, *, after_battle):
     """Verify both sides of a menu round-trip. Only the battle runner can pay for a search."""
     if (not hasattr(session, "desktop_allowance") or not getattr(session, "single_round", False)
             or (session.client_version, session.client_version_code) != ("19.32.21", 190032022)
-            or task.kind != "event" or task.event_track != "battle_treasure" or task.strategy != "two_edge"):
+            or task.kind != "event" or task.event_track != "battle_treasure" or task.strategy != "edrag_hybrid"):
         raise FlowError("战场寻宝版本或执行器不匹配")
     task.validate()
     session.pending.check()

@@ -244,17 +244,6 @@ class _Run:
         if not (self.ai and self.profile.actions):
             return self.finish(frame, reading, "skipped", "activity_or_actions_disabled")
 
-        if getattr(self.session, "campaign_trial", False) is True and reading.page == "active":
-            # Each comparison step owns exactly one battle. Never commit a
-            # different challenge or spend a scout on a multi-battle estimate.
-            estimate = self.profile.estimates.get(reading.challenge.objective)
-            count, remaining = self.budget(reading)
-            if (mode != "current" or not estimate or count != 1
-                    or type(reading.progress) is not int
-                    or not 0 < reading.challenge.target-reading.progress <= estimate[0]
-                    or remaining <= max(290, estimate[1], self.session.config.runtime.task_timeout_sec)+60):
-                return self.finish(frame, reading, "skipped", "challenge_outside_trial")
-
         while True:
             if reading.page == "board":
                 if mode == "current":
