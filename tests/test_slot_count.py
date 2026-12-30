@@ -175,7 +175,10 @@ class SlotCountTests(unittest.TestCase):
                 line = next(item for item in result["readings"] if item["source"] == "count_bbox_threshold_line")
                 self.assertEqual(line["text"], "x0")
                 self.assertGreaterEqual(line["confidence"], .9)
-                self.assertEqual(result["line_roi"], [131, 586, 183, 626])
+                # The current x0 starts at 138. Its 10-pixel left margin
+                # extends the crop derived from the previous x1.
+                self.assertEqual(result["line_roi"], [128, 586, 183, 626])
+                self.assertEqual(line["bbox"], result["line_roi"])
                 left, top, right, bottom = result["line_roi"]
                 self.assertLessEqual(left, 138)
                 self.assertLessEqual(top, 592)
