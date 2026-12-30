@@ -250,3 +250,28 @@ def test_army_event_stock_share_one_round(window, device, menus, case):
     if case == "continue":
         assert result.provenance["single_round"]["final"]["gold"] == 10400
         assert result.provenance["desktop"]["goals"][2]["progress"]["values"]["gold"] == 10200
+
+
+def test_step_notes_distinguish_targets_from_frozen_plan(window):
+    from unittest.mock import Mock
+
+    w = window
+    only(w, "resources")
+    set_hunt(w, 8)
+    first = w.selected
+    w.add("resources")
+    w.controls["打满资源"].invoke()
+    second = w.selected
+    w.controller.start_job = Mock()
+    w.primary.invoke()
+    assert w.busy
+    # Editing the next run must not change the labels attached to this run.
+    w.names[w.plan.tasks.index(second)].invoke()
+    w.controls["指定场数"].invoke()
+    for t in (first, second):
+        w.event(dict(kind="task_result", task=t.id, status="succeeded", reason="goal_reached"))
+    assert w.step_notes[0].startswith("战场寻宝8个 · 成功")
+    assert w.step_notes[1].startswith("金币、圣水满仓 · 成功")
+    w.event(dict(kind="task_result", task="maintenance_return", status="failed",
+                 reason="Game interruption: disconnected", metrics={"receipt_kind": "maintenance_return"}))
+    assert w.step_notes[-1] == "回村复核 · 失败  游戏连接中断，未重复操作"

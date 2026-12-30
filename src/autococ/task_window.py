@@ -794,14 +794,21 @@ class TaskWindow(Editor):
         if kind in ("log", "error"):
             self.logs.append(data["text"])
             return
-        tasks = {t.id: title(t) for t in self.job.config.routine.tasks}
+        tasks = {}
+        for t in self.job.config.routine.tasks:
+            battle = t.kind in BATTLE_KINDS and t.strategy != "event_line" and t.games_mode != "read_only"
+            tasks[t.id] = short_goal(t) if battle else title(t)
+        if self.job.combo:
+            tasks["farm"] = "组合刷资源"
         if kind == "startup":
             self.progress_note = data["text"]
         elif kind == "task_started":
             self.progress_note = tasks.get(data["task"], data["task"])
         elif kind == "task_result":
-            self.step_notes.append(tasks.get(data["task"], data["task"]) + " · " +
-                                   display_status(data["status"]) + "  " + display_reason(data["reason"]))
+            name = tasks.get(data["task"], data["task"])
+            if (data.get("metrics") or {}).get("receipt_kind") == "maintenance_return":
+                name = "回村复核"
+            self.step_notes.append(name + " · " + display_status(data["status"]) + "  " + display_reason(data["reason"]))
         elif kind == "farm":
             self.previous = data["previous"]
             self.segment_net = {k: 0 for k in self.net}

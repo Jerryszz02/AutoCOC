@@ -459,7 +459,19 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
         if result.status == "failed":
             raise _RecordedTaskFailure(f"{spec.id}: {result.reason}")
         if spec.kind not in {"event_reward", "ore_inventory"}:
-            return return_to_village(session)
+            try:
+                return return_to_village(session)
+            except Exception as exc:
+                if desktop is None or not guarded:
+                    raise
+                # The handler has already committed its receipt. A later home check
+                # must not turn a confirmed send or skip into a second request.
+                frame = session.last_snapshot
+                record(TaskResult("maintenance_return", "failed", str(exc),
+                                  evidence=[frame.screenshot_path] if frame else [],
+                                  metrics={"receipt_kind": "maintenance_return",
+                                           "after_task": spec.id, "periodic": periodic}))
+                raise _RecordedTaskFailure(f"maintenance_return: {exc}") from exc
 
     def confirmed_home(known_home=None):
         # A just-verified Home frame remains valid when no input followed it.

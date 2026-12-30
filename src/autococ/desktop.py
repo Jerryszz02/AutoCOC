@@ -47,12 +47,15 @@ def display_reason(reason: str) -> str:
         detail = reason.removeprefix("daily task failed: ")
         task, separator, cause = detail.partition(": ")
         if separator and task and " " not in task:
+            if task == "maintenance_return":
+                return "回村复核停止，" + display_reason(cause)
             return f"任务 {task} 已停止，{display_reason(cause)}"
         return "本轮已停止，" + display_reason(detail)
     for key, name in (("gold", "金库"), ("elixir", "圣水库"), ("dark_elixir", "黑油库")):
         if reason == f"{key} storage tooltip/Home navigation could not be verified; detail left untouched":
             return f"无法核实{name}容量或主村位置，已保留详情页"
-    return {"Collection requires a recognized village, observed disconnected":
+    return {"Game interruption: disconnected": "游戏连接中断，未重复操作",
+            "Collection requires a recognized village, observed disconnected":
                 "收集时连接中断，库存未核实。请先复核报告，勿重复收取",
             "Unit placement consumption could not be verified": "无法确认实际下兵数量，已停止投放，未补点",
             "Pair placement selection not verified": "首次投放后未确认原兵种仍选中，已停止投放",
@@ -274,7 +277,10 @@ def report_text(payload: dict) -> str:
              f"停止原因：{stop_summary(payload)}", ""]
     for result in payload.get("task_results", []):
         if isinstance(result, dict):
-            lines.extend([f"{TASK_LABELS.get(result.get('task'), result.get('task'))} · "
+            name = TASK_LABELS.get(result.get("task"), result.get("task"))
+            if (result.get("metrics") or {}).get("receipt_kind") == "maintenance_return":
+                name = "回村复核"
+            lines.extend([f"{name} · "
                           f"{display_status(result.get('status'), result.get('reason', ''))}",
                           task_reason(result), ""])
             if receipt := games_receipt(result.get("metrics")):

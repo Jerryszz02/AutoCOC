@@ -509,3 +509,38 @@ def test_r15_read_then_full_stock_never_requests_or_accepts(window, device):
     assert result.goals_completed == 1
     assert result.task_results[-2].reason == "board_read"
     assert not result.provenance["desktop"]["holds"]
+
+
+@pytest.mark.parametrize("result", ["full", "sent", "unconfirmed"])
+def test_maintenance_return_reports_the_failed_step_without_repeating_request(window, device, monkeypatch, result):
+    from autococ.desktop import display_reason, report_text
+    from autococ.reporting import summarize_run
+
+    only(window, "request", "resources")
+    device.combo = result == "full"
+    device.paused = "request" if result == "unconfirmed" else ""
+    original = flow.return_to_village
+    checks = []
+
+    def after_maintenance(session, **kw):
+        if device.maintenance:
+            checks.append(session.frame_number)
+            raise FlowError("Game interruption: disconnected")
+        return original(session, **kw)
+
+    monkeypatch.setattr(flow, "return_to_village", after_maintenance)
+    stats = device.execute()
+    assert stats.failures == 1 and not device.calls and device.maintenance == ["request"]
+    tasks = [r for r in stats.task_results if r.task == "request"]
+    assert len(tasks) == 1
+    if result == "unconfirmed":
+        assert not checks and tasks[0].status == "failed"
+        assert not any(r.task == "maintenance_return" for r in stats.task_results)
+    else:
+        assert len(checks) == 1
+        assert tasks[0].status == ("skipped" if result == "full" else "succeeded")
+        failure = stats.task_results[-1]
+        assert failure.task == "maintenance_return" and failure.status == "failed"
+        assert failure.metrics["after_task"] == "request" and not failure.metrics["periodic"]
+        assert "回村复核" in report_text(summarize_run(stats))
+        assert "游戏连接中断" in display_reason(stats.stop_reason)
