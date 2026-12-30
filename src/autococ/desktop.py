@@ -277,7 +277,8 @@ def report_text(payload: dict) -> str:
              f"停止原因：{stop_summary(payload)}", ""]
     for result in payload.get("task_results", []):
         if isinstance(result, dict):
-            name = TASK_LABELS.get(result.get("task"), result.get("task"))
+            key = result.get("task")
+            name = "启动准备" if key == "initialization" else TASK_LABELS.get(key, key)
             if (result.get("metrics") or {}).get("receipt_kind") == "maintenance_return":
                 name = "回村复核"
             lines.extend([f"{name} · "

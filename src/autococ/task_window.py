@@ -805,7 +805,7 @@ class TaskWindow(Editor):
         elif kind == "task_started":
             self.progress_note = tasks.get(data["task"], data["task"])
         elif kind == "task_result":
-            name = tasks.get(data["task"], data["task"])
+            name = tasks.get(data["task"], "启动准备" if data["task"] == "initialization" else data["task"])
             if (data.get("metrics") or {}).get("receipt_kind") == "maintenance_return":
                 name = "回村复核"
             self.step_notes.append(name + " · " + display_status(data["status"]) + "  " + display_reason(data["reason"]))
