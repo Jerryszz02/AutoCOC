@@ -91,6 +91,7 @@ class TaskSpec:
     personal_target: int | None = None
     max_challenges: int = 1
     max_stalled_battles: int = 2
+    event_track: str = ""
 
     def __post_init__(self):
         if self.resource_filter is _DEFAULT_RESOURCE_FILTER:
@@ -130,6 +131,12 @@ class TaskSpec:
             raise ConfigError("task resource_filter and goal must use their shared definitions")
         self.resource_filter.validate()
         self.goal.validate()
+        if self.event_track not in ("", "battle_treasure"):
+            raise ConfigError("无法识别活动类型")
+        if self.event_track and (self.kind != "event" or self.strategy != "two_edge"
+                                 or self.goal != GoalConfig(target=self.goal.target)
+                                 or self.goal.target is None or self.goal.target > 10):
+            raise ConfigError("战场寻宝仅支持单边投放和 1 至 10 个累计宝箱目标")
         if self.strategy == "event_line" and (
                 self.kind != "resources" or self.strategy_file or self.resource_filter.enabled
                 or self.max_battles != 1 or self.max_searches != 1 or self.goal != GoalConfig(battles=1)):
@@ -208,7 +215,12 @@ def routine_to_dict(routine: RoutineConfig) -> dict:
     routine.validate()
     # JSON-compatible containers also make settings independent of dataclass internals.
     import json
-    return json.loads(json.dumps(asdict(routine)))
+    payload = json.loads(json.dumps(asdict(routine)))
+    # Preserve the exact serialization and checksum of existing desktop plans.
+    for task in payload["tasks"]:
+        if not task["event_track"]:
+            del task["event_track"]
+    return payload
 
 
 def default_routine(config) -> RoutineConfig:

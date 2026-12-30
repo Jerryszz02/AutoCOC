@@ -91,12 +91,15 @@ class Job:
         tasks = enabled(config.routine)
         ai = config.hybrid_ai
         if not config.runtime.dry_run:
+            if any(t.event_track for t in tasks) and (self.recovery or self.pref.fixed or any(
+                    t.strategy == "edrag_hybrid" or t.games_mode for t in tasks)):
+                raise ConfigError("战场寻宝使用本地单边投放，请关闭在线规划、竞赛和异常恢复")
             for i, t in enumerate(tasks, 1):
                 if t.kind == "ore_inventory" and (
                         len(tasks) != 1 or self.recovery or self.pref.pause_after or self.pref.farm
                         or config.routine.maintenance_interval_sec):
                     raise ConfigError("读取矿石请单独运行，并关闭异常恢复和周期维护，整轮未启动")
-                if t.kind in ("event", "event_reward") or (
+                if (t.kind in ("event", "event_reward") and not t.event_track) or (
                         t.kind == "clan_games" and not t.games_mode):
                     raise ConfigError(f"第 {i} 项依赖旧活动适配，尚未核验 19.32.21，整轮未启动")
                 if t.games_mode in ("accept_one", "continuous") and not self.consent:
@@ -135,6 +138,8 @@ def executor(task, pref):
         return "hybrid_battle"
     if task.strategy == "event_line":
         return "event_line"
+    if task.event_track:
+        return "battle_treasure_single_edge"
     return "single_edge" if task.kind == "resources" else task.kind
 
 

@@ -381,6 +381,9 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                                                   not guarded or prepared != runner.config):
             raise ConfigError("混合雷龙和新版竞赛必须通过已核验的日常队列运行")
     desktop = getattr(runner, "desktop_run", None)
+    if (any(t.enabled and t.event_track for t in routine.tasks)
+            and not runner.config.runtime.dry_run and (desktop is None or not guarded or not isinstance(runner, SingleRunner))):
+        raise ConfigError("战场寻宝仅支持已核验的桌面日常")
     enabled = tuple(t for t in routine.tasks if t.enabled and not (
         (guarded or desktop is not None) and t.kind == "donate"))
     if not enabled:
@@ -651,6 +654,7 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
             last_progress = None
             previous_goal = None
             previous_battle_id = None
+            track_progress = None
             while True:
                 runner._check_stop()
                 if not guarded and (completed >= task.max_battles or time.monotonic() - task_started_at >= task.max_duration_sec):
@@ -667,7 +671,12 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                 last_verified_home = None
                 try:
                     progress_task = desktop.progress_task(task) if desktop is not None else task
-                    last_progress = read_progress(session, progress_task)
+                    if task.event_track:
+                        from .battle_treasure import read_treasure
+                        last_progress, track_progress = read_treasure(
+                            session, task, runner.balance, track_progress, after_battle=bool(previous_battle_id))
+                    else:
+                        last_progress = read_progress(session, progress_task)
                     if guarded:
                         if last_progress.values != runner.balance:
                             raise FlowError("Inventory changed before goal verification")
@@ -684,6 +693,8 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                     break
                 current_goal = {"current": last_progress.current, "target": last_progress.target,
                                 "completed": last_progress.completed, "values": last_progress.values}
+                if task.event_track:
+                    current_goal["battle_treasure"] = track_progress
                 session.goal_progress = current_goal
                 if desktop is not None:
                     desktop.goal(session, task, current_goal, last_progress.evidence)
@@ -692,7 +703,8 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                         evidence=list(last_progress.evidence), metrics={"receipt_kind": "goal_progress",
                         "battle_id": previous_battle_id, "before": previous_goal, "after": current_goal}), notify=False)
                     previous_battle_id = None
-                runner._notify("battle_progress", task_id=task.id, phase="检查目标", battle_number=completed + 1,
+                runner._notify("battle_progress", task_id=task.id, battle_number=completed + 1,
+                    phase="战场寻宝 · 已收集" if task.event_track else "检查目标",
                     battles_completed=stats.battles_completed, battles_won=stats.battles_won,
                     goal_current=last_progress.current, goal_target=last_progress.target,
                     resources=last_progress.values if task.kind == "resources" else None)
@@ -759,7 +771,7 @@ def run_routine(runner, routine: RoutineConfig) -> RunStats:
                 if task.kind == "clan_games" and not session.config.battle.target_building:
                     session.config = replace(session.config, battle=replace(session.config.battle,
                         target_building=last_progress.values.get("building_type", "")))
-                if task.kind == "event":
+                if task.kind == "event" and not task.event_track:
                     scoring = last_progress.values.get("scoring_condition")
                     if scoring == "destroy_building":
                         if not task.strategy_file:

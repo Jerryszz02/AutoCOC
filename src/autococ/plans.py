@@ -116,6 +116,8 @@ def target_text(task):
             return mode + (f" · 单条挑战目标 {g.target}" if g.target is not None else "")
         target = "本期个人上限" if task.personal_target is None else f"{task.personal_target:,} 分"
         return f"{mode} · 个人目标 {target}"
+    if task.event_track:
+        return f"战场寻宝 · 累计 {g.target} 个"
     if task.kind != "resources":
         return {"collect": "收集并核账", "train": "只读检查", "request": "仅免费"}.get(task.kind, "按配置")
     conditions = [f"{NAMES[k]} ≥ {v:,}" for k, v in g.resource_targets.items()]

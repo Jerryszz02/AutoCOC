@@ -99,6 +99,8 @@ def short_goal(t):
         return target_text(t).split(" · ")[0] if t.games_mode != "continuous" else (
             f"竞赛 {t.personal_target} 分" if t.personal_target else "竞赛个人满分")
     if t.kind == "event":
+        if t.event_track:
+            return f"战场寻宝{t.goal.target}个"
         return f"活动 {t.goal.target or '指定档位'}"
     return {"collect": "收集资源", "request": "免费求援", "train": "检查军队",
             "donate": "捐兵已暂停", "ore_inventory": "读取矿石", "event_reward": "领取免费奖励"}[t.kind]
@@ -177,7 +179,8 @@ def issues(plan, pref, max_runs=None):
             required += t.goal.battles
             if t.goal.battles > t.max_battles:
                 problems.append(f"{t.id} 目标超过单项场数上限")
-        if pref.free_only and (t.goal.battles or t.kind == "event" or t.games_mode not in ("", "read_only")):
+        if pref.free_only and (t.goal.battles or (t.kind == "event" and not t.event_track)
+                               or t.games_mode not in ("", "read_only")):
             problems.append("免费检查禁止指定场数、接取和活动战斗")
         if t.strategy == "event_line" and (pref.pause_after or pref.free_only):
             problems.append("赠兵仅支持独立单场或限额补库")

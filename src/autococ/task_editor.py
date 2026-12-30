@@ -63,6 +63,20 @@ class Editor:
         self.plan = replace(self.plan, **changes)
         self.summary()
 
+    def change_event(self, track):
+        old = self.selected
+        if old.event_track == track:
+            return
+        self.drafts[old.id, "event-" + old.event_track] = (old, False)
+        saved = self.drafts.get((old.id, "event-" + track))
+        if saved:
+            event = replace(saved[0], enabled=old.enabled)
+        else:
+            event = replace(old, event_track=track, strategy="two_edge", strategy_file="",
+                            goal=GoalConfig(target=10 if track else 1000))
+        self.set_task_object(event)
+        self.summary()
+
     def change_goal(self, key):
         old = self.selected
         current_key = "full" if old.id in self.empty_stocks else goal_key(old)
@@ -256,9 +270,14 @@ class Editor:
             else:
                 self.file("旧竞赛适配", t.goal.adapter_path, lambda path: self.set_goal(adapter_path=path))
         else:
-            self.number("活动目标", t.goal.target, lambda n: self.set_goal(target=n), optional=True)
-            self.file("活动适配", t.goal.adapter_path, lambda path: self.set_goal(adapter_path=path))
-            self.note("需读回同一活动的真实进度。旧版适配未通过当前版本校验时整轮停止。")
+            self.choice("活动类型", t.event_track, {"battle_treasure": "战场寻宝", "": "原活动适配"}, self.change_event)
+            if t.event_track:
+                self.number("累计收集", t.goal.target, lambda n: self.set_goal(target=n), unit="个宝箱")
+                self.note("每场核对战场寻宝进度。达到目标即停，今日可用数量不足时不搜敌。")
+            else:
+                self.number("活动目标", t.goal.target, lambda n: self.set_goal(target=n), optional=True)
+                self.file("活动适配", t.goal.adapter_path, lambda path: self.set_goal(adapter_path=path))
+                self.note("需读回同一活动的真实进度。旧版适配未通过当前版本校验时整轮停止。")
         if t.games_mode != "read_only":
             divider(self.fields, 4)
             choices = dict(STYLES)
@@ -269,6 +288,8 @@ class Editor:
             style = ("fixed" if t.id in self.pref.fixed else "file"
                      if t.strategy_file and t.strategy != "edrag_hybrid" and Path(t.strategy_file).name != "single_edge.toml"
                      else t.strategy)
+            if t.event_track:
+                choices = {"two_edge": STYLES["two_edge"]}
             self.choice("进攻方式", style, choices, self.style)
             if style == "file":
                 self.file("策略文件", t.strategy_file, lambda path: self.set_task(strategy_file=path))
@@ -401,7 +422,7 @@ class Editor:
                 self.number("单条挑战目标", t.goal.target, lambda n: self.set_goal(target=n), optional=True)
                 self.number("挑战上限", t.max_challenges, lambda n: self.set_task(max_challenges=n))
                 self.number("连续无进展上限", t.max_stalled_battles, lambda n: self.set_task(max_stalled_battles=n))
-            if t.kind in ("event", "clan_games") and not t.games_mode:
+            if t.kind in ("event", "clan_games") and not t.games_mode and not t.event_track:
                 self.choice("目标建筑", t.goal.building_type, {"": "由适配器判断", "air_defense": "防空火箭",
                             "spell_factory": "法术工厂"}, lambda value: self.set_goal(building_type=value))
             self.toggle("资源筛选", t.resource_filter.enabled,

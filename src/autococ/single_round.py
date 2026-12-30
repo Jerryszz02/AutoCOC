@@ -262,7 +262,7 @@ def prepare_queue(config):
     active = [t for t in routine.tasks if t.enabled]
     hybrid = uses_hybrid_queue(routine)
     if any(t.kind in {"event", "clan_games", "ore_inventory", "event_reward"} and not t.games_mode
-           for t in active):
+           and not t.event_track for t in active):
         if hybrid or any(t.kind in {"resources", "donate", "request"} for t in active):
             raise ConfigError("请将旧版活动与新版日常分开运行")
         return config
@@ -282,7 +282,7 @@ def prepare_queue(config):
                        stop=replace(safe.stop, max_duration_sec=routine.max_duration_sec))
     tasks = []
     for t in routine.tasks:
-        if t.enabled and (t.kind == "resources" or t.games_mode):
+        if t.enabled and (t.kind == "resources" or t.games_mode or t.event_track):
             if t.strategy == "edrag_hybrid" and t.games_mode != "read_only" and not t.resource_filter.enabled:
                 raise ConfigError("混合雷龙需要启用资源筛选")
             if t.games_mode and (t.goal.adapter_path or t.goal.building_type or t.goal.battles
