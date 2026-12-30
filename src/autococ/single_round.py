@@ -280,6 +280,21 @@ def prepare_queue(config, *, free_only=False):
                                 max_runs=config.stop.max_runs))
 
 
+def _settled_interruption(session, result, before, after, reserved):
+    """An incomplete attack still fails, even when the return and charges are certain."""
+    m = result.metrics
+    deployment = m.get("deployment") or {}
+    return (result.status == "failed" and session.pending.action == "battle"
+            and getattr(session, "live_timeline", False) is True and not session._uncertain_input
+            and deployment.get("strategy") == "timeline-1" and deployment.get("completed") is False
+            and m.get("deployment_error") and m.get("rounds_completed") == 1
+            and m.get("returned_home") is True and m.get("inventory_reconciled") is True
+            and m.get("resources_before") == before and m.get("resources_after") == after
+            and after["gems"] == before["gems"] and 1 <= reserved <= session.config.battle.max_searches
+            and m.get("search_count") == reserved
+            and m.get("confirmed_search_cost_gold") == m.get("search_cost_gold") == reserved * PRICE)
+
+
 class SingleRunner(FlowRunner):
     def run_routine(self, routine):
         from copy import deepcopy
@@ -353,6 +368,11 @@ class SingleRunner(FlowRunner):
                         except FlowError as exc:
                             return replace(result, reason=f"{result.reason} / {exc}")
                         self.summary.update(final=current, net={k: v - self.initial[k] for k, v in current.items()})
+                        if _settled_interruption(session, result, self.balance, current,
+                                                 before_searches - session.searches_left):
+                            session.pending.confirm(task)
+                            result.metrics["interruption_reconciled"] = True
+                            self.balance = current
                     return result
                 if task == "battle" and (result.status == "succeeded" or
                                          result.reason in ("search_limit_reached_without_target", "model_undecided")):

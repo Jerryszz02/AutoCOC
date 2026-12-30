@@ -343,3 +343,21 @@ def test_header_reread_requires_clear_idle_card_and_matching_native_digits(case)
         assert reading["count"] == 2
     else:
         assert reading is None
+
+
+@pytest.mark.parametrize("delay,expected", [(1544, "complete"), (2500, "late")])
+def test_camera_reread_lag_keeps_original_clock_and_never_replays(delay, expected):
+    from autococ.timeline_execution import SimClock, SimDevice, execute
+    scout, data = demo()
+    plan = expand(scout, data)
+    # After a confirmed placement, the next input was 1.544 s late on MuMu.
+    lag = 1300 - plan.timing.effect_ms + delay
+    device = SimDevice.for_scout(SimClock(), scout, lag_ms={"1": lag})
+    result = execute(plan, device, started=set())
+    assert result.status == expected
+    ids = [command.action_id for command, _ in device.inputs]
+    assert len(ids) == len(set(ids))
+    if expected == "complete":
+        assert result.events[-1].actual_ms == plan.actions[-1].at_ms
+    else:
+        assert "2" not in ids

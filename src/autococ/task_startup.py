@@ -1,7 +1,6 @@
 """The only startup authority for the task desktop. Called inside live_guard."""
 from contextlib import contextmanager
 import ctypes
-from datetime import timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -35,15 +34,6 @@ def awake():
     finally:
         if not request(0x80000000):
             raise FlowError("无法释放临时唤醒请求")
-
-
-def available(now, seconds):
-    for day in (now, now + timedelta(days=1)):
-        for hour in (5, 17):
-            start = day.replace(hour=hour, minute=50, second=0, microsecond=0)
-            if now < start + timedelta(minutes=40) and now + timedelta(seconds=seconds) > start:
-                raise FlowError(f"与 MuMu 1 的 MAA 时段冲突，请避开 {start:%H:%M} 至 "
-                                f"{start + timedelta(minutes=40):%H:%M}")
 
 
 def check_maa():

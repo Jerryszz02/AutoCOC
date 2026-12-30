@@ -286,10 +286,13 @@ class Battle:
         select = command.kind=="select"
         ability = command.kind=="activate_ability"
         due = None if self.zero is None else self.zero+at/1000
-        if due is not None and due-time.monotonic()>.85:
-            time.sleep(max(0,due-time.monotonic()-.8))
+        # During a gap, start checking the HUD early enough for one camera
+        # reread. Judge frame age at the intended tap, not before sleeping.
+        if due is not None:
+            time.sleep(max(0, due - time.monotonic() - 1.45))
         self.guard()
-        if time.monotonic()-self.current.observations["observed_at_monotonic"]>1.6 or ability:
+        at_tap = max(time.monotonic(), due or 0)
+        if at_tap - self.current.observations["observed_at_monotonic"] > 1.6 or ability:
             self.current = self.before_action(command)
         if ability and hero_status(image_at(self.current.screenshot_path),command.point[0])=="used":
             self.log["actions"].append(dict(**asdict(command),status="unavailable",planned_ms=at))

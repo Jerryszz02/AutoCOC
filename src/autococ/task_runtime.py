@@ -4,7 +4,6 @@ from __future__ import annotations
 from contextlib import contextmanager, ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from datetime import datetime
 import json
 import logging
 from pathlib import Path
@@ -24,7 +23,7 @@ from .routine_config import GoalConfig
 from .single_round import SingleRunner, PRICE, prepare_queue
 from .task_ledger import Allowance, Checkpoint, OfflineAllowance, balance, file_hash, search_ledger
 from .task_plans import Preferences, digest, enabled, issues, packed, searches
-from .task_startup import Startup, SERIAL, account_reference, available, awake, check_maa
+from .task_startup import Startup, SERIAL, account_reference, awake, check_maa
 
 
 @dataclass(frozen=True)
@@ -267,7 +266,6 @@ class DesktopRun:
             self.receipt["performance_cores"] = optimized
             if self.stop.is_set():
                 raise StopRequested()
-            available(datetime.now(), self.job.duration)
             check_maa()
             if (folder / "STOP").exists():
                 raise FlowError("报告目录有停止标记")

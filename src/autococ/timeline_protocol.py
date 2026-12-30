@@ -12,7 +12,9 @@ from .battle_timeline import Grid, Timing, compile_reply, require, integer
 from .deepseek_images import check_scout, ScoutRedactionError
 from .hybrid_battle_map import image_at
 
-TIMING = Timing(1400, 1100, 800)
+# One verified camera reread can take another 1.5 s on MuMu. This bound
+# is absolute from each planned time, never added to the following slots.
+TIMING = Timing(1400, 1100, 2400)
 UNITS = ("electro_dragon", "healer", "wizard", "archer", "dragon_duke", "grand_warden",
          "barbarian_king", "archer_queen", "totem_spell")
 

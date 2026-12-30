@@ -30,6 +30,8 @@ def display_status(status: str, reason: str = "") -> str:
 
 
 def display_reason(reason: str) -> str:
+    if reason.startswith("Timeline expired at "):
+        return "战斗画面确认超时，已停止后续投放"
     if reason.startswith("daily task failed: "):
         detail = reason.removeprefix("daily task failed: ")
         task, separator, cause = detail.partition(": ")
@@ -176,6 +178,9 @@ def task_reason(result: dict) -> str:
 def stop_summary(payload: dict) -> str:
     reason = str(payload.get("stop_reason", "未知"))
     tasks = payload.get("task_results")
+    if (isinstance(tasks, list) and tasks and isinstance(tasks[-1], dict)
+            and (tasks[-1].get("metrics") or {}).get("interruption_reconciled") is True):
+        return display_reason(str(tasks[-1].get("reason", reason))) + "。已回村并核账，未计为完成"
     if (reason == "search_limit_reached_without_target" and isinstance(tasks, list)
             and tasks and isinstance(tasks[-1], dict) and tasks[-1].get("reason") == reason):
         return task_reason(tasks[-1])

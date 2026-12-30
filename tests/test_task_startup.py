@@ -1,6 +1,5 @@
 """B1/B3. Exercise the production state machine, no real ADB, process or account."""
 from dataclasses import replace
-from datetime import datetime
 from itertools import product
 from pathlib import Path
 from threading import Event
@@ -320,12 +319,19 @@ def test_cancel_at_phase(tmp_path, monkeypatch, phase):
     assert not rig.tasks
 
 
-def test_maa_window_and_unknown_device():
-    with pytest.raises(FlowError):
-        boot.available(datetime(2026, 12, 29, 17, 49), 61)
-    with pytest.raises(FlowError):
-        boot.available(datetime(2026, 12, 29, 18, 29), 1)
-    boot.available(datetime(2026, 12, 29, 18, 30), 6600)
+def test_maa_uses_active_process_not_fixed_hours(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(boot.sys, "platform", "win32")
+    monkeypatch.setattr(boot.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    processes = SimpleNamespace(stdout=b'"explorer.exe","1"')
+    monkeypatch.setattr(boot.subprocess, "run", lambda *a, **kw: processes)
+    boot.check_maa()
+    processes.stdout += b'\n"MAA.exe","2"'
+    with pytest.raises(FlowError, match="MAA"):
+        boot.check_maa()
+
+
+def test_unknown_device():
     with pytest.raises(FlowError):
         boot.state({"error_code": 0, "index": 1})
     with pytest.raises(FlowError):
