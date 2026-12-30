@@ -87,3 +87,12 @@ def test_copied_input_id_is_not_evidence_for_a_second_charge(tmp_path):
     saved = bill(tmp_path, events, result("a"), result("b"))
     assert saved["settled_gold"] == 0 and saved["review_gold"] == 3600
     assert not any(e["acknowledged"] for e in saved["entries"])
+
+
+def test_unplayed_scout_requires_confirmed_home_and_search_delta(tmp_path):
+    receipt = result("first")
+    receipt.status, receipt.reason = "limited", "model_undecided"
+    raw = sample("first", 14, 3)
+    assert bill(tmp_path, raw, receipt)["settled_gold"] == 1800
+    receipt.metrics["inventory_reconciled"] = False
+    assert bill(tmp_path, raw, receipt)["review_gold"] == 1800

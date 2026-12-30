@@ -220,6 +220,21 @@ class CombatTests(unittest.TestCase):
                 self.assertEqual(session.reserve_search.call_count, 1)
                 replace_target.assert_not_called()
 
+    def test_unknown_without_any_deployment_returns_home_without_a_second_search(self):
+        frames = complete_frames()
+        session = FakeSession(frames[:4] + [frames[3], frames[0]])
+        session._uncertain_input = False
+        partial = dict(decision="unknown", attempted_placements=0, issued_placements=0,
+                       deployed_units=0, offensive_actions=0)
+        session.deploy = Mock(side_effect=DeploymentError("No plan", partial_receipt=partial))
+        with (patch("autococ.hybrid_battle.cleanup_view", return_value=frames[3]),
+              patch("autococ.combat._leave_scout")):
+            result = battle(session)
+        self.assertEqual(result.reason, "model_undecided")
+        self.assertEqual(result.status, "limited")
+        self.assertTrue(result.metrics["returned_home"])
+        self.assertEqual(session.reserve_search.call_count, 1)
+
     def test_explicit_skip_charges_for_one_replacement_then_reconciles(self):
         frames = complete_frames()
         first = frames[3]

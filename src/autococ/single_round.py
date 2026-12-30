@@ -355,7 +355,7 @@ class SingleRunner(FlowRunner):
                         self.summary.update(final=current, net={k: v - self.initial[k] for k, v in current.items()})
                     return result
                 if task == "battle" and (result.status == "succeeded" or
-                                         result.reason == "search_limit_reached_without_target"):
+                                         result.reason in ("search_limit_reached_without_target", "model_undecided")):
                     reserved = before_searches - session.searches_left
                     count = result.metrics.get("search_count", reserved)
                     if (session.pending.action != "battle" or not 1 <= reserved <= session.config.battle.max_searches
@@ -366,10 +366,11 @@ class SingleRunner(FlowRunner):
                 if task == "battle" and (result.status != "succeeded" or
                                          not verifier(result.metrics, session.config.battle.max_searches)):
                     self.summary.update(final=None, net=None)
-                    if result.reason == "search_limit_reached_without_target" and result.metrics.get("returned_home"):
+                    if result.reason in ("search_limit_reached_without_target", "model_undecided") and result.metrics.get("returned_home"):
                         balance = inventory(session.last_snapshot)
                         if balance == {**self.balance, "gold": self.balance["gold"] - result.metrics["search_cost_gold"]}:
                             session.pending.confirm(task)
+                            result.metrics["inventory_reconciled"] = True
                             self.balance = balance
                             self.summary.update(final=balance, net={k: v - self.initial[k] for k, v in balance.items()})
                             return replace(result, status="limited")

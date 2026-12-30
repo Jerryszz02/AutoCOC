@@ -69,6 +69,7 @@ def display_reason(reason: str) -> str:
             "goal_reached": "游戏中的目标已达成",
             "goal_progress_observed": "已读取游戏中的目标进度",
             "task_limit_reached": "已达到场数或时长上限，目标尚未达成",
+            "model_undecided": "DeepSeek 未能判断阵型，未投兵，已回村",
             "search_limit_reached_without_target": "搜索上限内未找到符合条件的对手",
             "daily task queue finished": "本次任务已全部处理",
             "event_inactive": "当前活动已结束或不适用",

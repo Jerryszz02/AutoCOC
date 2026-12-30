@@ -131,7 +131,9 @@ def search_ledger(stats):
             e["acknowledged"] = False
     for task in stats.task_results:
         m = task.metrics
-        if (task.status != "succeeded" or m.get("receipt_kind") != "battle"
+        returned_without_attack = task.status == "limited" and task.reason in (
+            "model_undecided", "search_limit_reached_without_target")
+        if ((task.status != "succeeded" and not returned_without_attack) or m.get("receipt_kind") != "battle"
                 or not m.get("inventory_reconciled") or not m.get("returned_home")):
             continue
         paid = [e for e in entries if e["battle_id"] == m["battle_id"]]
