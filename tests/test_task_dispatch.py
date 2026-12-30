@@ -30,7 +30,6 @@ def device(offline, window, tmp_path, monkeypatch):
     ref = tmp_path / "account"
     ref.write_bytes(b"test")
     monkeypatch.setattr(task_runtime, "account_reference", lambda: ref)
-    monkeypatch.setattr(task_runtime, "available", lambda *a: None)
     monkeypatch.setattr(task_runtime, "check_maa", lambda: None)
     monkeypatch.setattr(task_runtime, "balance", lambda key: Decimal(10))
     monkeypatch.setattr(task_runtime.Startup, "connect", lambda self: self.log.update(emulator_sec=0))

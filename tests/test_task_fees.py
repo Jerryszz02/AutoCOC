@@ -96,3 +96,28 @@ def test_unplayed_scout_requires_confirmed_home_and_search_delta(tmp_path):
     assert bill(tmp_path, raw, receipt)["settled_gold"] == 1800
     receipt.metrics["inventory_reconciled"] = False
     assert bill(tmp_path, raw, receipt)["review_gold"] == 1800
+
+
+def test_partial_deployment_can_settle_the_fee_without_counting_as_success(tmp_path):
+    from autococ.single_round import _settled_interruption
+    from autococ.desktop import stop_summary
+    before, after = {"gold": 5000, "gems": 10}, {"gold": 7400, "gems": 10}
+    session = NS(live_timeline=True, _uncertain_input=False, pending=NS(action="battle"),
+                 config=NS(battle=NS(max_searches=1)))
+    receipt = result("first")
+    receipt.status, receipt.reason = "failed", "Timeline expired at 5"
+    receipt.metrics.update(deployment=dict(strategy="timeline-1", completed=False),
+                           deployment_error=receipt.reason, rounds_completed=1,
+                           resources_before=before, resources_after=after)
+    raw = sample("first", 14, 3)
+    assert bill(tmp_path, raw, receipt)["review_gold"] == 1800
+    assert not _settled_interruption(session, receipt, before, after, 2)
+    assert not _settled_interruption(session, receipt, before, dict(after, gold=10), 1)
+    session._uncertain_input = True
+    assert not _settled_interruption(session, receipt, before, after, 1)
+    session._uncertain_input = False
+    assert _settled_interruption(session, receipt, before, after, 1)
+    receipt.metrics["interruption_reconciled"] = True
+    assert bill(tmp_path, raw, receipt)["settled_gold"] == 1800
+    assert "已回村并核账，未计为完成" in stop_summary(dict(task_results=[vars(receipt)]))
+    assert receipt.status == "failed"

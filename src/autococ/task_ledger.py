@@ -133,7 +133,9 @@ def search_ledger(stats):
         m = task.metrics
         returned_without_attack = task.status == "limited" and task.reason in (
             "model_undecided", "search_limit_reached_without_target")
-        if ((task.status != "succeeded" and not returned_without_attack) or m.get("receipt_kind") != "battle"
+        settled_failure = task.status == "failed" and m.get("interruption_reconciled") is True
+        if ((task.status != "succeeded" and not returned_without_attack and not settled_failure)
+                or m.get("receipt_kind") != "battle"
                 or not m.get("inventory_reconciled") or not m.get("returned_home")):
             continue
         paid = [e for e in entries if e["battle_id"] == m["battle_id"]]

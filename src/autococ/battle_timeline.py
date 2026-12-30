@@ -240,7 +240,7 @@ def _expand(scout, batches, timing):
 def compile_reply(scout, raw, timing=Timing()):
     scout.validate()
     require(all(integer(t, 1, 5000) for t in (timing.select_ms, timing.effect_ms))
-            and integer(timing.tolerance_ms, 0, 1000), "Bad timing profile")
+            and integer(timing.tolerance_ms, 0, 2400), "Bad timing profile")
     data = decode(raw)
     require(set(data) == {"version", "opponent", "view", "decision", "reason", "actions"}
             and data["version"] == VERSION and data["opponent"] == scout.opponent and data["view"] == scout.view,
