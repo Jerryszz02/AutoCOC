@@ -50,7 +50,7 @@ def test_equipment_icon_label_and_two_separate_upgrade_controls():
 def test_current_pair_only(monkeypatch, fault):
     t = time.monotonic() - (15 if fault == "stale" else 3)
     session = Mock(expected_balance={})
-    session.last_snapshot = NS()
+    session.last_snapshot = NS(observations={})
     session.observe.return_value = session.last_snapshot
     monkeypatch.setattr(ore, "inventory", lambda _: {})
     monkeypatch.setattr(ore, "_home", lambda _: True)
@@ -68,8 +68,69 @@ def test_current_pair_only(monkeypatch, fault):
         session.tap.assert_not_called()
 
 
+def test_motion_around_roof_vetoes_even_with_visible_roof():
+    a = np.zeros((1440, 2560, 3), np.uint8)
+    b = a.copy()
+    b[:50] = 255
+    b[335:343, 1450:1458] = 255
+    assert not ore._moving(a, b, [739, 175])
+    b[300:345, 1422:1450] = 200
+    assert ore._moving(a, b, [739, 175])
+    assert ore._moving(b, a, [739, 175])
+
+
+@pytest.mark.parametrize("fault", ["blocked", "new_motion", "stale", "duplicate", "menu", "clear"])
+def test_map_tap_requires_clear_approach_and_final_veto(tmp_path, monkeypatch, fault):
+    from autococ import hybrid_samples_capture
+    import cv2
+
+    group = 0
+    session = Mock(expected_balance={}, evidence_budget=None)
+    image = np.zeros((1440, 2560, 3), np.uint8)
+    obstruction = image.copy()
+    obstruction[300:345, 1422:1450] = 200
+    monkeypatch.setattr(ore, "inventory", lambda _: {})
+    monkeypatch.setattr(ore, "_home", lambda _: True)
+    monkeypatch.setattr(ore, "_looks_selected", lambda _: False)
+    monkeypatch.setattr(hybrid_samples_capture, "_check_home", Mock())
+    monkeypatch.setattr(ore, "_roof", Mock(return_value=dict(scale="start", point=[739, 175])))
+
+    def observe(label):
+        nonlocal group
+        group += 1
+        path = tmp_path / f"{group}.png"
+        pixels = obstruction if fault == "blocked" and group % 2 else image
+        cv2.imencode(".png", pixels)[1].tofile(str(path))
+        rows = [dict(text="强化英雄", bbox=[536, 584, 610, 612])] if fault == "menu" else []
+        session.last_snapshot = NS(screenshot_path=path, observations=dict(
+            ocr=rows, frame_id=str(group), observed_at_monotonic=time.monotonic() - 1))
+        return session.last_snapshot
+
+    def fresh(path):
+        now = time.monotonic()
+        px = obstruction if fault == "new_motion" else image.copy()
+        px[90:96, 40:46] = 200
+        cv2.imencode(".png", px)[1].tofile(str(path))
+        return NS(path=path, width=2560, height=1440, requested_at_monotonic=now - (3 if fault == "stale" else 0),
+                  frame_id=str(group) if fault == "duplicate" else "veto-" + str(group))
+
+    session.observe.side_effect = observe
+    session.capture.capture_screenshot_artifact.side_effect = fresh
+    if fault == "clear":
+        ore._open(session, ore._roof, "map", time.monotonic() + 60)
+        session.tap.assert_called_once_with(session.last_snapshot, (739, 175), reason="map")
+        assert session.capture.capture_screenshot_artifact.call_count == 1
+    else:
+        with pytest.raises(FlowError):
+            ore._open(session, ore._roof, "map", time.monotonic() + 60)
+        session.tap.assert_not_called()
+        if fault in ("blocked", "menu"):
+            session.capture.capture_screenshot_artifact.assert_not_called()
+
+
 def test_already_selected_requires_the_same_complete_menu(monkeypatch):
     session = Mock(expected_balance={})
+    session.observe.return_value = NS(observations={})
     monkeypatch.setattr(ore, "inventory", lambda _: {})
     monkeypatch.setattr(ore, "_home", lambda _: True)
     monkeypatch.setattr(ore, "_looks_selected", lambda _: True)

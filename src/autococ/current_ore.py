@@ -1,5 +1,6 @@
 """Single, read-only blacksmith visit on the pinned 19.32.21 desktop session."""
 import time
+from pathlib import Path
 
 import cv2
 
@@ -92,6 +93,58 @@ def _proof(frame, detector):
                     captured=o["observed_at_monotonic"], ocr_digest=_ocr_digest(o["ocr"]))
 
 
+def _moving(a, b, point):
+    # The hero and its level badge can approach the roof without hiding either landmark.
+    # Compare a 58 x 41 area in baseline coordinates on the native frames.
+    if any(image is None or image.shape != (1440, 2560, 3) for image in (a, b)):
+        raise FlowError("铁匠铺附近画面尺寸不符")
+    x, y = point
+    area = (slice(2 * (y - 29), 2 * (y + 12)), slice(2 * (x - 29), 2 * (x + 29)))
+    changed = (cv2.absdiff(a[area], b[area]).max(axis=2) > 45).astype("uint8")
+    _, _, stats, _ = cv2.connectedComponentsWithStats(changed)
+    return (cv2.countNonZero(changed) > .04 * changed.size
+            or bool((stats[1:, cv2.CC_STAT_AREA] > .025 * changed.size).any()))
+
+
+def _clear_approach(session, frame, previous, item, end):
+    """An extra native capture may veto an authorized pair, never authorize a tap."""
+    from .hybrid_samples_capture import _check_home
+
+    first = Path(previous["frame"])
+    if _sha256(first) != previous["sha256"]:
+        raise FlowError("铁匠铺定位原图已变化")
+    current = read_frame(frame.screenshot_path)
+    if _moving(read_frame(first), current, item["point"]):
+        session.event("ore_motion", stage="pair", frame=item["frame"])
+        return False
+
+    path = frame.screenshot_path.with_suffix(".approach.png")
+    if path.exists():
+        raise FlowError("铁匠铺复核图已存在")
+    started = time.monotonic()
+    artifact = (session.evidence_budget.capture(session.capture, path, transient=False)
+                if session.evidence_budget is not None else session.capture.capture_screenshot_artifact(path))
+    now = time.monotonic()
+    if (artifact.path != path or (artifact.width, artifact.height) != (2560, 1440)
+            or not artifact.frame_id or artifact.frame_id in (previous["frame_id"], item["frame_id"])
+            or type(artifact.requested_at_monotonic) not in (float, int)
+            or not started <= artifact.requested_at_monotonic <= now):
+        raise FlowError("铁匠铺复核图缺少新鲜截图凭据")
+    sha = _sha256(path)
+    fresh = read_frame(path)
+    clear = not _moving(current, fresh, item["point"])
+    if clear:
+        _check_home(frame.screenshot_path.read_bytes(), path.read_bytes())
+        roof = _roof(cv2.resize(fresh, (1280, 720), interpolation=cv2.INTER_AREA), frame.observations)
+        clear = bool(roof and roof["scale"] == item["scale"] and roof["point"] == item["point"])
+    if (sha in (previous["sha256"], item["sha256"]) or sha != _sha256(path)
+            or frame is not session.last_snapshot or time.monotonic() >= min(end, started + 1)):
+        raise FlowError("铁匠铺复核图重复、变化或已过期")
+    session.event("ore_approach", frame=str(path), sha256=sha, frame_id=artifact.frame_id,
+                  captured=artifact.requested_at_monotonic, clear=clear)
+    return clear
+
+
 def _open(session, detector, label, end):
     previous = None
     for _ in range(10):
@@ -101,6 +154,9 @@ def _open(session, detector, label, end):
         frame = session.observe(label)
         if not _home(frame) or inventory(frame) != session.expected_balance:
             raise FlowError("铁匠铺识别期间主村或库存变化")
+        if any(r["text"] in ("强化英雄", "英雄殿堂") and _inside(r["bbox"], (380, 552, 910, 630))
+               for r in frame.observations.get("ocr", ())):
+            raise FlowError("当前为英雄菜单，未点击装备或升级")
         # Closing Equipment can leave the blacksmith selected on Home. In that
         # case use a fresh pair of menu proofs instead of touching the map.
         if detector is _roof and _looks_selected(frame):
@@ -118,6 +174,9 @@ def _open(session, detector, label, end):
                     or not 0 < item["captured"] - previous["captured"] <= 12
                     or not 0 <= time.monotonic() - item["captured"] < 8 or time.monotonic() >= end):
                 raise FlowError("铁匠铺定位帧已过期或发生变化")
+            if detector is _roof and not _clear_approach(session, frame, previous, item, end):
+                previous = None
+                continue
             session.event("ore_navigation", target=label, previous=previous, current=item)
             session.tap(frame, tuple(item["point"]), reason=label)
             return [previous, item]
