@@ -17,7 +17,7 @@ def tile(name):
     return read_template(ore._TEMPLATES / f"ore_{name}_19_32_21.png")
 
 
-@pytest.mark.parametrize("scale", ["far", "near", "start", "reconnect"])
+@pytest.mark.parametrize("scale", ["far", "near", "start", "reconnect", "defense"])
 def test_two_landmarks_unique_no_touch_under_capture_bubble(scale):
     image = np.zeros((720, 1280, 3), np.uint8)
     image[181:203, 720:738] = tile(scale + "_roof")
