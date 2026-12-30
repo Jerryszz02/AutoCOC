@@ -26,6 +26,18 @@ from .task_widgets import (BG, BLUE, ICONS, INK, LINE, MUTED, PAPER, SOFT, WARN,
 ERRORS = (AutoCOCError, OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError)
 
 
+def goal_progress_text(current, target):
+    if isinstance(target, dict):
+        stock = current if isinstance(current, dict) else {}
+
+        def amount(value):
+            return f"{value:,}" if type(value) is int else "—"
+
+        return "   ".join(f"{name} {amount(stock.get(key))} / {amount(target[key])}"
+                          for key, name in NAMES.items() if key in target)
+    return f"{current if current is not None else '—'} / {target}"
+
+
 class TaskWindow(Editor):
     def __init__(self, root, path, *, controller=None):
         self.root = root
@@ -801,7 +813,7 @@ class TaskWindow(Editor):
             self.set_totals(data, self.segment_stars, self.segment_net)
             self.progress_note = data["phase"]
             if data.get("goal_target") is not None:
-                self.progress_note += f"   {data.get('goal_current')} / {data['goal_target']}"
+                self.progress_note += "   " + goal_progress_text(data.get("goal_current"), data["goal_target"])
         elif kind == "finished":
             self.result, self.report = data["summary"], data["report"]
             self.busy = False

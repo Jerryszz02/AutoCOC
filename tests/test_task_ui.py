@@ -342,3 +342,20 @@ def test_close_drains_final_message_after_thread_has_exited(window):
         battles_won=0, provenance={}, task_results=[]), report=Path("final.json")))
     w.poll()
     assert w.report == Path("final.json") and not w.root.winfo_exists()
+
+
+@pytest.mark.parametrize(("current", "goal", "text"), [
+    ({"gold": 32_000_000, "elixir": 33_000_000, "gems": 99},
+     {"gold": 32_000_000, "elixir": 33_000_000}, "金币 32,000,000 / 32,000,000   圣水 33,000,000 / 33,000,000"),
+    ({"dark_elixir": 0}, {"dark_elixir": 530_000}, "黑油 0 / 530,000"),
+    ({}, {"elixir": 9}, "圣水 — / 9"),
+    (8, 10, "8 / 10"),
+])
+def test_progress_labels_use_readable_inventory_and_counts(window, current, goal, text):
+    w = window
+    w.controller.start_job = Mock()
+    w.primary.invoke()
+    w.event(dict(kind="battle_progress", phase="检查目标", battles_completed=0, battles_won=0,
+                 goal_current=current, goal_target=goal))
+    assert w.progress_note == w.route["text"] == "检查目标   " + text
+    assert "gems" not in w.progress_note and "{" not in w.progress_note
