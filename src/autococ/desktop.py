@@ -55,6 +55,8 @@ def display_reason(reason: str) -> str:
         if reason == f"{key} storage tooltip/Home navigation could not be verified; detail left untouched":
             return f"无法核实{name}容量或主村位置，已保留详情页"
     return {"Game interruption: disconnected": "游戏连接中断，未重复操作",
+            "Game interruption: account_in_use": "有其他设备连接村庄，已停止操作",
+            "Game interruption: maintenance": "游戏正在维护，已停止操作",
             "Collection requires a recognized village, observed disconnected":
                 "收集时连接中断，库存未核实。请先复核报告，勿重复收取",
             "Unit placement consumption could not be verified": "无法确认实际下兵数量，已停止投放，未补点",

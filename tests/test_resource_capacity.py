@@ -336,6 +336,20 @@ class CapacityTests(unittest.TestCase):
                 read_resource_capacity(session, before, "gold")
         self.assertEqual(len(session.taps), 2)
 
+    def test_network_interruption_preempts_tooltip_detection_and_further_input(self):
+        for stage in ("first", "second", "close"):
+            with self.subTest(stage=stage):
+                detail = home("detail.png")
+                lost = home("network.png", scene="disconnected")
+                session = ReaderSession([lost] if stage == "first" else [detail, lost])
+                result = {"capacity": 500, "resource": "gold"} if stage == "close" else None
+                with patch("autococ.resource_capacity.read_tooltip_capacity", return_value=result) as read, patch(
+                        "autococ.resource_capacity.recognize_village_type", return_value={"type": "home"}):
+                    with self.assertRaisesRegex(FlowError, "Game interruption: disconnected"):
+                        read_resource_capacity(session, home(), "gold")
+                self.assertEqual(len(session.taps), 2 if stage == "close" else 1)
+                self.assertEqual(read.call_count, int(stage != "first"))
+
     def test_reader_stops_on_modal_during_close_observation(self):
         before, detail = home(), home("detail.png")
         modal = home("account-modal.png", scene="unknown")

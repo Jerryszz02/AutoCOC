@@ -242,6 +242,8 @@ def read_resource_capacity(session, home: SceneSnapshot, resource: str) -> tuple
     for attempt in range(2):
         detail = session.observe(f"{resource}-storage-detail" if attempt == 0 else f"{resource}-storage-detail-settled")
         paths.append(detail.screenshot_path)
+        if detail.scene in {"disconnected", "account_in_use", "maintenance"}:
+            raise FlowError(f"Game interruption: {detail.scene}")
         candidate = read_tooltip_capacity(detail.screenshot_path, resource, provider, session.client_version)
         current = home.observations["resources"][resource]
         if candidate is None or (candidate["capacity"] < current and not (
@@ -268,6 +270,8 @@ def read_resource_capacity(session, home: SceneSnapshot, resource: str) -> tuple
         label = f"{resource}-storage-closed" if attempt == 0 else f"{resource}-storage-closed-{attempt + 1}"
         closed = session.observe(label)
         paths.append(closed.screenshot_path)
+        if closed.scene in {"disconnected", "account_in_use", "maintenance"}:
+            raise FlowError(f"Game interruption: {closed.scene}")
         ocr_rows = closed.observations.get("ocr")
         visible_text = "".join(str(row.get("text", "")) for row in ocr_rows if isinstance(row, dict)) if isinstance(ocr_rows, list) else ""
         if (closed.scene not in {"village", "unknown"}
