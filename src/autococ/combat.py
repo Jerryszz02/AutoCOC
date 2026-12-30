@@ -193,6 +193,10 @@ def run_battle(session: GameSession) -> TaskResult:
                                       and not session._uncertain_input)
                     skipped = (exc.partial_receipt.get("decision") == "skip"
                                and exc.partial_receipt.get("retryable") is True and attempted == issued == 0)
+                    if (not event_line and exc.partial_receipt.get("decision") == "unknown"
+                            and attempted == issued == units == offensive == 0 and not session._uncertain_input):
+                        return TaskResult("battle", "limited", "model_undecided",
+                                          started_at, time.monotonic() - started, evidence, metrics)
                     if ((no_event_swipe or skipped)
                             and len(searches) >= session.config.battle.max_searches):
                         # No field input. The daily wrapper independently checks
