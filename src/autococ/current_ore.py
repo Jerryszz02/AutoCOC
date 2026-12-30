@@ -212,10 +212,13 @@ def _open(session, detector, label, end):
     missing_gems = 0
     # A patrolling hero may hide the roof for several observations. Only the
     # pre-input map wait can use extra frames. Keep time to inspect and exit.
-    limit = 30 if detector is _roof else 10
+    limit = 42 if detector is _roof else 10
+    vetoed = False
     for attempt in range(limit):
         session.check_device()
-        if time.monotonic() >= end - (45 if attempt >= 10 else 0):
+        # Use the last twelve observations only if we already located this
+        # building twice and the pre-tap motion check stopped us.
+        if (attempt >= 30 and not vetoed) or time.monotonic() >= end - (45 if attempt >= 10 else 0):
             break
         frame = session.observe(label)
         if not _home(frame):
@@ -251,6 +254,7 @@ def _open(session, detector, label, end):
                     or not 0 <= time.monotonic() - item["captured"] < 8 or time.monotonic() >= end):
                 raise FlowError("铁匠铺定位帧已过期或发生变化")
             if detector is _roof and not _clear_approach(session, frame, previous, item, end):
+                vetoed = True
                 previous = None
                 continue
             session.event("ore_navigation", target=label, previous=previous, current=item)

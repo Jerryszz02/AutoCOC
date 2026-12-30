@@ -109,7 +109,7 @@ def test_current_pair_only(monkeypatch, fault):
         session.tap.assert_not_called()
 
 
-@pytest.mark.parametrize("case", ["late", "never", "no_time", "changed", "moved"])
+@pytest.mark.parametrize("case", ["late", "never", "no_time", "changed", "moved", "clears_after_veto", "late_deadline"])
 def test_roof_can_wait_for_two_new_clear_frames_within_task_time(monkeypatch, case):
     clock = [0]
     session = Mock(expected_balance={})
@@ -125,23 +125,28 @@ def test_roof_can_wait_for_two_new_clear_frames_within_task_time(monkeypatch, ca
 
     def proof(frame, detector):
         i = frame.number
-        if i in (9, 12, 13) and case != "never":
+        if ((i in (9, 12, 13) and case != "never")
+                or (i in (31, 32) and case in ("clears_after_veto", "late_deadline"))):
             return dict(frame=str(i), frame_id=i, point=[739, 175], captured=clock[0] - 1)
 
     session.observe.side_effect = observe
     monkeypatch.setattr(ore, "_proof", proof)
     veto = Mock(return_value=case != "moved")
+    if case in ("clears_after_veto", "late_deadline"):
+        veto.side_effect = [False, True]
     monkeypatch.setattr(ore, "_clear_approach", veto)
-    if case == "late":
+    if case in ("late", "clears_after_veto"):
         pair = ore._open(session, ore._roof, "map", 180)
-        assert [p["frame_id"] for p in pair] == [12, 13]
+        expected = [12, 13] if case == "late" else [31, 32]
+        assert [p["frame_id"] for p in pair] == expected
         session.tap.assert_called_once_with(session.last_snapshot, (739, 175), reason="map")
-        veto.assert_called_once()
+        assert veto.call_count == (1 if case == "late" else 2)
     else:
         with pytest.raises(FlowError):
-            ore._open(session, ore._roof, "map", 75 if case == "no_time" else 180)
-        assert session.observe.call_count == {"changed": 11, "no_time": 10}.get(case, 30)
-        assert veto.call_count == int(case == "moved")
+            end = {"no_time": 75, "late_deadline": 135}.get(case, 180)
+            ore._open(session, ore._roof, "map", end)
+        assert session.observe.call_count == {"changed": 11, "no_time": 10, "moved": 42}.get(case, 30)
+        assert veto.call_count == int(case in ("moved", "late_deadline"))
         session.tap.assert_not_called()
 
 
