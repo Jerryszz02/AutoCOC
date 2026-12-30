@@ -1,4 +1,4 @@
-"""Session-scoped DeepSeek vision advice. Both switches default to off.
+"""Session-scoped DeepSeek vision advice. Live tasks enable only the capabilities they need.
 
 start_timeline(scout, frame) returns one ticket for the current redacted scout.
 
@@ -17,7 +17,7 @@ Deadlines are absolute monotonic seconds. Request IDs stay local, unique per run
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from decimal import Decimal
 import http.client
 import json
@@ -34,12 +34,12 @@ from .errors import ConfigError, FlowError
 
 @dataclass(frozen=True)
 class HybridAIConfig:
-    battle_enabled: bool = False
-    activity_enabled: bool = False
+    battle_enabled: bool = True
+    activity_enabled: bool = True
     max_requests: int = 20
     max_cost_cny: float = 1.0
     api_key_env: str = "DEEPSEEK_API_KEY"
-    strict_scout_names: bool = False
+    strict_scout_names: bool = True
 
     def validate(self) -> None:
         if type(self.strict_scout_names) is not bool:
@@ -59,7 +59,8 @@ def load_hybrid_ai(raw: dict) -> HybridAIConfig:
         raise ConfigError("Invalid [hybrid_ai] table or unknown option")
     config = HybridAIConfig(**raw)
     config.validate()
-    return config
+    # Old files could opt out of masking. Live scouts are now always redacted.
+    return replace(config, strict_scout_names=True)
 
 
 # Peak, uncached CNY per million tokens per the reviewed plan. Reserve for
@@ -375,7 +376,7 @@ def get_client(session) -> DeepSeekClient:
     with _SESSION_LOCK:
         config = session.config.hybrid_ai
         if getattr(getattr(session.config, "runtime", None), "dry_run", False):
-            config = HybridAIConfig()
+            config = HybridAIConfig(battle_enabled=False, activity_enabled=False)
         client = getattr(session, "_hybrid_client", None)
         if client is None:
             client = DeepSeekClient(config, stop_event=getattr(session, "stop_event", None),

@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def base(tmp_path):
     path = tmp_path / "base.toml"
     path.write_text(f'[adb]\nmanual_serial="127.0.0.1:16416"\n[mumu]\ninstall_dir="{tmp_path.as_posix()}"\ninstance_index=1\n'
-                    '[stop]\nmax_runs=10\n[hybrid_ai]\nstrict_scout_names=true\nbattle_enabled=true\n'
+                    '[runtime]\ndry_run=true\n[stop]\nmax_runs=10\n'
+                    '[hybrid_ai]\nstrict_scout_names=true\nbattle_enabled=true\n'
                     'activity_enabled=true\n', "utf8")
     return load_config(path)
 
@@ -49,6 +50,7 @@ def window(tmp_path, monkeypatch, tk_host):
     errors = []
     tk_host.report_callback_exception = lambda kind, exc, tb: errors.append(exc)
     app = TaskWindow(root, cfg.source_path)
+    app.select("日常方案")
     root.geometry("1024x640")
     root.update()
     try:
@@ -384,10 +386,33 @@ def test_compatible_desktop_plan_requires_explicit_import(window, tmp_path, monk
         assert window.mode.get() == "离线预演" and window.selected.strategy == "edrag_hybrid"
     assert path.read_bytes() == before and not window.controller.running
 
-def test_existing_base_config_never_grants_paid_execution(window):
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_config_selects_startup_mode_without_starting_a_job(window, dry_run, monkeypatch):
+    config = window.path.parent / "initial.toml"
+    config.write_text(f"[runtime]\ndry_run={str(dry_run).lower()}\n", encoding="utf8")
+    monkeypatch.setattr(window.controller, "start_job", Mock())
+    window.open(config)
+    assert window.plan.name == "打一场" and window.selected.goal.battles == 1
+    assert [t.kind for t in window.plan.tasks if t.enabled] == ["resources"]
+    assert all(pref.emulator and pref.game for _, pref in window.library.plans.values())
+    assert window.mode.get() == ("离线预演" if dry_run else "实机执行")
+    assert window.snapshot().config.runtime.dry_run is dry_run
+    window.modes.set("实机执行" if dry_run else "离线预演")
+    window.modes.event_generate("<<ComboboxSelected>>")
+    assert window.snapshot().config.runtime.dry_run is not dry_run
+    window.select("早间收集")
+    window.save()
+    window.open(config)
+    assert window.plan.name == "早间收集" and window.snapshot().config.runtime.dry_run is dry_run
+    window.controller.start_job.assert_not_called()
+    assert not window.controller.running
+
+
+def test_explicit_battle_opt_out_still_blocks_paid_execution(window):
     w = window
     config = w.path.parent / "existing.toml"
-    config.write_text('[battle]\nstrategy="two_edge"\n', encoding="utf8")
+    config.write_text('[runtime]\ndry_run=true\n[battle]\nstrategy="two_edge"\n'
+                      '[hybrid_ai]\nbattle_enabled=false\n', encoding="utf8")
     original = config.read_bytes()
     w.open(config)
     assert w.library and w.mode.get() == "离线预演" and w.primary["state"] == "normal"
@@ -396,7 +421,7 @@ def test_existing_base_config_never_grants_paid_execution(window):
     assert job.config.runtime.dry_run and not job.prepare().hybrid_ai.battle_enabled
     assert w.selected.strategy == "edrag_hybrid"
     assert all(not hasattr(t, "resource_filter") for plan in defaults() for t in plan.tasks)
-    with pytest.raises(ConfigError, match="DeepSeek.*battle_enabled.*strict_scout_names"):
+    with pytest.raises(ConfigError, match="DeepSeek"):
         w.snapshot(live=True).prepare()
     assert not w.controller.running and config.read_bytes() == original
 
@@ -411,9 +436,6 @@ def test_model_status_names_missing_settings_without_disclosing_credentials(wind
     monkeypatch.setenv(ai.api_key_env, "test-value-not-for-display")
     w.summary()
     assert "最多 20 次 / 1.00 元" in w.cost["text"] and "test-value" not in w.cost["text"]
-    w.library.base = replace(base_config, hybrid_ai=replace(ai, strict_scout_names=False, activity_enabled=False))
-    w.summary()
-    assert "严格遮挡未启用" in w.cost["text"]
     w.controls["部落竞赛"].invoke()
     assert "DeepSeek 关闭" in w.cost["text"]
     w.library.base = replace(base_config, hybrid_ai=replace(ai, activity_enabled=False))

@@ -1,4 +1,4 @@
-"""Start the daily task window in offline preview mode."""
+"""Start the daily task window without starting a job."""
 from __future__ import annotations
 
 import argparse

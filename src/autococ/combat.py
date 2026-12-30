@@ -372,13 +372,20 @@ def run_battle(session: GameSession) -> TaskResult:
             except FlowError:
                 pass
             else:
+                reward = metrics.get("battle_reward")
+                current_claim = (isinstance(reward, dict) and reward.get("kind") == "battle_chest_ui"
+                                 and reward.get("returned_home") is True
+                                 and reward.get("client_version") == "19.32.21"
+                                 and reward is getattr(session, "battle_reward_receipt", None)
+                                 and reward is not prior_battle_reward_receipt)
                 ledger, home_after = _reconcile_return_inventory(
                     session, home_after, before, verified_after, settlement,
                     total_search_cost, evidence,
                     allow_capacity=(not provisional_outcome or
                                     _verified_regular_defeat_allows_capacity(
-                                        settlement, getattr(session, "client_version", None))),
-                    chest_reward=metrics.get("battle_reward") or metrics.get("star_bonus"))
+                                        settlement, getattr(session, "client_version", None),
+                                        current_claim=current_claim)),
+                    chest_reward=reward or metrics.get("star_bonus"))
                 metrics.update(ledger)
         if not metrics["inventory_reconciled"]:
             raise FlowError("Provisional settlement rewards need exact inventory reconciliation" if provisional_outcome
@@ -749,8 +756,8 @@ def _settlement_requires_inventory_reconciliation(result: dict | None) -> bool:
         for group in (loot, bonus))
 
 
-def _verified_regular_defeat_allows_capacity(result: dict | None, version=None) -> bool:
-    """Permit caps only for individually verified rows of a regular defeat.
+def _verified_regular_defeat_allows_capacity(result: dict | None, version=None, *, current_claim=False) -> bool:
+    """Permit caps only for individually verified defeat rows after a safe return.
 
     An omitted dark row stays exact-match-only (zero gross cannot be capped).
     The existing capacity reader still owns the client-version,
@@ -762,7 +769,12 @@ def _verified_regular_defeat_allows_capacity(result: dict | None, version=None) 
     evidence = result.get("evidence")
     layout = evidence.get("layout") if isinstance(evidence, dict) else None
     two_rows = version == "19.32.21" and layout == "regular_defeat_gold_elixir_only_v1"
-    if not two_rows and layout != "regular_defeat_three_rows_v1":
+    # _settlement already bound the free claim button and all three native
+    # amounts. Apply the same independent digit and icon checks to these rows
+    # only after this battle's reward chain returned home.
+    claimed = (version == "19.32.21" and current_claim is True
+               and layout == "defeat_with_claim_three_rows_v1")
+    if not two_rows and not claimed and layout != "regular_defeat_three_rows_v1":
         return False
     loot = result.get("loot")
     bonus = result.get("bonus")
@@ -807,6 +819,8 @@ def _verified_regular_defeat_allows_capacity(result: dict | None, version=None) 
     for resource in visible:
         proof = loot_proofs.get(resource)
         if not isinstance(proof, dict) or proof.get("requires_inventory_reconciliation") is True:
+            return False
+        if claimed and proof.get("source") != "native_digits":
             return False
         if proof.get("source") == "native_digits" and version == "19.32.21":
             reads = proof.get("native_reads")

@@ -100,7 +100,7 @@ class ConfigTests(unittest.TestCase):
             path = Path(tmp) / "config.toml"
             path.write_text('[battle]\nstrategy = "two_edge"\n', encoding="utf-8")
             self.assertEqual(load_config(path).battle.strategy, "edrag_hybrid")
-            self.assertFalse(load_config(path).hybrid_ai.battle_enabled)
+            self.assertTrue(load_config(path).hybrid_ai.battle_enabled)
             path.write_text('[battle]\nstrategy = "guess"\n', encoding="utf-8")
             with self.assertRaises(ConfigError):
                 load_config(path)

@@ -106,7 +106,7 @@ class TaskWindow(Editor):
         self.save_as = button(head, " 另存为", lambda: self.save("另存为"), icon=self.icons["save"],
                               size=14, color=MUTED, padx=3)
         self.save_as.pack(side="right")
-        self.plan_button = button(head, "日常方案  ⌄", self.menu, size=21, bold=True, anchor="w", padx=4)
+        self.plan_button = button(head, "打一场  ⌄", self.menu, size=21, bold=True, anchor="w", padx=4)
         self.plan_button.pack(side="left", fill="x", expand=True)
         self.plan_button.bind("<Configure>", lambda e: self.plan_title(e.width))
         self.setup = tk.Frame(left.body, bg=PAPER)
@@ -124,10 +124,11 @@ class TaskWindow(Editor):
         self.recovery = self.free_overflow = False
         try:
             self.library = Library(load_config(self.path))
+            self.mode.set("离线预演" if self.library.options.dry_run else "实机执行")
             self.folder = (self.path.parent / self.library.base.runtime.report_dir).resolve()
             self.select(self.library.current)
             if self.library.previous_library and self.library.revision is None:
-                self.cost.configure(text="发现旧任务库。可从方案菜单导入兼容的 *.tasks.desktop.json 方案，原文件保留。", fg=WARN)
+                self.cost.configure(text=self.cost["text"] + "   ·   旧任务库可从方案菜单导入")
             if self.pending():
                 self.cost.configure(text="已保存断点，请核对原方案后选择「设置与工具 → 继续余下任务」。", fg=WARN)
         except ERRORS as exc:
@@ -557,8 +558,7 @@ class TaskWindow(Editor):
         button(panel, "应用到草稿", apply, color=BLUE, bg=SOFT).pack(anchor="e")
         divider(panel, 10)
         label(row(panel), "DeepSeek 战前固定计划", bold=True)
-        label(row(panel), "实机会发送脱敏阵图并按次计费。请核对预算，在基础配置 [hybrid_ai] 中设置\n"
-              "battle_enabled = true 和 strict_scout_names = true。竞赛战斗还需 activity_enabled = true。\n"
+        label(row(panel), "战前规划会发送脱敏阵图并按次计费。开始前请核对本轮费用上限。\n"
               f"密钥环境变量为 {self.library.base.hybrid_ai.api_key_env}。更改后请重新打开软件。",
               color=MUTED, wraplength=610, size=13)
         if self.pending():

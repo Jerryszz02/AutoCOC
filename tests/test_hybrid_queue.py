@@ -63,7 +63,7 @@ def test_isolation(tmp_path, monkeypatch):
     task = TaskSpec("farm", "resources", strategy="edrag_hybrid")
     for item in (task, games("continuous")):
         with pytest.raises(ConfigError):
-            prepare_queue(replace(config(tmp_path, item), hybrid_ai=HybridAIConfig()))
+            prepare_queue(replace(config(tmp_path, item), hybrid_ai=HybridAIConfig(False, False)))
     for old in (TaskSpec("old", "clan_games"), TaskSpec("old", "event")):
         with pytest.raises(ConfigError):
             prepare_queue(config(tmp_path, games("read_only"), old))
@@ -307,7 +307,7 @@ def test_read_only_without_ai_never_accepts_or_searches(tmp_path, monkeypatch, o
     simulated_board(monkeypatch, offline, "board")
     monkeypatch.setattr(clan_games, "_client", lambda _: pytest.fail("unauthorized AI call"))
     app = config(tmp_path, games("read_only"), max_gold=1)
-    stats = offline.run(replace(app, hybrid_ai=HybridAIConfig()))
+    stats = offline.run(replace(app, hybrid_ai=HybridAIConfig(False, False)))
     assert stats.task_results[-1].reason == "board_read"
     assert not stats.battles_completed and not stats.goals_completed and not offline.accepts
 

@@ -100,7 +100,13 @@ def test_defaults_and_config_integration():
     from autococ.config import AppConfig
     config = api.load_hybrid_ai({})
     assert config == AppConfig.__dataclass_fields__["hybrid_ai"].default_factory()
-    assert config == api.HybridAIConfig(False, False, 20, 1., "DEEPSEEK_API_KEY")
+    assert config == api.HybridAIConfig(True, True, 20, 1., "DEEPSEEK_API_KEY", True)
+    assert not api.load_hybrid_ai(dict(battle_enabled=False)).battle_enabled
+    assert not api.load_hybrid_ai(dict(activity_enabled=False)).activity_enabled
+    assert api.load_hybrid_ai(dict(strict_scout_names=False)).strict_scout_names
+    preview = SimpleNamespace(config=SimpleNamespace(hybrid_ai=config, runtime=SimpleNamespace(dry_run=True)))
+    client = api.get_client(preview)
+    assert not client.config.battle_enabled and not client.config.activity_enabled
     assert api.load_hybrid_ai(dict(battle_enabled=True, max_cost_cny=2)).battle_enabled
     with pytest.raises(FrozenInstanceError):
         config.max_requests = 1

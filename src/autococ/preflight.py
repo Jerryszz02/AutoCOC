@@ -75,8 +75,6 @@ def offline(config, profile="daily", *, free_only=False):
                 pass
         except (OSError, FlowError):
             blockers.append("设备操作锁被占用或不可访问")
-    if (pending.parent/"tool-acceptance-20261226/active.lock").exists():
-        blockers.append("验收正在运行或异常中断")
     if pending.exists():
         blockers.append("存在未核清的操作")
     ai = config.hybrid_ai

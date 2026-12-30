@@ -48,10 +48,9 @@ max_searches = 2
 deploy_timeout_sec = 180
 
 [hybrid_ai]
-# 只有明确启用并在桌面确认实机执行，才可发起请求。
-battle_enabled = false
-activity_enabled = false
-strict_scout_names = true
+# 仅相关实机任务使用模型，侦察图始终遮挡文字。可分别关闭下列功能。
+battle_enabled = true
+activity_enabled = true
 api_key_env = "DEEPSEEK_API_KEY"
 max_requests = 20
 max_cost_cny = 1.0
