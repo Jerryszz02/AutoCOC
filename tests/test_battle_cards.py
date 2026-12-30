@@ -227,6 +227,43 @@ class BattleCardTests(unittest.TestCase):
                             self.assertEqual([s["point"] for s in slots if s["count"] == 2],
                                              [[350, 653]] if case in ("complete", "existing_box", "extra_pixel") else [])
 
+    def test_joined_archer_with_existing_count_needs_one_matching_battle_header(self):
+        provider = Mock()
+        vision = ScreenshotRecognizer(provider=provider)
+        vision.client_version = "19.32.21"
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        image[595:711, 306:394] = (255, 180, 70)
+        image[595:619, 300:450] = (255, 180, 70)
+        header = OCRText("x2", .9143, (357, 594, 384, 619))
+        with TemporaryDirectory() as folder, patch("autococ.unit_catalog.recognize_card_identity") as identify:
+            path = Path(folder) / "toolbar.png"
+            cv2.imencode(".png", image)[1].tofile(path)
+            for case, texts in (
+                ("battle", [header]), ("scout", [header]), ("double", [header, header]),
+                ("off_center", [OCRText("x2", .99, (310, 595, 345, 617))]),
+                ("clipped", [OCRText("x2", .99, (360, 595, 384, 629))]),
+                ("weak", [OCRText("x2", .89, header.bbox)]),
+                ("other_count", [OCRText("x1", .99, header.bbox)]),
+                ("other_unit", [header]), ("unverified", [header]), ("disagreement", [header]),
+            ):
+                with self.subTest(case=case):
+                    identify.return_value = dict(unit_id="wizard" if case == "other_unit" else "archer",
+                                                 confidence=.99, version_verified=case != "unverified",
+                                                 template_client_version="19.32.21")
+                    provider.recognize_line.side_effect = lambda _, roi: [
+                        OCRText("x1" if case == "disagreement" and roi[0] == 358 else "x2", .99, roi)]
+                    scene = "enemy_village" if case == "scout" else "battle"
+                    obs = vision._battle_observation(path, texts, scene)
+                    slots = [s for s in obs["slots"] if s["count"] is not None]
+                    if case == "battle":
+                        self.assertEqual([(s["unit_id"], s["count"]) for s in slots], [("archer", 2)])
+                        self.assertFalse(obs["unmatched_troop_header"])
+                        proof = slots[0]["evidence"]["count"]
+                        self.assertEqual(proof["bbox"], header.bbox)
+                        self.assertEqual(len(proof["readings"]), 2)
+                    else:
+                        self.assertFalse(slots)
+
     def test_current_archer_battle_template_is_bound_to_live_preview(self) -> None:
         from autococ.unit_catalog import template_manifest
 

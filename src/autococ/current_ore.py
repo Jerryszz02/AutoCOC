@@ -147,9 +147,12 @@ def _clear_approach(session, frame, previous, item, end):
 
 def _open(session, detector, label, end):
     previous = None
-    for _ in range(10):
+    # A patrolling hero may hide the roof for several observations. Only the
+    # pre-input map wait can use extra frames. Keep time to inspect and exit.
+    limit = 30 if detector is _roof else 10
+    for attempt in range(limit):
         session.check_device()
-        if time.monotonic() >= end:
+        if time.monotonic() >= end - (45 if attempt >= 10 else 0):
             break
         frame = session.observe(label)
         if not _home(frame) or inventory(frame) != session.expected_balance:

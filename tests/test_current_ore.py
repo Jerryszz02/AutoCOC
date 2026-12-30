@@ -68,6 +68,42 @@ def test_current_pair_only(monkeypatch, fault):
         session.tap.assert_not_called()
 
 
+@pytest.mark.parametrize("case", ["late", "never", "no_time", "changed", "moved"])
+def test_roof_can_wait_for_two_new_clear_frames_within_task_time(monkeypatch, case):
+    clock = [0]
+    session = Mock(expected_balance={})
+    monkeypatch.setattr(ore.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ore, "inventory", lambda _: {})
+    monkeypatch.setattr(ore, "_home", lambda _: case != "changed" or clock[0] < 33)
+    monkeypatch.setattr(ore, "_looks_selected", lambda _: False)
+
+    def observe(label):
+        clock[0] += 3
+        session.last_snapshot = NS(observations={}, number=clock[0] // 3)
+        return session.last_snapshot
+
+    def proof(frame, detector):
+        i = frame.number
+        if i in (9, 12, 13) and case != "never":
+            return dict(frame=str(i), frame_id=i, point=[739, 175], captured=clock[0] - 1)
+
+    session.observe.side_effect = observe
+    monkeypatch.setattr(ore, "_proof", proof)
+    veto = Mock(return_value=case != "moved")
+    monkeypatch.setattr(ore, "_clear_approach", veto)
+    if case == "late":
+        pair = ore._open(session, ore._roof, "map", 180)
+        assert [p["frame_id"] for p in pair] == [12, 13]
+        session.tap.assert_called_once_with(session.last_snapshot, (739, 175), reason="map")
+        veto.assert_called_once()
+    else:
+        with pytest.raises(FlowError):
+            ore._open(session, ore._roof, "map", 75 if case == "no_time" else 180)
+        assert session.observe.call_count == {"changed": 11, "no_time": 10}.get(case, 30)
+        assert veto.call_count == int(case == "moved")
+        session.tap.assert_not_called()
+
+
 def test_motion_around_roof_vetoes_even_with_visible_roof():
     a = np.zeros((1440, 2560, 3), np.uint8)
     b = a.copy()

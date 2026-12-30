@@ -2870,9 +2870,9 @@ class ScreenshotRecognizer:
 
         spent_neighbors = {}
         if self.client_version == "19.32.21":
-            # A cyan map may join the last troop to the siege header while full
-            # OCR misses its count. Require independent edges, a current portrait
-            # and matching native-resolution reads before restoring a missing card.
+            # A cyan map can join the last troop to the siege header. Require
+            # independent edges, a current portrait and two native readings
+            # even when full OCR already found the quantity but lost its box.
             from .unit_catalog import recognize_card_identity
             if scene in {SCENE_ENEMY_VILLAGE, SCENE_BATTLE} and callable(getattr(self.provider, "recognize_line", None)):
                 for x in np.flatnonzero(edge_direction >= 450):
@@ -2885,9 +2885,19 @@ class ScreenshotRecognizer:
                     if (right > 1277 or edge_direction[right - 1] > -450
                             or len(overlaps) > 1
                             or any(b not in (box, (left, 595, right + 1, 711)) for b in overlaps)
-                            or not supported_sides(left, right) or colored_bottom(left, right) != 711
-                            or any(self._in_observed_roi(t, (left, 588, right, 627)) for t in count_texts)):
+                            or not supported_sides(left, right) or colored_bottom(left, right) != 711):
                         continue
+                    present = [t for t in count_texts if self._in_observed_roi(t, (left, 588, right, 627))]
+                    if present:
+                        anchor = present[0]
+                        if (scene != SCENE_BATTLE or overlaps or len(present) != 1
+                                or anchor in local_count_conflicts or not threshold <= anchor.confidence <= 1
+                                or not re.fullmatch(r"[xX×]2", anchor.text.strip())):
+                            continue
+                        x0, y0, x1, y1 = scale_box(anchor.bbox, from_resolution=self.baseline_resolution,
+                                                   to_resolution=(1280, 720))
+                        if not (right - 44 <= x0 < x1 <= right and 588 <= y0 < y1 <= 627):
+                            continue
                     portrait = recognize_card_identity(image, box, "troop", surface="battle",
                                                        client_version=self.client_version)
                     if (not portrait.get("version_verified") or portrait["unit_id"] != "archer"
@@ -2901,8 +2911,11 @@ class ScreenshotRecognizer:
                                and re.fullmatch(r"[xX×]2", line[0].text.strip())
                                for line, roi in zip(lines, native)):
                         continue
-                    count = self._baseline_result(lines[0][0], resolution)
-                    count_texts.append(count)
+                    if present:
+                        count = present[0]
+                    else:
+                        count = self._baseline_result(lines[0][0], resolution)
+                        count_texts.append(count)
                     local_count_proofs[count] = {"source": "bordered_archer_header", "frame": str(path),
                                                  "native_rois": native, "readings": [asdict(v[0]) for v in lines]}
                     if not overlaps:
