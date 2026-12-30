@@ -152,6 +152,40 @@ def _clear_approach(session, frame, previous, item, end):
     return clear
 
 
+def _missing_gems_only(session, frame):
+    return frame.observations.get("resources") == dict(session.expected_balance, gems=None)
+
+
+def _home_pair(session, end):
+    # Only new observations are allowed here. Never repeat the close operation.
+    homes = []
+    missing_gems = 0
+    for attempt in range(5):
+        session.check_device()
+        if time.monotonic() >= end:
+            break
+        frame = session.observe("ore-home-again") if attempt else session.last_snapshot
+        if (not _home(frame) or frame.observations.get("repeated_pixels")
+                or not frame.observations.get("frame_id") or time.monotonic() >= end):
+            raise FlowError("读取后主村或库存未核验")
+        if _missing_gems_only(session, frame):
+            missing_gems += 1
+            if missing_gems > 2:
+                break
+            session.event("ore_home_unreadable", missing="gems", attempt=missing_gems)
+            homes.clear()
+            continue
+        if inventory(frame) != session.expected_balance:
+            raise FlowError("读取后主村或库存未核验")
+        homes.append(dict(frame=str(frame.screenshot_path), frame_id=frame.observations["frame_id"],
+                          sha256=_sha256(frame.screenshot_path)))
+        if len(homes) == 2:
+            if homes[0]["frame_id"] == homes[1]["frame_id"] or homes[0]["frame"] == homes[1]["frame"]:
+                raise FlowError("回村证据重复")
+            return homes
+    raise FlowError("读取后主村或库存未核验")
+
+
 def _open(session, detector, label, end):
     previous = None
     missing_gems = 0
@@ -171,7 +205,7 @@ def _open(session, detector, label, end):
         # A missing gem count invalidates the entire pair. Only on the map
         # may we wait for fresh complete balances, never accept a changed value.
         if (detector is _roof and missing_gems < 2 and not _looks_selected(frame)
-                and frame.observations.get("resources") == dict(session.expected_balance, gems=None)):
+                and _missing_gems_only(session, frame)):
             missing_gems += 1
             session.event("ore_inventory_unreadable", missing="gems", attempt=missing_gems)
             previous = None
@@ -253,15 +287,7 @@ def read(session, *, timeout_sec):
         closed = close_ore_inventory(session, frame, timeout_sec=min(30, end - time.monotonic()))
     finally:
         session.recognizer.read_current_ores = False
-    homes = []
-    for frame in (session.last_snapshot, session.observe("ore-home-again")):
-        if (not _home(frame) or frame.observations.get("repeated_pixels")
-                or inventory(frame) != session.expected_balance or time.monotonic() >= end):
-            raise FlowError("读取后主村或库存未核验")
-        homes.append(dict(frame=str(frame.screenshot_path), frame_id=frame.observations["frame_id"],
-                          sha256=_sha256(frame.screenshot_path)))
-    if homes[0]["frame_id"] == homes[1]["frame_id"] or homes[0]["frame"] == homes[1]["frame"]:
-        raise FlowError("回村证据重复")
+    homes = _home_pair(session, end)
     return dict(status="stable_inventory_read", roof=roof, menu=menu, selected=menu[-1],
                 inventory=verified, close=closed, home_evidence=homes, returned_home=True,
                 account_verified=True, reward_inventory_verified=False)

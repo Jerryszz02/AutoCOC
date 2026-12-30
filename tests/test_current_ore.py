@@ -259,6 +259,41 @@ def test_ignore_only_initial_zoom_and_require_consecutive_complete_readings(monk
     session.tap.assert_not_called()
 
 
+@pytest.mark.parametrize(("case", "count"), [
+    ("ok", 2), ("gap", 4), ("two_gaps", 4), ("keeps_missing", 3),
+    ("changed", 2), ("wrong_scene", 2), ("reused", 2), ("same_pixels", 2), ("deadline", 0),
+])
+def test_return_home_requires_a_new_complete_pair_after_missing_gems(monkeypatch, case, count):
+    expected = dict(gold=100, elixir=120, dark_elixir=55, gems=22)
+    session = Mock(expected_balance=expected)
+    monkeypatch.setattr(ore, "_home", lambda f: f.scene == "village")
+    monkeypatch.setattr(ore, "inventory", lambda f: f.observations["resources"])
+    monkeypatch.setattr(ore, "_sha256", lambda p: p)
+    missing = {"gap": [2], "two_gaps": [1, 2], "keeps_missing": [1, 2, 3]}.get(case, [])
+
+    def snapshot(i):
+        stock = dict(expected)
+        if i in missing:
+            stock["gems"] = None
+        elif i == 2 and case == "changed":
+            stock["gems"] -= 1
+        return NS(scene="unknown" if case == "wrong_scene" and i == 2 else "village",
+                  screenshot_path=str(i), observations=dict(resources=stock,
+                  frame_id="1" if case == "reused" else str(i),
+                  repeated_pixels=case == "same_pixels" and i == 2))
+
+    session.last_snapshot = snapshot(1)
+    session.observe.side_effect = [snapshot(i) for i in range(2, 6)]
+    if case in ("ok", "gap", "two_gaps"):
+        result = ore._home_pair(session, time.monotonic() + 90)
+        assert [e["frame_id"] for e in result] == [str(count - 1), str(count)]
+    else:
+        with pytest.raises(FlowError):
+            ore._home_pair(session, time.monotonic() + (90 if count else -1))
+    assert session.observe.call_count == max(0, count - 1)
+    session.tap.assert_not_called()
+
+
 def test_version_pinned():
     session = Mock(client_version="19.32.21", client_version_code=1)
     with pytest.raises(FlowError):
