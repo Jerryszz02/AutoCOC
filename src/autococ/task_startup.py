@@ -11,6 +11,7 @@ import sys
 import time
 
 from .adb import ADBClient
+from .device import parse_display_targets
 from .errors import FlowError, StopRequested
 from .mumu import verify_instance
 from .single_round import PACKAGE, inventory
@@ -185,6 +186,7 @@ class Startup:
         self.started, self.end = started, end
         self.deadline = min(started + 120, end)
         self.manager = config.mumu.install_dir / "nx_main/MuMuManager.exe"
+        self.launch_binding = None
         self.log = dict(emulator_launches=0, game_launches=0, steps=[])
         self.waiting = "模拟器"
 
@@ -220,10 +222,12 @@ class Startup:
 
     def _wait_for_game(self, query, desktop):
         """Do not bind the reader to a transient launch window."""
-        target = previous = None
+        target = previous = identity = None
         stable = 0
-        self.log["foreground_polls"] = 0
-        while stable < 3:
+        self.log.update(foreground_polls=0, binding_waits=0)
+        # On cold boot Android may still be registering MuMu's secondary displays.
+        required = 5 if self.log["initial"] != "ready" else 3
+        while stable < required:
             self.wait()
             display, window = _focus_window(query("dumpsys", "window"))
             self.left()
@@ -237,8 +241,21 @@ class Startup:
             if not current or current.split("/")[0] != PACKAGE:
                 raise FlowError("其他应用占用前台或无法核实游戏窗口")
             target = display
+            pid = query("pidof", PACKAGE).strip()
+            monitors = parse_display_targets(query("dumpsys", "display"))
+            screen = next((m for m in monitors if m.logical_id == int(display)), None)
+            if pid and not pid.isdigit():
+                raise FlowError("游戏进程不唯一")
+            if not pid or screen is None:
+                self.log["binding_waits"] += 1
+                previous, stable = None, 0
+                continue
+            if identity is not None and (screen, pid) != identity:
+                raise FlowError("游戏启动时进程或显示器发生变化")
+            identity = screen, pid
             stable = stable + 1 if window == previous else 1
             previous = window
+        self.launch_binding = (*identity, previous)
 
     def connect(self):
         self.step("查询 MuMu 1")
@@ -323,6 +340,8 @@ class Startup:
 
     def confirm(self, session, expected=None):
         """Allow one known idle reconnect. Never issue task input before the HUD check."""
+        if self.launch_binding is not None and session.reader.binding != self.launch_binding:
+            raise FlowError("游戏启动后进程、显示器或前台窗口发生变化")
         first = None
         reconnected = False
         session.deadline = min(self.end, session.deadline)

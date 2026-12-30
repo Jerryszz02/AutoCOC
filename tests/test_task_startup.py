@@ -12,6 +12,7 @@ import pytest
 
 from autococ import task_startup as boot
 from autococ.config import load_config, MuMuConfig
+from autococ.device import DisplayTarget
 from autococ.errors import FlowError, StopRequested
 from autococ.queue_lock import live_guard
 from autococ.task_plans import Preferences
@@ -37,6 +38,8 @@ class Rig:
         self.android, self.ready, self.port = True, True, 16416
         self.scenes = ["village", "village"]
         self.session = NS(check_device=Mock(), event=Mock(), deadline=start+300, observe=self.observe)
+        self.session.reader = NS(binding=(DisplayTarget(0, "12"), "123",
+                                          "mCurrentFocus=Window{abc u0 " + boot.PACKAGE + "/A}"))
         self.verify = Mock()
         monkeypatch.setattr(boot, "verify_instance", self.verify)
         monkeypatch.setattr(boot, "ADBClient", lambda *a, **kw: self)
@@ -84,12 +87,17 @@ class Rig:
                      if "path" in args else getattr(self, "system", "package:app.lawnchair"))
         elif "package" in args:
             value = self.meta
+        elif "pidof" in args:
+            value = "123"
+        elif "display" in args:
+            value = "DisplayViewport{displayId=0, uniqueId='local:12'}"
         elif "window" in args:
             value = "mTopFocusedDisplayId=0\n Display #0\n mCurrentFocus=Window{abc u0 " + self.front + "/" + getattr(self, "activity", "A") + "}"
         else:
             assert args == ["shell", "monkey", "-p", boot.PACKAGE, "-c", "android.intent.category.LAUNCHER", "1"]
             self.commands.append("game")
             self.front = boot.PACKAGE
+            self.activity = "A"
             value = ""
         return NS(returncode=0, stdout=value)
 
@@ -168,6 +176,8 @@ def test_launch_waits_for_stable_window_before_binding(tmp_path, monkeypatch, in
                 reply.stdout = reply.stdout.split("mCurrentFocus=")[0] + "mCurrentFocus=null"
         elif len(polls) >= 4:
             reply.stdout = reply.stdout.replace("{abc ", "{final ")
+            binding = rig.session.reader.binding
+            rig.session.reader.binding = (*binding[:2], binding[2].replace("{abc ", "{final "))
         return reply
 
     monkeypatch.setattr(rig, "run", query)
@@ -180,6 +190,41 @@ def test_launch_waits_for_stable_window_before_binding(tmp_path, monkeypatch, in
             rig.execute()
         assert len(polls) == 2 and not rig.tasks and not rig.frames
     assert rig.commands == ["game"]
+
+
+@pytest.mark.parametrize("issue", ["late", "physical", "process", "multiple", "handoff"])
+def test_launched_game_has_a_stable_display_and_process(tmp_path, monkeypatch, issue):
+    rig = Rig(monkeypatch, tmp_path, "off")
+    original = rig.run
+    reads = 0
+
+    def query(args, *a, **kw):
+        nonlocal reads
+        reply = original(args, *a, **kw)
+        if "pidof" in args:
+            reads += 1
+            if issue == "multiple":
+                reply.stdout = "123 999"
+            if issue == "process" and reads == 2:
+                reply.stdout = "999"
+        if "display" in args:
+            if issue == "late" and reads == 1:
+                reply.stdout = ""
+            if issue == "physical" and reads == 2:
+                reply.stdout = reply.stdout.replace("local:12", "local:13")
+        return reply
+
+    monkeypatch.setattr(rig, "run", query)
+    if issue == "late":
+        rig.execute()
+        assert reads == 6 and rig.runner.log["binding_waits"] == 1
+    else:
+        if issue == "handoff":
+            rig.session.reader.binding = (rig.session.reader.binding[0], "999", rig.session.reader.binding[2])
+        with pytest.raises(FlowError, match="进程|显示器"):
+            rig.execute()
+        assert not rig.tasks and not rig.frames
+    assert rig.commands == ["emulator", "game"]
 
 
 @pytest.mark.parametrize("reply", [
