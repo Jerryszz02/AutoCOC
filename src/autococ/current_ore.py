@@ -60,9 +60,16 @@ def _menu(image, observations):
     # elsewhere, as well as the unique rightmost Equipment label AND icon.
     rows = observations["ocr"]
     titles = [r for r in rows if "铁匠铺" in r["text"]]
-    if (len(titles) != 1 or titles[0]["text"] not in ("铁匠铺（10级", "铁匠铺（10级）")
-            or not _exact(rows, titles[0]["text"], (525, 450, 757, 508), .90)
-            or not _exact(rows, "信息", (400, 570, 472, 622), .99)
+    if len(titles) != 1 or titles[0]["text"] not in ("铁匠铺（10级", "铁匠铺（10级）"):
+        return None
+    title = titles[0]["text"]
+    if not _exact(rows, title, (525, 450, 757, 508), .90):
+        # After reconnect OCR can include more background to the left of the
+        # title. Its right edge must still end directly above the second upgrade.
+        wide = _exact(rows, title, (500, 456, 720, 502), .95)
+        if not wide or not (wide["bbox"][0] < 525 and wide["bbox"][2] >= 710):
+            return None
+    if (not _exact(rows, "信息", (400, 570, 472, 622), .99)
             or not _exact(rows, "升级", (535, 570, 605, 622), .99)
             or not _exact(rows, "升级", (675, 570, 744, 622), .99)
             or not _exact(rows, "装备", (818, 575, 882, 620), .99)

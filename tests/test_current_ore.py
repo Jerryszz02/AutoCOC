@@ -46,6 +46,22 @@ def test_equipment_icon_label_and_two_separate_upgrade_controls():
     assert not ore._menu(image, dict(ocr=rows + [rows[-1]]))
 
 
+@pytest.mark.parametrize(("box", "confidence", "valid"), [
+    ([502, 460, 716, 500], .986, True), ([513, 463, 716, 498], .961, True),
+    ([502, 460, 716, 500], .89, False), ([502, 460, 686, 500], .99, False),
+    ([502, 460, 716, 530], .99, False), ([461, 460, 716, 500], .99, False),
+])
+def test_blacksmith_title_after_reconnect_stays_above_complete_menu(box, confidence, valid):
+    image = np.zeros((720, 1280, 3), np.uint8)
+    image[527:575, 823:875] = tile("equipment")
+    rows = [dict(text=t, bbox=[x, 582, x + 42, 614], confidence=.999)
+            for t, x in (("信息", 411), ("升级", 550), ("升级", 690), ("装备", 828))]
+    title = dict(text="铁匠铺（10级", bbox=box, confidence=confidence)
+    assert bool(ore._menu(image, dict(ocr=[title, *rows]))) == valid
+    assert not ore._menu(image, dict(ocr=[title, *rows[1:]]))
+    assert not ore._menu(image, dict(ocr=[title, title, *rows]))
+
+
 @pytest.mark.parametrize("fault", ["stale", "changed", "identical", "occluded", "valid"])
 def test_current_pair_only(monkeypatch, fault):
     t = time.monotonic() - (15 if fault == "stale" else 3)
