@@ -404,3 +404,66 @@ def test_defense_must_still_observe_two_homes(tmp_path, monkeypatch):
     rig.execute()
     assert rig.tasks == 1 and rig.frames == ["popup", "village", "village"]
     assert rig.runner.log["defense"]["confirm_actions"] == 1
+
+
+@pytest.mark.parametrize("case", [
+    "cleared", "lost_pixel", "second_spot", "stays", "late_change", "inventory", "prior_input",
+    "repeat", "changed_device", "no_desktop", "same_id", "cancelled",
+])
+def test_account_glint_discards_failed_image_and_needs_two_clean_homes(monkeypatch, tmp_path, case):
+    import numpy as np
+    from autococ import hybrid_samples_capture as capture
+    from autococ import live_acceptance as live
+    from autococ.single_round import RoundSession
+
+    session = live.LiveSession(Rig(monkeypatch, tmp_path, "village").config, Mock(), Mock(), tmp_path)
+    session.reference = tmp_path / "reference"
+    session.reference.write_bytes(b"ref")
+    if case != "no_desktop":
+        session.desktop_allowance = object()
+    session.check_device = Mock()
+    session.event = Mock()
+    mask = np.zeros((44, 224), dtype=bool)
+    mask[12:32, 10:90] = True
+    flash = mask.copy()
+    flash[2:12, 200:210] = True
+    if case == "lost_pixel":
+        flash[15, 20] = False
+    if case == "second_spot":
+        flash[40, 15] = True
+    samples = {b"ref": mask, b"0": mask, b"1": flash, b"2": flash if case == "stays" else mask,
+               b"3": flash if case == "late_change" else mask}
+    monkeypatch.setattr(capture, "_home_mask", samples.__getitem__)
+    monkeypatch.setattr(live, "inventory", lambda f: f.observations["resources"])
+    frames = []
+    for i in range(4):
+        path = tmp_path / f"{i}.png"
+        path.write_bytes(str(i).encode())
+        frames.append(NS(screenshot_path=path, scene="village", observations={
+            "frame_id": str(1 if case == "same_id" and i == 3 else i),
+            "observed_at_monotonic": time.monotonic() - 4 + i, "source_resolution": (2560, 1440),
+            "repeated_pixels": i == 3 and case == "repeat",
+            "resources": {"gold": 12 + int(case == "inventory" and i == 2)}}))
+    seen = []
+
+    def observe(self, label):
+        self.last_snapshot = frames[len(seen)]
+        seen.append(label)
+        return self.last_snapshot
+
+    monkeypatch.setattr(RoundSession, "observe", observe)
+    assert session.observe("home-check") is frames[0]
+    if case == "prior_input":
+        session._input_attempt_generation += 1
+    if case in ("changed_device", "cancelled"):
+        session.check_device.side_effect = StopRequested() if case == "cancelled" else FlowError("device")
+    if case == "cleared":
+        assert session.observe("request-start") is frames[3]
+        assert session.last_snapshot is frames[3] and len(seen) == 4
+        assert session.check_device.call_count >= 3
+    else:
+        with pytest.raises(StopRequested if case == "cancelled" else FlowError):
+            session.observe("request-start")
+        if case in ("lost_pixel", "second_spot", "prior_input", "no_desktop"):
+            assert len(seen) == 2
+    assert session.action_count == 0

@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from .battle_timeline import require
 from .config import load_config
+from .errors import FlowError
 from .clan_games_navigation import Navigator
 from .hybrid_samples_capture import _Reader
 from .local_navigation import Layout, Navigation, recognize
@@ -25,7 +26,49 @@ class LiveSession(RoundSession):
     def _deny(self, reason):
         require(False, reason)
 
+    def _reread_glint(self, previous, rejected):
+        """An additive particle can trigger a reread, never authorize an action."""
+        import cv2
+        import numpy as np
+        from .hybrid_samples_capture import _home_mask
+
+        initial = inventory(previous)
+        paths, identities = set(), set()
+        last_at = 0
+
+        def check(frame):
+            nonlocal last_at
+            obs = frame.observations
+            stamp, uid = obs.get("observed_at_monotonic"), obs.get("frame_id")
+            if (frame.scene != "village" or not uid or uid in identities or obs.get("repeated_pixels")
+                    or tuple(obs.get("source_resolution", ())) != (2560, 1440)
+                    or frame.screenshot_path in paths or inventory(frame) != initial
+                    or type(stamp) not in (int, float) or not last_at < stamp
+                    or not 0 <= time.monotonic() - stamp <= 20):
+                raise FlowError("账号复核缺少连续、同库存的主村画面")
+            paths.add(frame.screenshot_path)
+            identities.add(uid)
+            last_at = stamp
+
+        check(previous)
+        check(rejected)
+        account(previous, self.reference)
+        before, after = (_home_mask(f.screenshot_path.read_bytes()) for f in (previous, rejected))
+        count, _, stats, _ = cv2.connectedComponentsWithStats((after & ~before).astype(np.uint8))
+        if (np.any(before & ~after) or count != 2 or not 8 <= stats[1, 4] <= 144
+                or not all(3 <= length <= 14 for length in stats[1, 2:4])):
+            raise FlowError("账号区域差异超出单个亮点，已停止")
+        self.event("desktop_home_glint", discarded=str(rejected.screenshot_path))
+        for _ in range(2):
+            self.check_device()
+            fresh = super().observe("desktop-account-recheck")
+            check(fresh)
+            account(fresh, self.reference)
+        self.check_device()
+        return fresh
+
     def observe(self, *args, **kwargs):
+        previous = self.last_snapshot
         label = args[0] if args else kwargs.get("label")
         wait = getattr(self, "startup_wait", None)
         retries = 0
@@ -41,7 +84,21 @@ class LiveSession(RoundSession):
                 self.event("startup_black_frame", label=label, attempt=retries)
                 wait()
         if frame.scene == "village":
-            account(frame, self.reference)
+            try:
+                account(frame, self.reference)
+            except FlowError:
+                self.last_snapshot = None
+                if (not hasattr(self, "desktop_allowance") or previous is None
+                        or getattr(self, "_last_verified_hud", None) != (
+                            previous.screenshot_path, self._input_attempt_generation)
+                        or self._uncertain_input or kwargs.get("purpose", "full") != "full"):
+                    raise
+                try:
+                    frame = self._reread_glint(previous, frame)
+                except Exception:
+                    self.last_snapshot = None
+                    raise
+            self._last_verified_hud = (frame.screenshot_path, self._input_attempt_generation)
             self.verified_home = True
         return frame
 
