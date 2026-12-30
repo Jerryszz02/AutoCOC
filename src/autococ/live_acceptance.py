@@ -26,13 +26,13 @@ class LiveSession(RoundSession):
     def _deny(self, reason):
         require(False, reason)
 
-    def _reread_glint(self, previous, rejected):
+    def _reread_glint(self, previous, rejected, *, returning):
         """An additive particle can trigger a reread, never authorize an action."""
         import cv2
         import numpy as np
         from .hybrid_samples_capture import _home_mask
 
-        initial = inventory(previous)
+        initial = inventory(rejected if returning else previous)
         paths, identities = set(), set()
         last_at = 0
 
@@ -50,21 +50,36 @@ class LiveSession(RoundSession):
             identities.add(uid)
             last_at = stamp
 
-        check(previous)
-        check(rejected)
-        account(previous, self.reference)
-        before, after = (_home_mask(f.screenshot_path.read_bytes()) for f in (previous, rejected))
-        count, _, stats, _ = cv2.connectedComponentsWithStats((after & ~before).astype(np.uint8))
-        if (np.any(before & ~after) or count != 2 or not 8 <= stats[1, 4] <= 144
-                or not all(3 <= length <= 14 for length in stats[1, 2:4])):
-            raise FlowError("账号区域差异超出单个亮点，已停止")
-        self.event("desktop_home_glint", discarded=str(rejected.screenshot_path))
+        after = _home_mask(rejected.screenshot_path.read_bytes())
+        if returning:
+            # The first home HUD can have a one-pixel bloom during the transition.
+            # It cannot serve as either of the two required account matches.
+            self.pending._check_owner("battle")
+            check(rejected)
+            before = _home_mask(self.reference.read_bytes())
+            edge = cv2.dilate(before.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+            if (np.any(before & ~after) or np.any(after & ~edge)
+                    or not 0 < np.count_nonzero(after & ~before) <= before.sum() * .06):
+                raise FlowError("回营账号区域与参考图不符，已停止")
+            self.event("desktop_home_edge", discarded=str(rejected.screenshot_path))
+        else:
+            check(previous)
+            check(rejected)
+            account(previous, self.reference)
+            before = _home_mask(previous.screenshot_path.read_bytes())
+            count, _, stats, _ = cv2.connectedComponentsWithStats((after & ~before).astype(np.uint8))
+            if (np.any(before & ~after) or count != 2 or not 8 <= stats[1, 4] <= 144
+                    or not all(3 <= length <= 14 for length in stats[1, 2:4])):
+                raise FlowError("账号区域差异超出单个亮点，已停止")
+            self.event("desktop_home_glint", discarded=str(rejected.screenshot_path))
         for _ in range(2):
             self.check_device()
             fresh = super().observe("desktop-account-recheck")
             check(fresh)
             account(fresh, self.reference)
         self.check_device()
+        if returning:
+            self.pending._check_owner("battle")
         return fresh
 
     def observe(self, *args, **kwargs):
@@ -89,12 +104,16 @@ class LiveSession(RoundSession):
             except FlowError:
                 self.last_snapshot = None
                 if (not hasattr(self, "desktop_allowance") or previous is None
-                        or getattr(self, "_last_verified_hud", None) != (
-                            previous.screenshot_path, self._input_attempt_generation)
                         or self._uncertain_input or kwargs.get("purpose", "full") != "full"):
                     raise
+                last = getattr(self, "_last_verified_hud", None)
+                returning = (label == "battle-return-home" and previous.scene == "settlement"
+                             and last is not None and last[1] < self._input_attempt_generation
+                             and getattr(getattr(self, "pending", None), "action", None) == "battle")
+                if not returning and last != (previous.screenshot_path, self._input_attempt_generation):
+                    raise
                 try:
-                    frame = self._reread_glint(previous, frame)
+                    frame = self._reread_glint(previous, frame, returning=returning)
                 except Exception:
                     self.last_snapshot = None
                     raise

@@ -467,3 +467,73 @@ def test_account_glint_discards_failed_image_and_needs_two_clean_homes(monkeypat
         if case in ("lost_pixel", "second_spot", "prior_input", "no_desktop"):
             assert len(seen) == 2
     assert session.action_count == 0
+
+
+@pytest.mark.parametrize("case", [
+    "clear", "second_failure", "lost_pixel", "other_mark", "changed_inventory", "prior_home_missing",
+    "changed_owner", "no_settlement", "different_path", "unconfirmed_input", "no_desktop", "reused_frame",
+])
+def test_returning_from_settlement_discards_only_bright_glyph_edges(monkeypatch, tmp_path, case):
+    import numpy as np
+    from autococ import hybrid_samples_capture as capture
+    from autococ import live_acceptance as live
+    from autococ.single_round import RoundSession, PendingAction
+
+    session = live.LiveSession(Rig(monkeypatch, tmp_path, "village").config, Mock(), Mock(), tmp_path)
+    session.reference = tmp_path / "reference"
+    session.reference.write_bytes(b"ref")
+    if case != "no_desktop":
+        session.desktop_allowance = object()
+    session.check_device = Mock()
+    session.event = Mock()
+    session.pending = PendingAction(tmp_path / "stamp", "test")
+    session.pending.begin("battle")
+    if case == "changed_owner":
+        session.pending.run_id = "other"
+    mask = np.zeros((44, 224), dtype=bool)
+    mask[12:32, 10:90] = True
+    bright = mask.copy()
+    bright[11, 10:90] = True
+    if case == "lost_pixel":
+        bright[20, 30] = False
+    if case == "other_mark":
+        bright[33, 30] = True
+    masks = {b"ref": mask, b"0": mask, b"2": bright, b"3": mask, b"4": bright if case == "second_failure" else mask}
+    monkeypatch.setattr(capture, "_home_mask", masks.__getitem__)
+    monkeypatch.setattr(live, "inventory", lambda f: f.observations["resources"])
+    samples = []
+    for i in range(5):
+        path = tmp_path / f"{i}.png"
+        path.write_bytes(str(i).encode())
+        scene = ("popup" if case == "no_settlement" else "settlement") if i == 1 else "village"
+        samples.append(NS(scene=scene, screenshot_path=path, observations={
+            "frame_id": str(3 if case == "reused_frame" and i == 4 else i),
+            "observed_at_monotonic": time.monotonic() - 5 + i, "source_resolution": [2560, 1440],
+            "resources": {"gold": 15 + int(case == "changed_inventory" and i == 4)}}))
+    seen = []
+
+    def observe(self, label):
+        self.last_snapshot = samples[len(seen)]
+        seen.append(label)
+        return self.last_snapshot
+
+    monkeypatch.setattr(RoundSession, "observe", observe)
+    if case == "prior_home_missing":
+        seen.append("skipped")
+    else:
+        session.observe("verified-home")
+    session._input_attempt_generation += 1
+    session.observe("battle-settlement")
+    session._uncertain_input = case == "unconfirmed_input"
+    label = "other" if case == "different_path" else "battle-return-home"
+    if case == "clear":
+        assert session.observe(label) is samples[4]
+        assert seen[-2:] == ["desktop-account-recheck"] * 2
+        assert session.last_snapshot is samples[4]
+    else:
+        with pytest.raises(FlowError):
+            session.observe(label)
+        if case not in ("second_failure", "changed_inventory", "reused_frame"):
+            assert len(seen) == 3
+        assert session.last_snapshot is None
+    assert session.action_count == 0 and session.pending.path.exists()
