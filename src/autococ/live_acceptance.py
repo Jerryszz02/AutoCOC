@@ -83,6 +83,12 @@ class LiveSession(RoundSession):
         return fresh
 
     def recheck_battle_gems(self, settled, previous_hud, disputed, expected, evidence):
+        return self._recheck_gems(settled, previous_hud, disputed, expected, evidence, battle=True)
+
+    def recheck_storage_gems(self, settled, previous_hud, disputed, expected, evidence):
+        return self._recheck_gems(settled, previous_hud, disputed, expected, evidence, battle=False)
+
+    def _recheck_gems(self, settled, previous_hud, disputed, expected, evidence, *, battle):
         """A clipped leading digit may justify new observations, never a balance correction."""
         from .images import read_frame
         import cv2
@@ -96,8 +102,15 @@ class LiveSession(RoundSession):
                 or (self.client_version, self.client_version_code) != ("19.32.21", 190032022)
                 or len(digits) != 4 or digits[0] != "1" or digits[1] == "0"
                 or inventory(disputed) != {**expected, "gems": int(digits[1:])}):
-            raise FlowError("Unexplained inventory change after battle")
-        self.pending._check_owner("battle")
+            raise FlowError("Unexplained inventory change after " + ("battle" if battle else "collect"))
+
+        def check_pending():
+            if battle:
+                self.pending._check_owner("battle")
+            else:
+                self.pending.check()
+
+        check_pending()
         frames = []
 
         def verify(frame, clipped=False):
@@ -133,12 +146,12 @@ class LiveSession(RoundSession):
                    disputed=str(disputed.screenshot_path))
         for _ in range(2):
             self.check_device()
-            self.pending._check_owner("battle")
+            check_pending()
             fresh = super().observe("desktop-gem-confirm")
             evidence.append(fresh.screenshot_path)
             verify(fresh)
         self.check_device()
-        self.pending._check_owner("battle")
+        check_pending()
         self._last_verified_hud = (fresh.screenshot_path, generation)
         return inventory(fresh)
 

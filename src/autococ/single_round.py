@@ -427,24 +427,34 @@ class SingleRunner(FlowRunner):
                 except FlowError as exc:
                     self.summary.update(final=None, net=None)
                     return replace(result, status="failed", reason=str(exc))
+                recheck = None
                 if task == "collect":
                     expected = {k: v + result.metrics.get("collected_" + k, 0) for k, v in self.balance.items()}
+                    # Full-storage inspection must not have attempted a collection.
+                    if (result.status == "skipped" and result.reason == "storage_full"
+                            and result.metrics.get("attempted_targets") == 0
+                            and result.metrics.get("verified_collections") == []
+                            and result.metrics.get("storage_evidence") and expected == self.balance
+                            and result.metrics.get("resources_before") == result.metrics.get("resources_after") == expected):
+                        recheck = getattr(session, "recheck_storage_gems", None)
                 elif task == "battle":
                     expected = result.metrics["resources_after"]
                     if result.metrics["resources_before"] != self.balance:
                         raise FlowError("Pre-search inventory changed")
-                    if (current != expected and expected["gems"] == self.initial["gems"]
-                            and hasattr(session, "desktop_allowance") and hasattr(session, "recheck_battle_gems")):
-                        try:
-                            current = session.recheck_battle_gems(settled, previous_hud, after, expected, result.evidence)
-                        except AutoCOCError as exc:
-                            self.summary.update(final=None, net=None)
-                            return replace(result, status="failed", reason=str(exc))
+                    recheck = getattr(session, "recheck_battle_gems", None)
                 elif task == "donate":
                     expected = {k: v - result.metrics.get("donation_cost_" + k, 0) for k, v in self.balance.items()}
                 else:
                     expected = self.balance
+                if (current != expected and expected["gems"] == self.initial["gems"]
+                        and hasattr(session, "desktop_allowance") and callable(recheck)):
+                    try:
+                        current = recheck(settled, previous_hud, after, expected, result.evidence)
+                    except AutoCOCError as exc:
+                        self.summary.update(final=None, net=None)
+                        return replace(result, status="failed", reason=str(exc))
                 if current != expected or current["gems"] != self.initial["gems"]:
+                    self.summary.update(final=None, net=None)
                     return replace(result, status="failed", reason="Unexplained inventory change after " + task)
                 self.balance = current
                 if task == "battle":

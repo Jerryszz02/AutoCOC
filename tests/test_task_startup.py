@@ -649,12 +649,12 @@ def test_returning_from_settlement_discards_only_bright_glyph_edges(monkeypatch,
     assert session.action_count == 0 and session.pending.path.exists()
 
 
-@pytest.mark.parametrize("case", [
+@pytest.mark.parametrize(("task", "case"), [(task, case) for task in ("battle", "collect") for case in (
     "clipped", "actual_spend", "lost_stroke", "wrong_ocr", "other_stock", "changed_again",
     "low_confidence", "stale", "reused", "no_desktop", "intervening_input", "cancelled",
     "frozen", "not_pinned", "account_changed", "unsupported_reader", "lost_pending", "extra_pixels",
-])
-def test_battle_balance_clipped_gem_digit_requires_original_pixels_and_two_new_homes(monkeypatch, tmp_path, case):
+)] + [("collect", case) for case in ("attempted", "unverified_capacity", "not_full")])
+def test_balance_clipped_gem_digit_requires_original_pixels_and_two_new_homes(monkeypatch, tmp_path, case, task):
     import cv2
     import numpy as np
     from autococ import live_acceptance as live, single_round as sr
@@ -730,7 +730,15 @@ def test_battle_balance_clipped_gem_digit_requires_original_pixels_and_two_new_h
         seen.append(label)
         return self.last_snapshot
 
-    def battle(s):
+    def action(s):
+        if task == "collect":
+            s.observe("storage-home")
+            capacities = {} if case == "unverified_capacity" else {"gold": {"capacity": expected["gold"]}}
+            return TaskResult("collect", "skipped", "no_collectibles" if case == "not_full" else "storage_full",
+                              evidence=[frames[1].screenshot_path],
+                              metrics=dict(resources_before=expected, resources_after=expected,
+                                           storage_evidence=capacities, attempted_targets=int(case == "attempted"),
+                                           verified_collections=[]))
         s.pending.begin("battle")
         s.searches_left -= 1
         s.observe("battle-return-home")
@@ -739,26 +747,27 @@ def test_battle_balance_clipped_gem_digit_requires_original_pixels_and_two_new_h
             resources_before=expected, resources_after=expected))
 
     monkeypatch.setattr(sr.RoundSession, "observe", observe)
-    monkeypatch.setattr(sr.FlowRunner, "_handler", lambda *_: battle)
+    monkeypatch.setattr(sr.FlowRunner, "_handler", lambda *_: action)
     monkeypatch.setattr(sr, "return_to_village", lambda s: s.observe("home-check"))
     runner = object.__new__(sr.SingleRunner)
     runner.balance = runner.initial = expected
-    runner.completed, runner.summary, runner.recovery = [], {}, None
-    run = runner._handler("battle")
+    runner.completed, runner.summary, runner.recovery = [], {"final": expected, "net": {}}, None
+    run = runner._handler(task)
     if case == "cancelled":
         with pytest.raises(StopRequested):
             run(session)
     else:
         result = run(session)
-        assert result.metrics["search_cost_gold"] == 1800
+        assert result.metrics.get("search_cost_gold", 0) == (1800 if task == "battle" else 0)
         if case == "clipped":
-            assert result.status == "succeeded" and len(seen) == 5
+            assert result.status == ("succeeded" if task == "battle" else "skipped") and len(seen) == 5
             assert runner.summary["final"] == expected
             assert result.evidence[-2:] == [f.screenshot_path for f in frames[-2:]]
             assert session.last_snapshot is frames[-1]
         else:
             assert result.status == "failed"
+            assert runner.summary["final"] is None and runner.summary["net"] is None
             if case not in ("changed_again", "reused", "account_changed", "frozen", "lost_pending"):
                 assert len(seen) == 3
-    assert session.action_count == 0 and session.searches_left == 1
-    assert session.pending.path.exists() == (case != "clipped")
+    assert session.action_count == 0 and session.searches_left == (1 if task == "battle" else 2)
+    assert session.pending.path.exists() == (case == "lost_pending" or task == "battle" and case != "clipped")
