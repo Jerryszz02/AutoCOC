@@ -120,6 +120,48 @@ def test_roof_can_wait_for_two_new_clear_frames_within_task_time(monkeypatch, ca
         session.tap.assert_not_called()
 
 
+@pytest.mark.parametrize("case", ["missing", "persistent", "changed", "wrong_home", "menu"])
+def test_incomplete_gem_read_never_supplies_an_ore_position(monkeypatch, case):
+    expected = dict(gold=100, elixir=120, dark_elixir=55, gems=22)
+    session = Mock(expected_balance=expected)
+    monkeypatch.setattr(ore, "_home", lambda f: f.index != 2 or case != "wrong_home")
+    monkeypatch.setattr(ore, "_looks_selected", lambda _: False)
+    monkeypatch.setattr(ore, "_clear_approach", Mock(return_value=True))
+    clock = [0]
+    monkeypatch.setattr(ore.time, "monotonic", lambda: clock[0])
+
+    def balance(f):
+        values = f.observations["resources"]
+        if values["gems"] is None:
+            raise FlowError("Main village inventory unverified")
+        return values
+
+    def observe(label):
+        clock[0] += 1
+        i = clock[0]
+        values = dict(expected)
+        if i == 2 or case == "persistent" and i > 2:
+            values["gems"] = None
+            if case == "changed":
+                values["gold"] += 1
+        session.last_snapshot = NS(index=i, observations=dict(resources=values))
+        return session.last_snapshot
+
+    monkeypatch.setattr(ore, "inventory", balance)
+    monkeypatch.setattr(ore, "_proof", lambda f, _: dict(
+        frame=str(f.index), frame_id=f.index, captured=f.index, point=[734, 186]))
+    session.observe.side_effect = observe
+    if case == "missing":
+        pair = ore._open(session, ore._roof, "map", 180)
+        assert [p["frame_id"] for p in pair] == [3, 4]
+        session.tap.assert_called_once()
+    else:
+        with pytest.raises(FlowError):
+            ore._open(session, ore._menu if case == "menu" else ore._roof, "map", 180)
+        assert session.observe.call_count == (4 if case == "persistent" else 2)
+        session.tap.assert_not_called()
+
+
 def test_motion_around_roof_vetoes_even_with_visible_roof():
     a = np.zeros((1440, 2560, 3), np.uint8)
     b = a.copy()

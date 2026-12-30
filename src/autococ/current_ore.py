@@ -154,6 +154,7 @@ def _clear_approach(session, frame, previous, item, end):
 
 def _open(session, detector, label, end):
     previous = None
+    missing_gems = 0
     # A patrolling hero may hide the roof for several observations. Only the
     # pre-input map wait can use extra frames. Keep time to inspect and exit.
     limit = 30 if detector is _roof else 10
@@ -162,11 +163,21 @@ def _open(session, detector, label, end):
         if time.monotonic() >= end - (45 if attempt >= 10 else 0):
             break
         frame = session.observe(label)
-        if not _home(frame) or inventory(frame) != session.expected_balance:
+        if not _home(frame):
             raise FlowError("铁匠铺识别期间主村或库存变化")
         if any(r["text"] in ("强化英雄", "英雄殿堂") and _inside(r["bbox"], (380, 552, 910, 630))
                for r in frame.observations.get("ocr", ())):
             raise FlowError("当前为英雄菜单，未点击装备或升级")
+        # A missing gem count invalidates the entire pair. Only on the map
+        # may we wait for fresh complete balances, never accept a changed value.
+        if (detector is _roof and missing_gems < 2 and not _looks_selected(frame)
+                and frame.observations.get("resources") == dict(session.expected_balance, gems=None)):
+            missing_gems += 1
+            session.event("ore_inventory_unreadable", missing="gems", attempt=missing_gems)
+            previous = None
+            continue
+        if inventory(frame) != session.expected_balance:
+            raise FlowError("铁匠铺识别期间主村或库存变化")
         # Closing Equipment can leave the blacksmith selected on Home. In that
         # case use a fresh pair of menu proofs instead of touching the map.
         if detector is _roof and _looks_selected(frame):
