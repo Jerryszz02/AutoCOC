@@ -35,7 +35,7 @@ def _roof(image, observations):
            {"信息", "装备", "确认", "购买", "取消", "是否", "花费", "升级"} for r in rows):
         return None
     candidates = []
-    for scale in ("far", "near", "start"):
+    for scale in ("far", "near", "start", "reconnect"):
         roof = _match(image, scale + "_roof")
         if not roof:
             continue
