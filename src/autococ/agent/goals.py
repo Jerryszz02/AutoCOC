@@ -73,7 +73,7 @@ def revised(s, patch, mode):
         return replace(old, battles=minimum)
     if mode == "replace" and old:
         return Plan(**{**asdict(old), "full": [], "targets": {}, "battles": 0,
-                                                 "cap": 0, "after": 0, "seconds": 0, "any_full": False, **patch})
+                       "cap": 0, "after": 0, "seconds": 0, "any_full": False, **patch})
     if mode == "edit" and old:
         return replace(old, **patch)
     if mode not in ("set", "replace", "edit"):
@@ -108,6 +108,10 @@ def pick(s, now):
     plan = Plan(**s["plan"])
     if s["action"]:
         return "recover"
+    if s.get("sealed"):
+        if plan.ore and "ore_inventory" not in s["finished"]:
+            return "ore_inventory"
+        return "close" if plan.close and "close" not in s["finished"] else "done"
     if s["queue"]:
         return s["queue"][0]
     if plan.interval and s["due"] is None:
@@ -171,4 +175,5 @@ def finish(s, token, result):
         if kind == "ore_inventory":
             s["ores"] = result.get("ores")
     s.update(action=None, inventory=None, retries=0)
-
+    if kind in ("regular", "event"):
+        s["empty_rounds"] = 0 if result.get("deployed") else s.get("empty_rounds", 0) + 1

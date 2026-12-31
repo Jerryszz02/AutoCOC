@@ -115,4 +115,3 @@ def test_total_applies_to_unlimited_and_restart(db):
         Store(db.path)
     with pytest.raises(FileExistsError):
         Store(db.path, development=True, initialize=True)
-

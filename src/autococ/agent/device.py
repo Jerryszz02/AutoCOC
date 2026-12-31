@@ -1,0 +1,288 @@
+"""Device adapter. A lease holder uses one known account and one verified action at a time."""
+from dataclasses import replace
+import json
+from pathlib import Path
+import re
+import time
+from uuid import uuid4
+
+from ..config import load_config
+from ..errors import FlowError, Refused
+from ..flow import return_to_village
+from ..live_session import connect
+from ..objectives import read_progress
+from ..overlay import Recovery, candidate
+from ..preflight import storage
+from ..recovery import _require_retry
+from ..routine_config import GoalConfig, RoutineConfig, TaskSpec
+from ..single_round import SingleRunner, inventory, prepare_queue
+from ..task_plans import Preferences
+from ..task_startup import SERIAL, Startup, account_reference, check_maa, idle_dialog, state
+from .goals import Plan
+from .store import Wallet
+
+
+def profile(path, folder, kind):
+    config = load_config(path)
+    if config.hybrid_ai.api_key_env != "DEEPSEEK_API_KEY":
+        raise Refused("仅可使用既有 DeepSeek 环境配置")
+    if kind in ("regular", "event"):
+        task = TaskSpec("battle", "resources", strategy="event_line" if kind == "event" else "edrag_hybrid",
+                        max_battles=1, max_searches=1, goal=GoalConfig(battles=1))
+    else:
+        task = TaskSpec(kind, kind)
+    config = replace(config, routine=RoutineConfig((task,), max_searches=1, max_gold=1800),
+                     runtime=replace(config.runtime, report_dir=folder, dry_run=False))
+    return prepare_queue(config)
+
+
+def ordinary_disconnect(frame):
+    if frame.scene != "disconnected" or frame.confidence < .9:
+        return False
+    rows = frame.observations.get("ocr", [])
+    text = "".join("".join(r["text"].split()) for r in rows)
+    if re.search("设备|登录|登陆|账号|帐号|购买|支付|充值|维护|切换|更新|验证|封禁|异地", text):
+        return False
+    _require_retry(frame)
+    return idle_dialog(frame) or any(
+        re.fullmatch(r"(?:您已与服务器断开连接|与服务器断开连接|网络连接已断开|您已断开连接)[。！!]?",
+                     "".join(r["text"].split())) and r["confidence"] >= .93
+        and 305 <= r["bbox"][0] < r["bbox"][2] <= 975 and 320 <= r["bbox"][1] <= 380 for r in rows)
+
+
+class Device:
+    def __init__(self, store, task, path, stop, *, strict=False):
+        self.store, self.task, self.path, self.stop = store, task, Path(path), stop
+        self.wallet = Wallet(store, task)
+        self.folder = store.path.parent / "runs" / task
+        self.marker = Path.home() / ".autococ/single-pending.json"
+        self.strict = strict
+        self.session = None
+        self.reference = account_reference()
+        self.run = None
+
+    def log(self, event, **data):
+        self.store.log(self.task, event=event, run=self.run, **data)
+
+    def phase(self, text):
+        with self.store.change(self.task) as s:
+            if s["status"] == "running":
+                s["phase"] = text
+
+    def disconnect(self):
+        if self.session:
+            self.session.close()
+            self.session = None
+
+    def open(self, s):
+        self.disconnect()
+        check_maa()
+        if storage(self.folder) < 3 * 1024**3:
+            raise Refused("剩余空间不足 3 GiB")
+        if (self.path.parent / "reports/STOP").exists():
+            raise Refused("存在停止标记")
+        action = s["action"] or {}
+        recover = None
+        if self.marker.exists():
+            marker = json.loads(self.marker.read_bytes())
+            recover = marker["action"]
+            if (marker["run"] != action.get("run") or recover not in ("battle", "collect", "request")
+                    or recover != {"regular": "battle", "event": "battle"}.get(action.get("kind"), action.get("kind"))):
+                raise Refused("存在其他未决操作，保留原标记")
+        self.run = uuid4().hex
+        config = profile(self.path, self.folder, "train")
+        self.config = config
+        now = time.monotonic()
+        startup = Startup(config, Preferences(), self.stop, lambda e: self.phase(e["text"]), now, now+900)
+        self.startup = startup
+        if action.get("kind") == "close" and state(startup.command("info", "--vmindex", "1")) == "off":
+            return
+        adb = startup.connect()
+        directory = self.folder / self.run
+        if recover:
+            # Bind the owner to the original UUID without overwriting the original evidence.
+            directory /= action["run"]
+        session = connect(config, adb, SERIAL, directory, reference=self.reference, stop_event=self.stop,
+                          recover_action=recover)
+        self.session = session
+        session.agent_daily = True
+        session.desktop_allowance = self.wallet
+        session.collection_guard = session.pending
+        session.allow_free_overflow = False
+        session.startup_wait = startup.wait
+        session.recovery = Recovery(enabled=True)
+        session.boundary = "launch"
+        session.event = self._trace(session.event)
+        try:
+            self.restore(startup, action)
+            startup.confirm(session)
+        finally:
+            session.startup_wait = None
+        session.begin_task()
+        session.boundary = None
+        if s.get("gems") is not None and inventory(session.last_snapshot)["gems"] != s["gems"]:
+            raise Refused("宝石读数变化，挂起复核")
+        self.log("主村账号已确认", startup=startup.log.get("total_sec"))
+
+    def _trace(self, original):
+        def event(kind, **data):
+            original(kind, **data)
+            placed = (kind == "timeline_effect" and data["command"]["kind"] in ("deploy_troop", "deploy_hero")
+                      or kind == "event_line_verified")
+            if placed or kind in ("search_reserved", "battle_candidate", "timeline_command"):
+                if kind == "timeline_command" and data["command"]["kind"] == "select":
+                    return
+                with self.store.change(self.task) as s:
+                    action = s["action"]
+                    if placed:
+                        action["deployed"] = True
+                    elif kind == "search_reserved":
+                        action["reserved"] = True
+                        s["searches"] += 1
+                    elif kind == "battle_candidate":
+                        action["scouted"] = True
+                    else:
+                        action["attempted"] = True
+        return event
+
+    def restore(self, startup, action):
+        session = self.session
+        frame = session.observe("agent-stage")
+        scene = frame.scene
+        self.log("现场复核", scene=scene)
+        if scene == "account_in_use" or frame.observations.get("account_in_use"):
+            raise Refused("账号被其他设备占用")
+        if scene == "disconnected":
+            if not ordinary_disconnect(frame):
+                raise Refused("非普通断线，禁止重新载入")
+            again = session.observe("agent-reload-check")
+            if not ordinary_disconnect(again):
+                raise FlowError("断线画面已变化")
+            with self.store.change(self.task) as s:
+                if time.time() - s.get("last_reload", 0) < 90:
+                    raise FlowError("等待上一轮重连")
+                s["last_reload"] = time.time()
+            session.click(again, "retry")
+            self.log("已点击重新载入")
+            self.stop.wait(6)
+            raise FlowError("重连后重新绑定设备与账号")
+        if scene == "popup" and candidate(frame):
+            session.recovery.recover(session, frame)
+            return
+        if scene in ("unknown", "popup") and self.store.load(self.task)["retries"] >= 2:
+            from .planner import diagnose
+            suggestion = diagnose(self.wallet, scene, action.get("kind") in ("regular", "event"),
+                                   self.run, stop=self.stop)
+            self.log("受限恢复建议", suggestion=suggestion)
+            if suggestion == "pause":
+                raise Refused("无法确定当前弹窗，等待复核")
+            if suggestion == "wait":
+                raise FlowError("等待画面恢复")
+        if not action:
+            return
+        if scene in ("search", "training", "request", "clan_chat", "donation"):
+            session.boundary = None
+            return_to_village(session, initial_snapshot=frame)
+        if action["kind"] not in ("regular", "event") or session.pending.action != "battle":
+            return
+        if scene in ("enemy_village", "battle"):
+            # No replay, no surrender. Wait for the server to end the match.
+            self.phase("等待已有战斗结束")
+            frame = session.wait_for({"settlement", "village"}, timeout_sec=245,
+                                     label="agent-finish", purpose="settlement", poll_interval_sec=5)
+            startup.deadline = time.monotonic() + 75
+        if frame.scene == "settlement":
+            if frame.observations.get("battle_reward_claim"):
+                raise Refused("存在未核实的奖励，请复核")
+            session.click(frame, "return_home")
+            session.wait_for({"village"}, timeout_sec=45, label="agent-return")
+            self.log("从已确认结算回村")
+
+    def observe(self, s):
+        self.open(s)
+        session = self.session
+        plan = Plan(**s["plan"])
+        values = inventory(session.last_snapshot)
+        capacities = {}
+        if plan.stock and not s["queue"] and not s["action"] and not s.get("sealed"):
+            spec = TaskSpec("stock", "resources", strategy="edrag_hybrid", goal=plan.goal)
+            progress = read_progress(session, spec)
+            values = progress.values
+            capacities = {k: progress.target[k] for k in plan.full}
+        return values, capacities
+
+    def reconcile(self, s):
+        action = s["action"]
+        kind = action["kind"]
+        if not self.session:
+            return dict(confirmed=True)
+        values = inventory(self.session.last_snapshot)
+        if kind == "close":
+            raise Refused("关闭请求结果不明，禁止重复发送")
+        pending = self.session.pending
+        if pending.action:
+            if kind == "request":
+                raise Refused("求援已发出但未核实，禁止重放")
+            if values["gems"] != s["gems"]:
+                raise Refused("待核实宝石变化")
+            self.log("未决动作回村复核", token=action["id"], action=kind, inventory=values,
+                     deployed=action["deployed"], strict_accounting=False)
+            pending.confirm(pending.action)
+        if self.strict and kind in ("regular", "event") and action["deployed"]:
+            raise Refused("已复核回村，但本场严格核账未完成")
+        if kind == "ore_inventory" or kind == "train":
+            return None
+        if kind in ("regular", "event"):
+            return dict(ended=True, deployed=action["deployed"], recovered=True)
+        return dict(recovered=True, skipped=True)
+
+    def perform(self, kind, token, values):
+        session = self.session
+        session.pending.check()
+        session.check_device()
+        if kind == "close":
+            check_maa()
+            self.startup.deadline = time.monotonic() + 60
+            if state(self.startup.command("info", "--vmindex", "1")) != "ready":
+                raise Refused("实例状态已变化")
+            session.check_device()
+            self.startup.command("control", "-v", "1", "shutdown")
+            while state(self.startup.command("info", "--vmindex", "1")) != "off":
+                self.startup.wait()
+            return dict(confirmed=True)
+        config = profile(self.path, self.folder, kind)
+        session.config = config
+        runner = SingleRunner(config, None, SERIAL, stop_event=self.stop, recovery=kind != "event")
+        runner.balance = runner.initial = values
+        session.begin_task()
+        session.searches_left = session.battle_search_limit = 1
+        session.battle_id = token
+        session.progress_callback = self.phase
+        battle = kind in ("regular", "event")
+        result = runner._handler("battle" if battle else kind)(session)
+        m = result.metrics
+        d = m.get("deployment") or {}
+        row = dict(status=result.status, reason=result.reason[:240], ended=bool(m.get("rounds_completed")
+                   and m.get("returned_home")), deployed=bool(d.get("deployed_units") or d.get("heroes")),
+                   victory=m.get("victory"), strict_ok=bool(m.get("inventory_reconciled")),
+                   gold=m.get("confirmed_search_cost_gold"), stars=m.get("stars"),
+                   ores=(m.get("inventory") or {}).get("balances"), unavailable=kind == "event"
+                   and result.status == "limited" and not d.get("attempted_placements"))
+        self.log("工具回执", tool=kind, token=token, **row)
+        if session.pending.action or result.status == "failed" and not (battle and row["ended"]):
+            raise FlowError(result.reason)
+        if self.strict and battle and row["ended"] and not row["strict_ok"]:
+            raise Refused("开发严格核账失败")
+        return row
+
+    def compact(self):
+        # Only trim this adapter's completed run. Never traverse directories or old markers.
+        if not self.session or self.marker.exists():
+            return
+        directory = self.session.directory / "frames"
+        if not directory.resolve().is_relative_to(self.folder.resolve()) or directory.is_symlink():
+            return
+        files = sorted(directory.glob("*.png"))
+        for path in files[:-1]:
+            if not path.is_symlink() and re.fullmatch(r"\d{5}-[\w-]+\.png", path.name):
+                path.unlink()

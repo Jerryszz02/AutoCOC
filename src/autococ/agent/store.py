@@ -157,12 +157,18 @@ class Wallet:
         with self.store.transaction() as db:
             self._check(db, kind)
 
-    def reserve(self, kind, *, request_id=None):
+    def preflight(self, kind="battle"):
         self.check(kind)
         try:
             available = money(self.available("DEEPSEEK_API_KEY"))
         except Exception:
             raise BudgetError("无法确认服务商可用余额") from None
+        if available is None or available < maximum(kind):
+            raise BudgetError("服务商可用余额不足")
+        return available
+
+    def reserve(self, kind, *, request_id=None):
+        available = self.preflight(kind)
         key = request_id or uuid4().hex
         with self.store.transaction() as db:
             self._check(db, kind)
@@ -184,4 +190,3 @@ class Wallet:
             if type(p) is int and 0 < p <= INPUT and type(c) is int and 0 <= c <= OUTPUT[kind]:
                 db.execute("UPDATE charges SET prompt=?,completion=?,cost=? WHERE id=? AND cost IS NULL",
                            (p, c, 2*p + 8*c, key))
-

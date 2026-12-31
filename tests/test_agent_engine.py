@@ -1,0 +1,146 @@
+"""Fault injection, including all fourteen recorded v1 interruption causes (no original frames)."""
+from threading import Event
+from types import SimpleNamespace
+
+import pytest
+
+from autococ.agent.device import ordinary_disconnect
+from autococ.agent.engine import Engine
+from autococ.agent.goals import confirm, initial
+from autococ.agent.planner import validate
+from autococ.agent.store import Store, Wallet
+from autococ.errors import FlowError
+
+
+class FakeDevice:
+    run = "simulated"
+
+    def __init__(self, store, task, path, stop, **kwargs):
+        self.store, self.task = store, task
+        self.wallet = Wallet(store, task, available=lambda _: 10)
+        self.called = []
+        self.entered, self.go = Event(), Event()
+
+    def open(self, s):
+        self.called.append("open")
+
+    def observe(self, s):
+        self.open(s)
+        return dict(gold=9000, gems=10), {"gold": 10000}
+
+    def log(self, *a, **k):
+        pass
+
+    def perform(self, kind, token, values):
+        self.called.append(kind)
+        self.entered.set()
+        assert self.go.wait(10)
+        return dict(ended=True, deployed=True, victory=False)
+
+    def reconcile(self, s):
+        self.called.append("reconcile")
+        return dict(ended=True, recovered=True)
+
+    def compact(self):
+        pass
+
+    def disconnect(self):
+        pass
+
+
+@pytest.fixture
+def scenario(tmp_path, monkeypatch):
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    from contextlib import nullcontext
+    monkeypatch.setattr("autococ.agent.engine.performance_scope", nullcontext)
+    db = Store(tmp_path/"test.db", initialize=True)
+    task = db.create(initial())
+    confirm(db, task, 0, "plan", {"battles": 1})
+    return db, task, Engine(db, task, None, factory=FakeDevice)
+
+
+def test_single_owner_and_read_only_history(scenario):
+    db, t, e = scenario
+    e.start(1)
+    try:
+        assert e.device.entered.wait(3)
+        assert db.recent(t) and db.load(t)["status"] == "running"
+        with pytest.raises(FlowError):
+            Engine(db, t, None, factory=FakeDevice).start(2)
+        e.control("pause")
+        assert db.load(t)["status"] == "pausing"
+        e.device.go.set()
+        for _ in range(100):
+            if db.load(t)["status"] == "paused":
+                break
+            Event().wait(.02)
+        assert db.load(t)["status"] == "paused"
+        with pytest.raises(FlowError):
+            Engine(db, t, None, factory=FakeDevice).start(3)
+        e.control("resume")
+        e.thread.join(3)
+        assert db.load(t)["status"] == "done"
+        assert e.device.called.count("regular") == 1
+    finally:
+        e.stop.set()
+        e.wake.set()
+        e.device.go.set()
+
+
+def test_stop_never_resurrects(scenario):
+    db, t, e = scenario
+    e.start(1)
+    assert e.device.entered.wait(3)
+    e.control("stop")
+    e.device.go.set()
+    e.thread.join(3)
+    assert db.load(t)["status"] == "stopped"
+    with pytest.raises(FlowError):
+        Engine(db, t, None, factory=FakeDevice).start(3)
+    with pytest.raises(FlowError):
+        confirm(db, t, 3, "late", {"battles": 9})
+
+
+# Captured stop reason categories in chronological order. Simulate control flow only.
+@pytest.mark.parametrize("cause", [
+    "033026 convex hull", "035034 consumption", "064509 disconnected collect",
+    "065652 first deployment boundary", "073640 account HUD", "080705 disconnected scout",
+    "083234 disconnected battle", "085242 account HUD", "090416 disconnected battle",
+    "095846 disconnected home", "104721 inventory discrepancy", "110731 disconnected return",
+    "122249 disconnected settlement", "134716 missing card",
+])
+def test_v1_recovery(scenario, cause):
+    db, t, e = scenario
+    e.device = FakeDevice(db, t, None, e.stop)
+    with db.change(t) as s:
+        s.update(status="running", started=1)
+        if "home" not in cause and "HUD" not in cause:
+            s["action"] = dict(kind="collect" if "collect" in cause else "regular", id="old",
+                               deployed=any(k in cause for k in ("consumption", "settlement", "return",
+                                                                 "discrepancy", "battle")))
+    e.wake.set()
+    e.on_error(FlowError(cause))
+    before = db.load(t)
+    assert before["status"] == "running" and before["retries"] == 1
+    if before["action"]:
+        e.step(before)
+        assert db.load(t)["count"] == int(before["action"]["deployed"])
+        assert e.device.called == ["open", "reconcile"]
+    else:
+        assert e.device.called == []
+
+
+@pytest.mark.parametrize("reply", [
+    {"action": "tap", "x": 17}, {"action": "set", "plan": {"before": ["buy"]}},
+    {"action": "set", "plan": {"battles": True}}, {"action": "stop", "budget": None},
+    {"action": "edit", "plan": {"coordinates": [2, 4]}}, {"action": "append", "plan": {"battles": -1}},
+])
+def test_no_arbitrary_tools(reply):
+    with pytest.raises((ValueError, TypeError)):
+        validate(initial(), reply)
+
+
+@pytest.mark.parametrize("label", ["另一台设备", "重新登录", "购买", "充值", "切换账号", "更新"])
+def test_unsafe_reconnect(label):
+    frame = SimpleNamespace(scene="disconnected", confidence=1, observations={"ocr": [{"text": label}]})
+    assert not ordinary_disconnect(frame)

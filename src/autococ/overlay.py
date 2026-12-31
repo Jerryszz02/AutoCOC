@@ -169,8 +169,9 @@ class Recovery:
                 or min(session.deadline, session.task_deadline) - time.monotonic() < 28):
             raise FlowError("Exception advice disabled, unavailable or limited")
         session.check_device()
-        reserve(self.directory)
         allowance = getattr(session, "desktop_allowance", None)
+        if not hasattr(allowance, "settle"):
+            reserve(self.directory)
         if allowance is not None:
             entry["reservation"] = allowance.reserve("recovery")
         self.seen.add(title)
@@ -178,6 +179,8 @@ class Recovery:
         started = time.monotonic()
         try:
             reply = self.advise(session, key, image, stage)
+            if hasattr(allowance, "settle") and isinstance(reply, dict):
+                allowance.settle(entry["reservation"], reply.get("usage"))
             try:
                 action = parse(reply)
                 usage = reply.get("usage")
