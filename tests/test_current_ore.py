@@ -388,7 +388,7 @@ def test_idle_zoom_requires_both_signatures_and_rejects_duplicates(monkeypatch):
     assert not ore._match(image, "idle_roof")
 
 
-@pytest.mark.parametrize("view", ["midrange", "distant"])
+@pytest.mark.parametrize("view", ["midrange", "distant", "cold"])
 @pytest.mark.parametrize("landmark", ["roof", "chimney"])
 def test_post_battle_zoom_rejects_shifted_duplicate_or_changed_landmark(monkeypatch, view, landmark):
     family, specs = ore._VIEWS[view]
@@ -433,8 +433,21 @@ def test_level_eleven_pinned_return_labels_reject_other_pixel_changes():
     image[597, 559] = 255
     assert not ore._level_eleven_labels(image)
     image[597, 559] = 0
+    image[596, 557] = 255
+    assert ore._level_eleven_labels(image)
     image[599, 710] ^= 255
     assert not ore._level_eleven_labels(image)
+
+
+def test_anvil_requires_the_fixed_position_even_when_its_neighbour_wins():
+    scores = np.zeros((59, 494), np.float32)
+    scores[25, 311:313] = (.9578, .957)
+    assert ore._anvil_score(scores.copy()) == pytest.approx(.957)
+    for x, y, value in [(311, 25, .96), (312, 25, .954), (313, 25, .958),
+                        (312, 26, .958), (400, 25, .9)]:
+        altered = scores.copy()
+        altered[y, x] = value
+        assert ore._anvil_score(altered) is None
 
 
 def test_level_eleven_never_uses_the_upgrade_position_based_on_ocr_alone():

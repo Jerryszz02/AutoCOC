@@ -42,6 +42,10 @@ _IDLE = {
 _VIEWS = {
     "return": ("start", _RETURN),
     "idle": ("near", _IDLE),
+    "cold": ("near", {
+        "roof": ((724, 173), .821, 16, 3, 0xa7895670fcc78738f803c003c0703f808100b65dc3683c63c388ce1871c12c03ac1c80f0),
+        "chimney": ((729, 168), .805, 18.4, 5, 0x7f7f89f90267702f9d0fe1e3cc367e77cf1c2acaac11652348acc5862ce164931c19c9c8),
+    }),
     "midrange": ("reconnect", {
         "roof": ((724, 175), .84, 12, 3, 0xee19e861ff8e8c78f1078066c0702f818304a699c6743ce787001c18f3833813883d81f0),
         "chimney": ((729, 170), .82, 17, 6, 0xfffff99a29647f102bd3e7982cd767cf385c15d8b8c32454788e8e4863ccb65d33c998),
@@ -143,18 +147,32 @@ def _blacksmith_title(image, rows):
 
 
 def _level_eleven_labels(image):
-    # The translucent menu varies with the village behind it. The three
-    # verified views retain 108, 107 and 98 white pixels on Information.
+    # The translucent menu varies with the village behind it. The four
+    # verified views retain 108, 107, 98 and 99 white pixels on Information.
     # Require exact strokes, never just a pixel count or a fuzzy match.
     for left, right, expected in (
             (548, 593, {"3d3c740b7211f50f8ee5f6518381e14a9e93657fb0875952fe794066ea6c5325",
                         "960e8b47af7f2bac5a2c965b7b9dac0d34afdf6c723dad61347c96447b045ef7",
-                        "f2ad1f893ca2f7de3456d2f7abb05de64c3d8bf33ac2db9206d99c52284a39b6"}),
+                        "f2ad1f893ca2f7de3456d2f7abb05de64c3d8bf33ac2db9206d99c52284a39b6",
+                        "fde8284153ec8999c8da5fbd36f1e83c88c3dad581269466c81eae60650a41fc"}),
             (689, 731, {"ba6d9284381cef7829eed11e6532730f34aae73cd0c04d71a44895a0c98954a5"})):
         mask = cv2.inRange(image[585:611, left:right], (195, 195, 195), (255, 255, 255))
         if hashlib.sha256(mask).hexdigest() not in expected:
             return False
     return True
+
+
+def _anvil_score(scores):
+    # On a translucent cold-start menu the left neighbour can win by
+    # 0.001. Score the fixed position itself and never move the tap.
+    _, peak, _, (x, y) = cv2.minMaxLoc(scores)
+    px, py = 684 - 372, 527 - 502
+    pinned = float(scores[py, px])
+    if y != py or x not in (px - 1, px) or pinned < .955 or peak - pinned > .002:
+        return None
+    scores[py - 25:py + 26, px - 25:px + 26] = -1
+    if pinned - scores.max() >= .25:
+        return pinned
 
 
 def _level_eleven(image, rows):
@@ -174,12 +192,11 @@ def _level_eleven(image, rows):
         return None
     tile = read_template(_TEMPLATES / "ore_equipment_19_32_21.png")
     scores = cv2.matchTemplate(image[502:608, 372:917], tile, cv2.TM_CCOEFF_NORMED)
-    _, peak, _, (x, y) = cv2.minMaxLoc(scores)
-    if (x + 372, y + 502) != (684, 527) or peak < .955:
+    peak = _anvil_score(scores)
+    if peak is None:
         return None
-    scores[y - 25:y + 26, x - 25:x + 26] = -1
     actual = image[527:575, 684:736]
-    if (peak - scores.max() < .25 or cv2.absdiff(actual, tile).mean() > 9
+    if (cv2.absdiff(actual, tile).mean() > 9
             or (_gradient_signature(actual) ^ 0xfee01903702a022c00c00ac107e77f9e1b30c781980b2022872c5c25834331b7b9de4784
                 ).bit_count() > 3):
         return None
