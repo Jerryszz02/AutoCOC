@@ -388,9 +388,15 @@ class Device:
         self._trim(self.session.directory / "frames", failed)
         if reconciled and re.fullmatch("[a-f0-9]{32}", reconciled):
             self._trim(self.folder / reconciled / "frames", True)
+            # Each reconnect has its own parent, even across process restarts.
+            # Only retire its evidence after the exact original action cleared.
+            for attempt in self.folder.iterdir():
+                if (re.fullmatch("[a-f0-9]{32}", attempt.name) and attempt.is_dir()
+                        and attempt.resolve() == attempt):
+                    self._trim(attempt / reconciled / "frames", True)
 
     def _trim(self, directory, failed):
-        if (not directory.is_relative_to(self.folder) or directory.resolve() != directory
+        if (not directory.is_relative_to(self.folder) or not directory.is_dir() or directory.resolve() != directory
                 or self.marker.exists()):
             return
         files = sorted(p for p in directory.glob("*.png")

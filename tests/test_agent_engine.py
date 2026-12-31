@@ -253,6 +253,31 @@ def test_compact_only_current_and_confirmed_run(tmp_path):
     assert [len(list(p.iterdir())) for p in folders] == [7, 11, 2]
     assert all((p / "unrelated.png").exists() for p in folders)
 
+
+def test_compact_retains_unresolved_reconnects_and_unrelated_files(tmp_path):
+    from autococ.agent.device import Device
+
+    d = object.__new__(Device)
+    d.marker = tmp_path / "pending"
+    d.folder = tmp_path.resolve() / "task"
+    old, other, current = ("a" * 32, "b" * 32, "c" * 32)
+    d.session = SimpleNamespace(directory=d.folder / current / old)
+    cases = [("1" * 32, old), ("2" * 32, old), ("3" * 32, other), ("foreign", old)]
+    folders = [d.folder / attempt / target / "frames" for attempt, target in cases]
+    for folder in folders:
+        folder.mkdir(parents=True)
+        for i in range(35):
+            (folder / f"{i:05d}-desktop-ready.png").touch()
+        (folder / "reference.png").touch()
+    d.marker.touch()
+    d.compact(failed=True, reconciled=old)
+    assert all(len(list(p.iterdir())) == 36 for p in folders)
+    d.marker.unlink()
+    d.compact(failed=True, reconciled=old)
+    assert [len(list(p.iterdir())) for p in folders] == [7, 7, 36, 36]
+    assert all((p / "reference.png").exists() for p in folders)
+
+
 def test_unknown_scene_diagnosed_once_until_confirmed_home(scenario, monkeypatch):
     from autococ.agent import planner
     from autococ.agent.device import Device
