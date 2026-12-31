@@ -15,7 +15,7 @@ from ..overlay import Recovery, candidate, phase_end_notice
 from ..preflight import storage
 from ..recovery import RETRY_REGION, _require_retry
 from ..routine_config import GoalConfig, RoutineConfig, TaskSpec
-from ..single_round import SingleRunner, inventory, prepare_queue
+from ..single_round import PACKAGE, SingleRunner, inventory, prepare_queue
 from ..task_ledger import file_hash
 from ..task_plans import Preferences
 from ..task_startup import SERIAL, Startup, account_reference, check_maa, idle_dialog, state
@@ -66,6 +66,32 @@ def ordinary_disconnect(frame):
         re.fullmatch(r"(?:您已与服务器断开连接|与服务器断开连接|网络连接已断开|您已断开连接)[。！!]?",
                      "".join(r["text"].split())) and r["confidence"] >= .93
         and 305 <= r["bbox"][0] < r["bbox"][2] <= 975 and 320 <= r["bbox"][1] <= 380 for r in rows)
+
+
+def transient_load_failure(frame):
+    """One retry of a dropped connection during loading, never an account choice."""
+    o = frame.observations
+    if (frame.scene != "popup" or frame.confidence < .8 or o.get("account_in_use")
+            or tuple(o.get("source_resolution", ())) != (2560, 1440)):
+        return False
+    rows = o.get("ocr", [])
+    if any(re.search("设备|账号|帐号|切换|密码|验证|绑定|封禁|异地|更新|支付|购买|充值|维护|重新登录",
+                     "".join(r["text"].split())) for r in rows):
+        return False
+    dialog = [r for r in rows if r.get("bbox") and 265 <= r["bbox"][1] <= 465]
+    if len(dialog) != 3 or not any(r["text"] == "正在载入" and r["confidence"] >= .95
+                                   and 580 <= r["bbox"][1] <= 620 for r in rows):
+        return False
+    for label, y in (("登录失败", 294), ("请稍后重试。", 334), ("重试", 408)):
+        hit = [r for r in dialog if r["text"] == label and .97 <= r["confidence"] <= 1
+               and 316 <= r["bbox"][0] < r["bbox"][2] <= 450 and abs(r["bbox"][1] - y) <= 6]
+        if len(hit) != 1:
+            return False
+    buttons = o.get("buttons", [])
+    if len(buttons) != 1 or buttons[0].get("text") != "重试":
+        return False
+    _require_retry(frame)
+    return tuple(buttons[0]["bbox"]) == tuple(hit[0]["bbox"])
 
 
 class Device:
@@ -228,6 +254,8 @@ class Device:
         self.log("现场复核", scene=scene)
         if scene == "account_in_use" or frame.observations.get("account_in_use"):
             raise Refused("账号被其他设备占用")
+        if scene == "popup" and transient_load_failure(frame):
+            self.restart_frozen_load(frame)
         if scene == "disconnected":
             if not ordinary_disconnect(frame):
                 raise Refused("非普通断线，禁止重新载入")
@@ -284,6 +312,42 @@ class Device:
             session.click(frame, "return_home")
             session.wait_for({"village"}, timeout_sec=45, label="agent-return")
             self.log("从已确认结算回村")
+
+    def restart_frozen_load(self, first):
+        """One restart of the pinned game after a failed reload. Never tap a login screen."""
+        session = self.session
+        state = self.store.load(self.task)
+        if (state.get("frozen_restart") or state.get("gems") is None
+                or not 0 <= time.time() - state.get("last_reload", 0) <= 1800):
+            raise Refused("载入失败，无法确认重连状态")
+        if time.time() - state["last_reload"] < 90:
+            raise FlowError("等待上一轮重连")
+        seen = {first.observations.get("frame_id")}
+        for _ in range(2):
+            if self.stop.wait(3):
+                raise FlowError("已取消重启")
+            session.check_device()
+            frame = session.observe("agent-load-recheck")
+            uid = frame.observations.get("frame_id")
+            if (not uid or uid in seen or None in seen or not transient_load_failure(frame)
+                    or not frame.observations.get("repeated_pixels")):
+                raise FlowError("载入画面变化，重新核对")
+            seen.add(uid)
+        check_maa()
+        session.check_device()
+        if session.capture.serial != SERIAL or session.config.runtime.dry_run:
+            raise Refused("未核实目标实例")
+        with self.store.change(self.task) as s:
+            if (s["status"] != "running" or self.stop.is_set() or s.get("frozen_restart")
+                    or s.get("last_reload") != state.get("last_reload")):
+                raise FlowError("状态变化，取消重启")
+            s["frozen_restart"] = True
+        session.check_device()
+        with session.device_call("restart_frozen_game"):
+            session.capture.adb.run(["shell", "am", "force-stop", PACKAGE], serial=SERIAL, timeout_sec=6)
+        self.log("重启断线后载入卡住的游戏")
+        self.stop.wait(4)
+        raise Reloaded("重新核实游戏前台与账号")
 
     def dismiss_phase_end(self, first):
         session = self.session

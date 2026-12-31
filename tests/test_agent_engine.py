@@ -391,3 +391,53 @@ def test_network_disconnect_requires_the_exact_central_dialog(fault):
         rows.append(dict(text="确认支付"))
     frame = SimpleNamespace(scene="disconnected", confidence=.95, observations=dict(ocr=rows, buttons=[button]))
     assert ordinary_disconnect(frame) == (not fault)
+
+
+@pytest.mark.parametrize("fault", ["", "login_choice", "credentials", "active", "other", "stopped", "unverified",
+                                  "first_load", "different", "duplicate", "later"])
+def test_one_frozen_restart_after_verified_reload(scenario, monkeypatch, fault):
+    from unittest.mock import MagicMock
+    from autococ.agent import device
+
+    db, task, _ = scenario
+    d = object.__new__(device.Device)
+    d.store, d.task, d.session, d.stop, d.log = db, task, MagicMock(), Event(), MagicMock()
+    monkeypatch.setattr(d.stop, "wait", lambda _: False)
+    monkeypatch.setattr(device, "check_maa", lambda: None)
+    d.session.config.runtime.dry_run = False
+    d.session.capture.serial = "other" if fault == "other" else device.SERIAL
+    rows = [dict(text=label, confidence=.999, bbox=(330, y, 426, y+20)) for label, y in (
+        ("登录失败", 294), ("请稍后重试。", 334), ("重试", 408), ("正在载入", 590))]
+    if fault == "login_choice":
+        rows[2]["text"] = "切换账号"
+    if fault == "credentials":
+        rows.append(dict(text="密码", confidence=1, bbox=(320, 500, 420, 530)))
+    button = dict(name="retry", text="重试", point=[360, 418], bbox=list(rows[2]["bbox"]), confidence=.99)
+
+    def frame(uid):
+        return SimpleNamespace(scene="popup", confidence=.8, observations=dict(
+            frame_id=uid, source_resolution=[2560, 1440], repeated_pixels=fault != "active",
+            buttons=[button], ocr=rows))
+
+    with db.change(task) as s:
+        s.update(status="paused" if fault == "stopped" else "running", gems=None if fault == "unverified" else 12)
+        if fault != "first_load":
+            s["last_reload"] = device.time.time() - (1900 if fault == "later" else 100)
+    first, second, third = frame("a"), frame("b"), frame("c")
+    if fault == "different":
+        third.scene = "village"
+    if fault in ("login_choice", "credentials"):
+        assert not device.transient_load_failure(first)
+        return
+    assert device.transient_load_failure(first)
+    d.session.observe.side_effect = [second, second if fault == "duplicate" else third]
+    with pytest.raises(FlowError):
+        d.restart_frozen_load(first)
+    d.session.click.assert_not_called()
+    if fault:
+        d.session.capture.adb.run.assert_not_called()
+    else:
+        with pytest.raises(device.Refused):
+            d.restart_frozen_load(first)
+        d.session.capture.adb.run.assert_called_once_with(["shell", "am", "force-stop", device.PACKAGE],
+                                                         serial=device.SERIAL, timeout_sec=6)
