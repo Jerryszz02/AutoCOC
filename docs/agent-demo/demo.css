@@ -43,6 +43,14 @@ svg{width:1.28em;height:1.28em}
 #nav .current{background:#2b4266;color:#fff}
 #nav .current svg{color:#9ebfff}
 #nav svg:not(#logo svg){width:18px;height:18px}
+.history-title{display:flex;justify-content:space-between;align-items:center;gap:4px}
+.history-title span{font-size:11px;color:#a9bfe0;letter-spacing:0}
+#history small{margin-left:auto;font-size:11px;white-space:nowrap;color:#afc4e6}
+#history .current small{color:#deebff}
+#history button{gap:7px}
+#history button span{flex:1}
+.combined{border-top:1px solid var(--line);padding:10px 19px;background:var(--wash);font-size:13px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;color:#435c7a}
+.combined .ok{color:var(--green);font-weight:600}
 .nav-foot{border-top:1px solid #ffffff1c;padding:13px 0 20px;margin-top:16px;color:#b1c2dc}
 .nav-close,.menu,.side-button,.side-title,.backdrop{display:none}
 /* Conversation */

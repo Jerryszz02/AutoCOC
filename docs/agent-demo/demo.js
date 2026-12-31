@@ -51,6 +51,11 @@ function setHTML(id,content) {
 function agent(body) {
   return `<article class="agent">${avatar}<div class="reply"><div class="who">AutoCOC Agent</div>${body}</div></article>`;
 }
+function combinedView(p) {
+  if(p.mode!=='both')return '';
+  const stock=S.full(t,p),count=t.fights>=p.rounds;
+  return `<div class="combined"><span class="${stock?'ok':''}">${S.stockGoal(p)} · ${stock?'已达标':'未达标'}</span><span class="${count?'ok':''}">已打 ${t.fights} 场 · 至少 ${p.rounds} 场${count?' ✓':''}</span></div>`;
+}
 function planView() {
   const p=t.pending||t.plan,steps=S.steps(p);
   const index=steps.findIndex(step=>step[0]===t.stage);
@@ -62,7 +67,7 @@ function planView() {
     return `<li class="step ${done?'finished':active?'active':''}"><span class="index">${mark}</span><div><strong>${esc(name)}</strong><div class="detail">${esc(desc)}</div></div></li>`;
   }).join('');
   const footer=(t.phase==='ready'&&t.messages.at(-1)?.role!=='plan')||S.active(t)?'':t.phase==='ready'?`<div class="start-area">${button('start','开始任务','primary','play')}</div>`:`<div class="progress-note ${t.phase}">${icon(t.phase==='done'?'check':'pulse')}${esc(t.info)}</div>`;
-  return `<section class="plan" aria-label="任务计划"><div class="plan-head"><h2>${icon('plan')}任务计划</h2>${S.ended(t)?'':button('edit','编辑计划','text','edit')}</div><ol class="steps">${plan}</ol>${footer}</section>`;
+  return `<section class="plan" aria-label="任务计划"><div class="plan-head"><h2>${icon('plan')}任务计划</h2>${S.ended(t)?'':button('edit','编辑计划','text','edit')}</div><ol class="steps">${plan}</ol>${combinedView(p)}${footer}</section>`;
 }
 function resultView() {
   const lines=[`已完成 ${t.fights} 场战斗 · 用时 ${S.time(t.seconds)} · 估费 ${money(t.cost)}`,S.lines(t)];
@@ -109,7 +114,7 @@ function drawControls() {
     html=`<div class="summary" role="status"><button class="brief" data-do="jump" title="查看当前计划">${icon('plan')} 计划</button>　${esc(status)}</div>`;
     html+=budget?button('budget','调整预算','primary'):paused?button('resume','继续任务','primary','play'):button('pause',t.pausedAfter?'取消暂停':'暂停','ghost',t.pausedAfter?'play':'pause');
     html+=button('stop','停止','ghost stop','stop');
-    chips=['还差多少？','只补满黑油','改成打 5 场'];
+    chips=['还差多少？','再打 5 场','改成打 5 场','只补满黑油'];
   }else if(S.ended(t)) {
     html=`<div class="summary">已保留本次模拟记录</div>${button('repeat','再跑一次','ghost','reset')}${button('new','新建任务','primary','plus')}`;
   }else if(t.phase==='ready') {
@@ -126,10 +131,11 @@ function render(scroll=false) {
   $('title').textContent=title(t);
   $('phase').textContent=t.pausedAfter?'暂停中':S.phases[t.phase];
   $('phase').className=t.phase;
-  setHTML('history',tasks.map(a=>`<button data-do="history-${a.id}" class="${a===t?'current':''}" title="${esc(title(a))} · ${S.phases[a.phase]}">${icon('chat')}<span>${esc(title(a))}</span></button>`).join(''));
+  setHTML('history',tasks.map(a=>`<button data-do="history-${a.id}" class="${a===t?'current':''}" title="${esc(title(a))} · ${S.phases[a.phase]}">${icon('chat')}<span>${esc(title(a))}</span><small>${a===t?'当前':S.phases[a.phase]}</small></button>`).join(''));
   drawThread(scroll);drawSide();drawControls();
 }
 function selectTask(task) {
+  if(tasks.some(a=>a!==task&&S.active(a)))throw Error('已有运行中的任务');
   if(t)t.draft=input.value;
   t=task;
   input.value=t.draft;
@@ -141,16 +147,20 @@ function createTask() {
   tasks.unshift(a);selectTask(a);
 }
 function explain(p) {
+  if(p.mode==='both')return `同一场战斗同时算补库和场次。${S.stockGoal(p)}且总计至少打完 ${p.rounds} 场后结束。`;
   if(p.mode==='daily')return '我会按顺序完成主村操作，完成后汇报结果。';
   const end=p.mode==='rounds'?`完成 ${p.rounds} 场后停止`:(p.any?'任一目标满仓就停止':'选中的资源全部满仓就停止');
   return `已为你排好计划。每场回村后检查进度，${end}。`;
 }
 function savePlan(p,why='') {
-  const first=t.phase==='empty';
+  const first=t.phase==='empty', previous=t.pending||t.plan;
   if(!S.apply(t,p)) {S.say(t,'预算要大于零，且不能低于已经产生的估费。');return;}
   if(first)S.say(t,explain(p),'plan');
   else {
-    const ack=`${why||'计划已更新'} · ${S.title(p)}。${t.pending?'当前战斗先打完，回村后使用新目标。':t.phase==='ready'?'确认后点「开始任务」。':'已按新计划安排后续步骤。'}本次预算${money(p.budget)}。`;
+    const merged=p.mode==='both'&&(previous.mode!=='both'||p.rounds!==previous.rounds);
+    const ack=merged
+      ?`已合并到当前任务，${t.deploy?'本场回村后生效。':''}每场同时算补库和场次。\n${S.stockGoal(p)}且累计至少打完 ${p.rounds} 场才结束。已完成 ${t.fights} 场${t.deploy?'，正在打的这一场不算新追加的场数':''}。预算${money(p.budget)}。`
+      :`${why||'计划已更新'} · ${S.title(p)}。${t.pending?'当前战斗先打完，回村后使用新目标。':t.phase==='ready'?'确认后点「开始任务」。':'已按新计划安排后续步骤。'}本次预算${money(p.budget)}。`;
     if(t.phase==='ready') {
       for(const msg of t.messages)if(msg.role==='plan')msg.role='agent';
       S.say(t,ack,'plan');
@@ -166,7 +176,10 @@ function send(raw) {
   S.say(t,text,'user');
   if(r.error)S.say(t,r.error);
   else if(r.query) {
-    const remain=t.plan.mode==='rounds'?`还剩 ${Math.max(0,t.plan.rounds-t.fights)} 场。`:t.plan.mode==='stock'?t.plan.targets.map(i=>S.keys[i]+'还差 '+(S.caps[i]-t.stock[i]).toLocaleString('en-US')).join('，')+'。':'';
+    const p=t.pending||t.plan;
+    const countLeft=S.hasCount(p)?`场次目标${p.rounds>t.fights?'还差 '+(p.rounds-t.fights)+' 场':'已达成'}。`:'';
+    const stockLeft=S.hasStock(p)?(S.full(t,p)?'库存目标已达成。':p.targets.map(i=>S.keys[i]+'还差 '+(S.caps[i]-t.stock[i]).toLocaleString('en-US')).join('，')+'。'):'';
+    const remain=countLeft+stockLeft;
     S.say(t,`${S.lines(t)}。\n${t.phase==='empty'?'':remain}已完成 ${t.fights} 场，模拟估费 ${money(t.cost)}。`);
   } else if('limit' in r) {
     S.say(t,S.setBudget(t,r.limit)?'任务预算已设为'+money(r.limit)+'。你想做什么？':'请输入有效的预算金额。');
@@ -183,6 +196,7 @@ function closePanel(){
 }
 function modal(name,body,action='',label='',danger=false) {
   closePanel();
+  delete dialog.dataset.record;
   confirmAction=action;
   dialog.innerHTML=`<div class="dialog-head"><h2 id="modal-title">${esc(name)}</h2>${button('dismiss','','icon','x')}</div>${body}<div id="error" class="error" role="alert"></div>`+
     (action?`<div class="dialog-foot">${button('dismiss','取消')}${button('confirm',label,danger?'danger':'primary')}</div>`:'');
@@ -221,11 +235,11 @@ function editBudget() {
 }
 function editPlan(){
   const p=t.pending||t.plan;
-  const modes=[['stock','补满指定资源'],['rounds','按战斗场数'],['daily','仅主村操作']];
+  const modes=[['stock','补满指定资源'],['both','库存和场次都达标'],['rounds','按战斗场数'],['daily','仅主村操作']];
   modal('编辑任务计划',`<div class="row"><label for="mode">结束条件</label><select id="mode">${modes.map(([k,v])=>`<option value="${k}" ${k===p.mode?'selected':''}>${v}</option>`).join('')}</select></div>
     <div id="targets"><fieldset><legend>目标资源</legend>${S.keys.map((k,i)=>checkbox('res'+i,k,p.targets.includes(i))).join('')}</fieldset>
-    <div class="row">${checkbox('any','任一选中资源满仓就结束',p.any)}</div></div>
-    <div class="row" id="roundField"><label for="count">总战斗场数</label><input type="number" id="count" value="${p.rounds}" min="1" max="999"></div>
+    <div class="row">${checkbox('any','任一选中资源满仓即算库存达标',p.any)}</div></div>
+    <div class="row" id="roundField"><label id="count-label" for="count">总战斗场数</label><input type="number" id="count" value="${p.rounds}" min="1" max="999"></div>
     <div class="edit-box">
       <div class="row" id="giftRow">${checkbox('gift','活动赠兵优先，用完切换常规军队',p.gift)}</div>
       <div class="row">${checkbox('collect','收集主村资源',p.collect)}${checkbox('ask','免费求援',p.ask)}</div>
@@ -234,11 +248,11 @@ function editPlan(){
       <div id="intervalHint" class="detail">回村时重复已选的收集、求援和检查军队。设为 0 关闭。</div>
     </div>${budgetForm(p)}<p class="detail">${t.deploy?'本场打完后，新的目标才会生效。':'演示设置只影响本次模拟任务。'}</p>`,()=>{
       const q={...p,mode:$('mode').value,budget:readBudget()};
-      if(q.mode==='rounds'){
+      if(S.hasCount(q)){
         q.rounds=$('count').valueAsNumber;
         if(!Number.isInteger(q.rounds)||q.rounds<1||q.rounds>999)throw Error('场数需要是 1 到 999 之间的整数。');
       }
-      if(q.mode==='stock'){
+      if(S.hasStock(q)){
         q.targets=[0,1,2].filter(i=>checked('res'+i));q.any=checked('any');
         if(!q.targets.length)throw Error('请至少选择一种目标资源。');
       }
@@ -254,7 +268,8 @@ function editPlan(){
 function syncEdit() {
   syncBudget();
   const m=$('mode').value;
-  $('targets').hidden=m!=='stock';$('roundField').hidden=m!=='rounds';
+  $('targets').hidden=!S.hasStock({mode:m});$('roundField').hidden=!S.hasCount({mode:m});
+  $('count-label').textContent=m==='both'?'至少打满（累计场数）':'总战斗场数';
   $('giftRow').hidden=m==='daily';
   const hide=m==='daily'||!['collect','ask','army'].some(checked);
   $('intervalRow').hidden=hide;$('intervalHint').hidden=hide;
@@ -265,14 +280,21 @@ function showLog() {
 }
 function showHelp(){
   modal('先试试这四步',`<p><b>1　看计划</b><br>从常用方案开始，或在新任务里输入“打五场，再查矿石”。编辑计划后点「开始任务」。</p>
-  <p><b>2　改目标</b><br>发送“只补满黑油”或“改成打 5 场”。交战时先打完这一场。也可以用“还差多少”查进度。</p>
+  <p><b>2　追加或改目标</b><br>补库时说“再打五场”，会保留补库目标，从下一场起再打至少五场。说“改成打五场”会取消补库，改按累计五场结束。交战中先打完当前这一场。</p>
   <p><b>3　试恢复</b><br>到右侧「模拟异常」选择场景。断线会自行恢复，额度不足时可在预算设置里补充。窄屏点右上角面板图标。</p>
-  <p><b>4　看结果</b><br>随时查看「运行记录」。演示默认加速时间，可切换速度。打开弹窗时模拟暂时冻结。</p>
+  <p><b>4　看结果</b><br>随时查看「运行记录」。演示默认加速时间，可切换速度。查看历史任务只读，当前任务照常运行。其他弹窗打开时模拟暂时冻结。</p>
   <p class="detail">本页只理解示例附近的中文短句，所有游戏与模型行为均为本地模拟。每个新任务使用独立的初始库存。刷新页面会清空本次会话。</p>`);
 }
 function injectMenu() {
   const list=Object.entries(S.faults).map(([id,[n,d]])=>`<button data-do="fault-${id}"><span><b>${n}${id===t.queued?' · 待演练':''}</b><small>${d}</small></span>${icon('chevron')}</button>`).join('');
   modal('模拟异常',`<p>${['ready','paused'].includes(t.phase)?'选择一个场景，任务开始或继续时触发。再点一次可取消。':'选择后立即演练。模拟过程可在运行记录中查看。'}</p><div class="options">${list}</div>`);
+}
+function viewRecord(a) {
+  const rows=a.logs.slice().reverse().map(l=>`<li><time>${l.at}</time><span>${esc(l.text)}</span></li>`).join('');
+  modal('任务记录 · 只读',`<p><b>${esc(title(a))}</b> · ${S.phases[a.phase]}</p>
+    <p>${a.fights} 场 · ${S.time(a.seconds)} · 估费 ${money(a.cost)}<br>${S.lines(a)}</p>
+    <p class="detail">查看记录不会执行旧任务，也不会打断当前任务。</p><ol class="log">${rows}</ol>`);
+  dialog.dataset.record='true';
 }
 function scheduleNext(fn) {
   if(S.active(t)) {
@@ -310,7 +332,10 @@ function dispatch(act,el) {
   if(act.startsWith('preset-')){preset(+act.slice(7));return;}
   if(act.startsWith('history-')) {
     const a=tasks.find(x=>x.id===+act.slice(8));
-    if(a&&a!==t)scheduleNext(()=>selectTask(a));
+    if(a===t)showLog();
+    else if(a&&S.ended(a))viewRecord(a);
+    else if(a&&S.active(t))viewRecord(a);
+    else if(a)selectTask(a);
     return;
   }
   if(act.startsWith('fault-')){
@@ -321,7 +346,10 @@ function dispatch(act,el) {
     const raw=input.value;input.value='';$('input').dispatchEvent(new Event('input'));
     send(raw);if(!dialog.open)input.focus();return;
   }
-  if(act==='start'&&t.phase==='ready'){S.start(t);render(true);return;}
+  if(act==='start'&&t.phase==='ready'){
+    if(tasks.some(S.active)){toast('已有任务正在运行，请先返回当前任务。');return;}
+    S.start(t);render(true);return;
+  }
   if(act==='pause'&&['recover','running'].includes(t.phase)){S.pause(t);render();return;}
   if(act==='resume'&&t.phase==='paused'){S.resume(t);render();return;}
   if(act==='stop'&&S.active(t)){
@@ -353,7 +381,7 @@ dialog.addEventListener('click',e=>{
 let last=performance.now();
 function advance(){
   const now=performance.now();
-  if(dialog.open||!['running','recover'].includes(t.phase)){last=now;return;}
+  if((dialog.open&&!dialog.dataset.record)||!['running','recover'].includes(t.phase)){last=now;return;}
   if(now-last<1600/speed)return;
   last=now;
   const old=t.phase;

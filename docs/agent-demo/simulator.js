@@ -28,14 +28,21 @@ const SIM = (() => {
       seconds:0,fights:0,cost:0,maintenance:0,lastService:0,serviced:{},deploy:'',fault:null,
       recoveries:0,queued:'',pending:null,shortfall:false,pausedAfter:false,ores:false,info:'等待生成计划',draft:''};
   }
+  const hasStock=p=>p.mode==='stock'||p.mode==='both';
+  const hasCount=p=>p.mode==='rounds'||p.mode==='both';
+  function stockGoal(p) {
+    if(p.targets.length===3)return p.any?'任一仓满':'三仓全满';
+    return p.targets.map(i=>keys[i]).join(p.any?'或':'、')+'满仓';
+  }
   function title(p) {
+    if (p.mode==='both') return stockGoal(p)+' · 至少 '+p.rounds+' 场';
     if (p.mode==='rounds') return '战斗 '+p.rounds+' 场'+(p.ore?'与矿石盘点':'');
     if (p.mode==='daily') return [p.collect&&'收集资源',p.ask&&'免费求援',p.army&&'检查军队',p.ore&&'盘点矿石'].filter(Boolean).join('、')||'查看库存';
     const goal=p.targets.length===3?(p.any?'任一仓补满':'三仓补满'):p.targets.map(i=>keys[i]).join(p.any?'或':'、')+'补满';
     return goal+(p.interval?'与日常维护':'');
   }
-  const full = (t,p=t.plan) => p.mode==='stock' && p.targets[p.any?'some':'every'](i=>t.stock[i]>=caps[i]);
-  const met = t => t.plan.mode==='daily' || full(t) || (t.plan.mode==='rounds' && t.fights>=t.plan.rounds);
+  const full = (t,p=t.plan) => hasStock(p) && p.targets[p.any?'some':'every'](i=>t.stock[i]>=caps[i]);
+  const met = t => (!hasStock(t.plan)||full(t)) && (!hasCount(t.plan)||t.fights>=t.plan.rounds);
   const lines = t => keys.map((k,i)=>k+' '+pct(t,i)+'%').join(' · ');
   function log(t,s) {
     t.info=s;
@@ -47,12 +54,12 @@ const SIM = (() => {
     const chores = [p.collect&&'收集资源',p.ask&&'免费求援',p.army&&'检查军队'].filter(Boolean);
     if (chores.length) list.push(['chores',chores.join('、'),p.ask?'援军已满或仍在冷却时跳过求援':'只执行已选择的主村操作']);
     if (p.mode!=='daily') {
-      const name = p.mode==='rounds'?'完成 '+p.rounds+' 场战斗':'循环战斗，'+(p.targets.length===3?(p.any?'任一仓满即停':'补满三仓'):'补满'+p.targets.map(i=>keys[i]).join(p.any?'或':'、'));
+      const name = p.mode==='both'?stockGoal(p)+'且至少完成 '+p.rounds+' 场':p.mode==='rounds'?'完成 '+p.rounds+' 场战斗':'循环战斗，'+(p.targets.length===3?(p.any?'任一仓满即停':'补满三仓'):'补满'+p.targets.map(i=>keys[i]).join(p.any?'或':'、'));
       const style = p.gift?'赠兵优先，用完切换常规军队':'常规军队 · DeepSeek 战前选点';
       list.push(['battle',name,style+(p.interval?' · 每 '+p.interval+' 分钟回村维护':'')]);
     }
     if (p.ore) list.push(['ore','独立盘点矿石','查看铁匠铺中的三种矿石库存']);
-    list.push(['report','汇报任务结果',p.mode==='stock'?'回村核对目标库存，汇总战斗和费用':'汇总本次操作、用时和费用']);
+    list.push(['report','汇报任务结果',hasStock(p)?'回村核对目标库存，汇总战斗和费用':'汇总本次操作、用时和费用']);
     return list;
   }
   // A small grammar for review scenarios. Never treat this as model output or real input.
@@ -90,11 +97,11 @@ const SIM = (() => {
     const p=existing?{...(t.pending||t.plan)}:base();
     p.budget=t.plan.budget;
     let understood=false;
-    const rounds=s.match(/(?:打|战斗|改成|完成|刷|^)(?:个|共)?(\d+)(?:场|局)/);
+    const rounds=s.match(/(?:打|战斗|改成|完成|刷|至少|追加|再来|再加|^)(?:个|共|够|至少)?(\d+)(?:场|局)/);
     // Excluded resources and the game-gold spending policy are not stock goals.
     const goal=s.split(/[，,。；;]/).filter(c=>!/不用管|不用刷|不用补|不要管|无所谓|不需要|不考虑|忽略|不要(?:金币|圣水|黑油)|金币不限/.test(c)).join('，');
     const resources=keys.map((k,i)=>goal.includes(k)?i:-1).filter(i=>i>=0);
-    const all=/三(种资源|个仓|仓)|刷满(所有|全部)?资源|所有资源|资源(全|都)?满|任(一|意一?)仓/.test(goal)
+    const all=/三(种资源|个仓|仓)|刷满(所有|全部)?资源|所有资源|资源(全部|全|都)?(打|刷|补)?满|任(一|意一?)仓/.test(goal)
       || (!resources.length&&/全(部|都)刷满/.test(goal));
     const fill=all||(/满|补库|补|只刷|改成|只要/.test(goal)&&resources.length);
     const fees=s.match(/(?:预算|最多花|限额|费用|上限|花费)(?:改为|改成|调到|设为|设置为|到|为|是|给|最多)?[¥￥]?([-.\d]+)/)
@@ -105,13 +112,31 @@ const SIM = (() => {
     const noCap=!fees&&!/(?:不要|别|不用)(?:改成)?(?:无限|不限)/.test(s)
       && /(?:预算|费用|金额)(?:改成|改为|调到|设为)?(?:不限|不设上限|无上限)|不限(?:制)?(?:预算|费用|金额)|无限预算|^(?:改成|改为)?不限[。！!]*$/.test(s);
     const interval=s.match(/(\d+)分钟/);
-    if(rounds && fill) return {error:'这次按场数结束，还是按库存结束？演示每次支持一种战斗目标。'};
+    // New compatible goals share the current loop. An explicit replacement drops the previous objective.
+    const replace=/(?:改成|改为|换成)(?:打|刷|补|战斗|完成|\d+场)|只(?:要|用|需)?(?:打|刷|补|完成)|只要.+满|不(?:用|再)补库|取消补库|满了就行/.test(s);
+    const wasStock=existing&&hasStock(p);
+    const wasCount=existing&&hasCount(p);
+    if(rounds && (fill||wasStock) && /(?:最多|至多|上限)(?:打|为)?\d+场|先到|先达|满(?:了|仓)?(?:以后|之后|后|[，,。]?再打)|先刷满.*再打/.test(s)){
+      return {error:'这里可能有先后顺序或场数上限，计划未改。可选“补满三仓，至少打五场”或“改成打五场”。'};
+    }
     if(rounds) {
-      const additional=/再(?:打|刷)\d+(?:场|局)/.test(s)&&active(t);
-      p.mode='rounds'; p.rounds=Number(rounds[1])+(additional?t.fights+Number(!!t.deploy):0); understood=true;
-      if(!Number.isSafeInteger(p.rounds)||p.rounds<1||p.rounds>999) return {error:'演示支持 1 到 999 场，请重新指定。'};
-    } else if(fill) {
-      p.mode='stock'; p.targets=all?[0,1,2]:resources;p.any=/任一|任意|或/.test(goal);understood=true;
+      const extra=/再(?:打|刷|加)|追加|多打|加打|再来/.test(s);
+      const running=active(t);
+      const fromNext=running&&(extra||(wasStock&&!replace&&!/总共|一共|累计|至少|共打/.test(s)));
+      const confirmed=t.fights+Number(!!t.deploy);
+      const prior=extra&&wasCount?p.rounds:0;
+      const amount=Number(rounds[1]);
+      if(amount<1)return {error:'请指定至少一场战斗。'};
+      p.rounds=Math.max(prior,fromNext?confirmed:0)+amount;
+      if(!Number.isSafeInteger(p.rounds)||p.rounds>999) return {error:'演示支持 1 到 999 场，请重新指定。'};
+      p.mode=fill||(wasStock&&!replace)?'both':'rounds';
+      understood=true;
+    }
+    if(fill) {
+      p.mode=rounds||(wasCount&&!replace)?'both':'stock';
+      p.targets=all?[0,1,2]:resources;
+      p.any=/任一|任意|或/.test(goal);
+      understood=true;
     }
     const onlyDaily=!fill&&!rounds&&/只(?:做日常|收(?:集)?资源|查(?:看)?矿石|免费求援|检查军队)/.test(s);
     if(onlyDaily) Object.assign(p,{collect:false,ask:false,army:false,ore:false});
@@ -172,7 +197,7 @@ const SIM = (() => {
     if(deferred) t.pending=p;
     else activate(t,p);
     if(!active(t)){t.phase='ready';t.stage='verify';}
-    log(t,deferred?'目标已更新，本场回村后生效。':'计划已更新，预算'+money(p.budget)+'。');
+    log(t,(deferred?'本场回村后生效':'计划已更新')+' · '+title(p)+' · 预算'+money(p.budget)+'。');
     return true;
   }
   function spend(t,fee) {
@@ -307,5 +332,5 @@ const SIM = (() => {
     if(!met(t)){t.stage='battle';return;}
     t.phase='done';log(t,'任务已完成，已停止本轮。');
   }
-  return {keys,caps,presetTexts,labels,faults,phases,active,ended,money,time,pct,fresh,title,lines,log,say,steps,interpret,setBudget,apply,start,pause,resume,stop,inject,tick};
+  return {hasStock,hasCount,stockGoal,full,keys,caps,presetTexts,labels,faults,phases,active,ended,money,time,pct,fresh,title,lines,log,say,steps,interpret,setBudget,apply,start,pause,resume,stop,inject,tick};
 })();
