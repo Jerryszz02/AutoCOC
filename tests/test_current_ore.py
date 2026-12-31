@@ -427,6 +427,12 @@ def test_level_eleven_pinned_return_labels_reject_other_pixel_changes():
     image[603, 560] ^= 255
     assert not ore._level_eleven_labels(image)
     image[603, 560] ^= 255
+    image[597:603, 559] = 0
+    image[594, 563] = image[596, 557] = image[598, 585] = 0
+    assert ore._level_eleven_labels(image)
+    image[597, 559] = 255
+    assert not ore._level_eleven_labels(image)
+    image[597, 559] = 0
     image[599, 710] ^= 255
     assert not ore._level_eleven_labels(image)
 

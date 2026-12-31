@@ -143,11 +143,13 @@ def _blacksmith_title(image, rows):
 
 
 def _level_eleven_labels(image):
-    # The return zoom can remove one antialiased pixel at (11,18) on
-    # Information. Pin both observed masks, with no tolerance elsewhere.
+    # The translucent menu varies with the village behind it. The three
+    # verified views retain 108, 107 and 98 white pixels on Information.
+    # Require exact strokes, never just a pixel count or a fuzzy match.
     for left, right, expected in (
             (548, 593, {"3d3c740b7211f50f8ee5f6518381e14a9e93657fb0875952fe794066ea6c5325",
-                        "960e8b47af7f2bac5a2c965b7b9dac0d34afdf6c723dad61347c96447b045ef7"}),
+                        "960e8b47af7f2bac5a2c965b7b9dac0d34afdf6c723dad61347c96447b045ef7",
+                        "f2ad1f893ca2f7de3456d2f7abb05de64c3d8bf33ac2db9206d99c52284a39b6"}),
             (689, 731, {"ba6d9284381cef7829eed11e6532730f34aae73cd0c04d71a44895a0c98954a5"})):
         mask = cv2.inRange(image[585:611, left:right], (195, 195, 195), (255, 255, 255))
         if hashlib.sha256(mask).hexdigest() not in expected:
