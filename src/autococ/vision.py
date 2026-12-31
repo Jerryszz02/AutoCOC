@@ -2184,16 +2184,21 @@ class ScreenshotRecognizer:
                 "confidence": match.confidence, "template": str(template)}
 
     def _clipped_home_hud(self, path, texts, resolution):
-        """Missing gold and two trailing elixir groups on a downscaled full frame."""
+        """Missing or split gold and two trailing elixir groups on a downscaled frame."""
         def located(rows, name):
             return sorted((r for r in rows if r.bbox and self._in_observed_roi(r, RESOURCE_ROIS[name])
                            and r.confidence >= .9), key=lambda r: r.bbox[0])
 
         groups = located(texts, "elixir")
+        gold = located(texts, "gold")
         if (self.client_version != "19.32.21" or resolution != (2560, 1440)
-                or located(texts, "gold") or len(groups) != 2
+                or len(gold) not in (0, 2) or len(groups) != 2
                 or not all(.95 <= r.confidence <= 1 and re.fullmatch("[0-9]{3}", r.text) for r in groups)
                 or not 1115 <= groups[0].bbox[0] <= 1135 or not 1205 <= groups[1].bbox[2] <= 1225):
+            return None
+        if gold and (not all(.95 <= r.confidence <= 1 and re.fullmatch("[0-9 ]+", r.text) for r in gold)
+                     or abs(gold[0].bbox[1] - gold[1].bbox[1]) > 6
+                     or not -10 <= gold[1].bbox[0] - gold[0].bbox[2] <= 16):
             return None
         suffix = "".join(r.text for r in groups)
         regions = [(1950, 0, 2560, 550), (1970, 0, 2560, 510)]
@@ -2206,6 +2211,8 @@ class ScreenshotRecognizer:
             pairs.append(anchors)
         first, second = pairs
         if any(first[k]["value"] != second[k]["value"] for k in RESOURCE_NAMES):
+            return None
+        if gold and "".join(r.text.replace(" ", "") for r in gold) != str(first["gold"]["value"]):
             return None
         elixir = str(first["elixir"]["value"])
         if len(elixir) != 8 or not elixir.endswith(suffix):
