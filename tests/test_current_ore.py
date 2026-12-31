@@ -388,6 +388,25 @@ def test_idle_zoom_requires_both_signatures_and_rejects_duplicates(monkeypatch):
     assert not ore._match(image, "idle_roof")
 
 
+@pytest.mark.parametrize("view", ["midrange", "distant"])
+@pytest.mark.parametrize("landmark", ["roof", "chimney"])
+def test_post_battle_zoom_rejects_shifted_duplicate_or_changed_landmark(monkeypatch, view, landmark):
+    family, specs = ore._VIEWS[view]
+    (x, y), _, _, distance, signature = specs[landmark]
+    image = np.zeros((720, 1280, 3), np.uint8)
+    part = tile(f"{family}_{landmark}")
+    h, w = part.shape[:2]
+    image[y:y+h, x:x+w] = part
+    name = f"{view}_{landmark}"
+    monkeypatch.setattr(ore, "_gradient_signature", lambda _: signature ^ ((1 << (distance + 1)) - 1))
+    assert not ore._match(image, name)
+    monkeypatch.setattr(ore, "_gradient_signature", lambda _: signature)
+    assert ore._match(image, name)
+    assert not ore._match(np.roll(image, 1, axis=1), name)
+    image[300:300+h, 480:480+w] = part
+    assert not ore._match(image, name)
+
+
 def test_level_eleven_never_uses_the_upgrade_position_based_on_ocr_alone():
     rows = [dict(text="铁匠铺（11级）", bbox=[546, 457, 719, 502], confidence=.95),
             dict(text="信息", bbox=[552, 584, 592, 612], confidence=1),

@@ -37,11 +37,28 @@ _IDLE = {
 }
 
 
+# Additional stable post-battle crops. Entry order is template family,
+# then exact location, minimum score, maximum deviation, bit errors, signature.
+_VIEWS = {
+    "return": ("start", _RETURN),
+    "idle": ("near", _IDLE),
+    "midrange": ("reconnect", {
+        "roof": ((724, 175), .84, 12, 3, 0xee19e861ff8e8c78f1078066c0702f818304a699c6743ce787001c18f3833813883d81f0),
+        "chimney": ((729, 170), .82, 17, 6, 0xfffff99a29647f102bd3e7982cd767cf385c15d8b8c32454788e8e4863ccb65d33c998),
+    }),
+    "distant": ("far", {
+        "roof": ((720, 181), .85, 12, 2, 0xa799f471fe8e8638f803c007c0782c100100a6d5c6783ce78388cc1871c12c03ac1d80f1),
+        "chimney": ((725, 176), .83, 15, 4, 0xffdff11269745f181fd1c69c74ffe7cf385c85d833c364546c8e8e4ce345963c39c9d9),
+    }),
+}
+
+
 def _match(image, name, area=(300, 115, 1000, 470)):
     scale, _, landmark = name.partition("_")
-    variant = {"return": _RETURN, "idle": _IDLE}.get(scale, {}).get(landmark)
+    family, variants = _VIEWS.get(scale, (None, {}))
+    variant = variants.get(landmark)
     if variant:
-        name = ("start_" if scale == "return" else "near_") + landmark
+        name = family + "_" + landmark
     tile = read_template(_TEMPLATES / f"ore_{name}_19_32_21.png")
     left, top, right, bottom = area
     if name.endswith("_roof"):
@@ -75,7 +92,7 @@ def _roof(image, observations):
            {"信息", "装备", "确认", "购买", "取消", "是否", "花费", "升级"} for r in rows):
         return None
     candidates = []
-    for scale in ("far", "near", "start", "reconnect", "defense", "return", "idle"):
+    for scale in ("far", "near", "start", "reconnect", "defense", *_VIEWS):
         roof = _match(image, scale + "_roof")
         if not roof:
             continue
