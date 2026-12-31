@@ -2185,15 +2185,18 @@ class ScreenshotRecognizer:
                 "bbox": list(box), "point": [(box[0] + box[2]) // 2, (box[1] + box[3]) // 2],
                 "confidence": match.confidence, "template": str(template)}
 
+    def _upright_hud_rows(self, path, region, resolution):
+        # Only the fixed HUD is known to be upright. Preserve rotation detection
+        # for the rest of the screen and the interface of custom OCR providers.
+        opts = {"upright": True} if isinstance(self.provider, RapidOCRProvider) else {}
+        return [self._baseline_result(r, resolution) for r in self.provider.recognize(path, region, **opts)]
+
     def _rotated_zero_hud(self, path, texts, resolution):
         """A full bar can make the OCR orientation classifier rotate the zeroes."""
         if self.client_version != "19.32.21" or resolution != (2560, 1440):
             return None
         region = (1970, 0, 2560, 510)
-        # Only the fixed HUD is known to be upright. Preserve rotation detection
-        # for the rest of the screen and the interface of custom OCR providers.
-        opts = {"upright": True} if isinstance(self.provider, RapidOCRProvider) else {}
-        rows = [self._baseline_result(r, resolution) for r in self.provider.recognize(path, region, **opts)]
+        rows = self._upright_hud_rows(path, region, resolution)
         anchors = _current_home_full_ocr_resources(rows, path, resolution, None)
         read = getattr(self.provider, "recognize_line", None)
         if not anchors or not callable(read):
@@ -2253,7 +2256,7 @@ class ScreenshotRecognizer:
         regions = [(1920, 0, 2560, 470), (1970, 0, 2560, 510)]
         pairs = []
         for region in regions:
-            rows = [self._baseline_result(r, resolution) for r in self.provider.recognize(path, region)]
+            rows = self._upright_hud_rows(path, region, resolution)
             # A partly clipped gem label must agree with both the full-frame
             # digits and an independent, complete fixed line. Never infer a gem count.
             gems = located(texts, "gems")
@@ -2339,7 +2342,7 @@ class ScreenshotRecognizer:
             return None
         for region in ((1950, 0, 2560, 550), (1970, 0, 2560, 510)):
             regions.append(list(region))
-            rows = [self._baseline_result(row, resolution) for row in self.provider.recognize(path, region)]
+            rows = self._upright_hud_rows(path, region, resolution)
             for name, roi in RESOURCE_ROIS.items():
                 located = [row for row in rows if row.bbox and self._in_observed_roi(row, roi)
                            and .9 <= row.confidence <= 1]

@@ -9,6 +9,23 @@ from autococ.ocr import OCRText
 from autococ.vision import ScreenshotRecognizer
 
 
+def test_only_hud_crop_disables_rotation_classification(tmp_path):
+    from types import SimpleNamespace
+    from autococ.ocr import RapidOCRProvider
+
+    path = tmp_path / "hud.png"
+    cv2.imencode(".png", np.zeros((1440, 2560, 3), np.uint8))[1].tofile(str(path))
+    provider = RapidOCRProvider.__new__(RapidOCRProvider)
+    provider._engine = Mock(return_value=SimpleNamespace(txts=None))
+    reader = ScreenshotRecognizer(provider=provider)
+    reader._upright_hud_rows(path, (1970, 0, 2560, 510), (2560, 1440))
+    provider.recognize(path)
+    assert [c.kwargs for c in provider._engine.call_args_list] == [
+        dict(use_det=True, use_cls=False, use_rec=True),
+        dict(use_det=True, use_cls=True, use_rec=True),
+    ]
+
+
 @pytest.mark.parametrize("masked,confidence,expected", [
     ("324 892", .999, True), ("324 892", .92, False), ("324-892", .999, False),
     ("3244892", .999, False), ("324 893", .999, False),
