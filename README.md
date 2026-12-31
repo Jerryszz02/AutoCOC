@@ -1,4 +1,8 @@
-# AutoCOC 1.0.0
+# AutoCOC
+
+**Agent 开发版**　双击 [启动AutoCOC-Agent.cmd](启动AutoCOC-Agent.cmd) 打开新桌面。支持自然语言和手动计划、任务预算、按回村目标连续战斗与恢复。发送对话可能收费，保存计划后需另行确认实机执行。见 [操作说明](docs/agent.md) 和 [开发与验收计划](docs/phase2.md)。
+
+## 第一版 1.0.0
 
 Windows 上的部落冲突日常任务助手。双击 [启动AutoCOC.cmd](启动AutoCOC.cmd) 打开任务窗口。窗口沿用本机配置的运行模式，只在点击开始后执行。首次打开默认选中「打一场」，只启用自动战斗。
 
