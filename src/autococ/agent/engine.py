@@ -128,6 +128,8 @@ class Engine:
             delay = backoff(s["retries"]) if status == "running" else 0
             if isinstance(exc, Reloaded):
                 delay = 2  # The new binding must be checked promptly. Repeated taps have a separate cooldown.
+            if s.get("load_check") and not s.get("restart_retry") and delay:
+                delay = max(delay, int(s["load_check"]["at"] + 95 - time.time()))
             s.update(phase=message + (f" · {delay} 秒后复查" if delay else ""),
                      status=status, retry_at=time.time()+delay if delay else None)
             if "昵称区域" in message and s["retries"] >= 3:

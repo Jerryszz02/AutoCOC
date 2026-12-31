@@ -441,3 +441,55 @@ def test_one_frozen_restart_after_verified_reload(scenario, monkeypatch, fault):
             d.restart_frozen_load(first)
         d.session.capture.adb.run.assert_called_once_with(["shell", "am", "force-stop", device.PACKAGE],
                                                          serial=device.SERIAL, timeout_sec=6)
+
+
+@pytest.mark.parametrize("fault", ["", "other_pid", "old_frame", "changed", "same_run", "too_soon", "expired",
+                                   "repeated", "stopped", "account", "second_restart"])
+def test_post_restart_network_recheck_requires_two_fresh_sessions(scenario, monkeypatch, fault):
+    from unittest.mock import MagicMock
+    from autococ.agent import device
+
+    db, task, _ = scenario
+    d = object.__new__(device.Device)
+    d.store, d.task, d.session, d.stop, d.log = db, task, MagicMock(), Event(), MagicMock()
+    d.run = "first"
+    monkeypatch.setattr(d.stop, "wait", lambda _: False)
+    monkeypatch.setattr(device, "check_maa", lambda: None)
+    d.session.config.runtime.dry_run = False
+    d.session.capture.serial = device.SERIAL
+    d.session.capture.adb.run.return_value.stdout = "123"
+    with db.change(task) as s:
+        s.update(status="running", gems=10, frozen_restart=True, frozen_frame="original",
+                 last_reload=device.time.time() - 200)
+    rows = [dict(text=label, confidence=.999, bbox=(330, y, 426, y+20)) for label, y in (
+        ("登录失败", 294), ("请稍后重试。", 334), ("重试", 408), ("正在载入", 590))]
+    button = dict(name="retry", text="重试", point=[360, 418], bbox=list(rows[2]["bbox"]), confidence=.99)
+    frame = SimpleNamespace(scene="popup", confidence=.8, observations=dict(
+        frame_id="a", source_resolution=[2560, 1440], buttons=[button], ocr=rows))
+    with pytest.raises(FlowError, match="等待独立复查"):
+        d.restart_frozen_load(frame)
+    d.session.click.assert_not_called()
+    with db.change(task) as s:
+        s["load_check"]["at"] -= {"too_soon": 5, "expired": 700}.get(fault, 100)
+        if fault == "stopped":
+            s["status"] = "stopped"
+        if fault == "second_restart":
+            s["restart_retry"] = dict(at=1)
+    d.run = "first" if fault == "same_run" else "second"
+    frame.observations.update(frame_id="a" if fault == "old_frame" else "b", repeated_pixels=fault == "repeated")
+    if fault == "changed":
+        rows[0]["text"] = "其他提示"
+    if fault == "other_pid":
+        d.session.capture.adb.run.return_value.stdout = "987"
+    if fault == "account":
+        rows[1]["text"] = "账号验证"
+    with pytest.raises(FlowError):
+        d.restart_frozen_load(frame)
+    if fault:
+        d.session.click.assert_not_called()
+    else:
+        frame.observations["frame_id"] = "c"
+        with pytest.raises(device.Refused):
+            d.restart_frozen_load(frame)
+        d.session.click.assert_called_once_with(frame, "retry", region=device.RETRY_REGION)
+    d.session.tap.assert_not_called()

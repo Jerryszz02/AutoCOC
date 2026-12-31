@@ -314,14 +314,17 @@ class Device:
             self.log("从已确认结算回村")
 
     def restart_frozen_load(self, first):
-        """One restart of the pinned game after a failed reload. Never tap a login screen."""
+        """Restart at most once. A persistent network prompt needs a separate timed check."""
         session = self.session
         state = self.store.load(self.task)
-        if (state.get("frozen_restart") or state.get("gems") is None
+        if (state.get("gems") is None
                 or not 0 <= time.time() - state.get("last_reload", 0) <= 1800):
             raise Refused("载入失败，无法确认重连状态")
         if time.time() - state["last_reload"] < 90:
             raise FlowError("等待上一轮重连")
+        if state.get("frozen_restart"):
+            self.retry_after_restart(first, state)
+            return
         seen = {first.observations.get("frame_id")}
         for _ in range(2):
             if self.stop.wait(3):
@@ -342,12 +345,46 @@ class Device:
                     or s.get("last_reload") != state.get("last_reload")):
                 raise FlowError("状态变化，取消重启")
             s["frozen_restart"] = True
+            s["frozen_frame"] = first.observations["frame_id"]
         session.check_device()
         with session.device_call("restart_frozen_game"):
             session.capture.adb.run(["shell", "am", "force-stop", PACKAGE], serial=SERIAL, timeout_sec=6)
         self.log("重启断线后载入卡住的游戏")
         self.stop.wait(4)
         raise Reloaded("重新核实游戏前台与账号")
+
+    def retry_after_restart(self, frame, state):
+        """Verify the same transient dialog in two separately bound checks minutes apart."""
+        session = self.session
+        previous = state.get("load_check")
+        uid = frame.observations.get("frame_id")
+        if (not uid or state.get("frozen_frame") == uid or state.get("restart_retry") or not transient_load_failure(frame)
+                or frame.observations.get("repeated_pixels") or session.capture.serial != SERIAL
+                or session.config.runtime.dry_run):
+            raise Refused("载入重试已用尽或当前提示无法核实")
+        check_maa()
+        session.check_device()
+        pid = session.capture.adb.run(["shell", "pidof", PACKAGE], serial=SERIAL, timeout_sec=5).stdout.strip()
+        if not pid.isdecimal():
+            raise Refused("无法唯一核实游戏进程")
+        with self.store.change(self.task) as s:
+            if (s["status"] != "running" or self.stop.is_set() or s.get("restart_retry")
+                    or state["last_reload"] != s.get("last_reload") or previous != s.get("load_check")):
+                raise Refused("重试前任务状态已改变")
+            if not previous:
+                s["load_check"] = dict(at=time.time(), pid=pid, frame=uid, run=self.run)
+            elif (previous["pid"] != pid or previous["frame"] == uid or previous["run"] == self.run
+                  or not 90 <= time.time() - previous["at"] <= 600):
+                raise Refused("载入等待期间进程或现场已改变")
+            else:
+                s["restart_retry"] = dict(at=time.time(), pid=pid, frame=uid, run=self.run)
+        if not previous:
+            raise FlowError("网络载入未恢复，等待独立复查")
+        session.check_device()
+        session.click(frame, "retry", region=RETRY_REGION)
+        self.log("重启后复核载入错误并重试")
+        self.stop.wait(6)
+        raise Reloaded("等待服务器重试后重新核实游戏")
 
     def dismiss_phase_end(self, first):
         session = self.session
