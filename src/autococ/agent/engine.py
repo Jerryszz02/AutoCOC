@@ -164,6 +164,10 @@ class Engine:
                 return
             if values["gems"] != s.setdefault("gems", values["gems"]):
                 raise Refused("宝石变化，停止输入")
+            if s.get("last_reload", 0) > s.get("observed", 0):
+                # This is the first verified home after a disconnect. A new
+                # maintenance action must not inherit a five-minute network delay.
+                s.update(retries=0, retry_at=None)
             s.update(inventory=values, last_home=values, capacities=capacities, observed=now)
             kind = pick(s, now)
             if kind == "done":

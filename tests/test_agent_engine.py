@@ -589,6 +589,19 @@ def test_scheduled_network_review_has_its_own_delay_without_resetting_failure_ba
     assert db.load(task)["retries"] == 15
 
 
+@pytest.mark.parametrize("observed,expected", [(100, 0), (300, 11)])
+def test_home_after_network_loss_resets_only_that_incidents_backoff(scenario, observed, expected):
+    db, task, e = scenario
+    e.device = FakeDevice(db, task, None, e.stop)
+    e.device.go.set()
+    with db.change(task) as s:
+        s.update(status="running", started=1, last_reload=200, observed=observed, retries=11, issues=16, count=1)
+    e.step(db.load(task))
+    s = db.load(task)
+    assert s["retries"] == expected and s["issues"] == 16
+    assert s["status"] == "done" and s["last_reload"] == 200
+
+
 @pytest.mark.parametrize("fault", ["", "no_timeout", "other_pid", "too_soon", "paused", "account", "buttons",
                                    "new_frame", "non_repeat", "first_launch", "duplicate", "changed_image"])
 def test_stalled_bar_after_game_timeout_only_restarts_a_verified_process_once(scenario, monkeypatch, fault):
