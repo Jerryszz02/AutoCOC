@@ -779,3 +779,11 @@ def test_balance_clipped_gem_digit_requires_original_pixels_and_two_new_homes(mo
                 assert len(seen) == 3
     assert session.action_count == 0 and session.searches_left == (1 if task == "battle" else 2)
     assert session.pending.path.exists() == (case == "lost_pending" or task == "battle" and case != "clipped")
+
+def test_agent_needs_two_new_home_frames_after_ocr_gap(tmp_path, monkeypatch):
+    rig = Rig(monkeypatch, tmp_path, "village")
+    rig.session.agent_daily = True
+    rig.scenes = ["village", "unknown", "village", "village"]
+    rig.execute()
+    assert len(rig.frames) == 4 and not rig.commands
+    assert rig.runner.log["verified"]

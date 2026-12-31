@@ -2226,6 +2226,23 @@ class ScreenshotRecognizer:
             anchors = _current_home_full_ocr_resources(
                 rows, path, resolution, getattr(self.provider, "recognize_line", None))
             if not anchors:
+                # A weak row must still match two high-confidence native reads.
+                # Keep its original box in the captured OCR, and use only the
+                # independently located, complete line for the extra anchor.
+                verified = rows.copy()
+                for key, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272)):
+                    found = located(rows, key)
+                    if len(found) != 1 or found[0].confidence >= .95:
+                        continue
+                    native = self._native_amount(path, center, 2440, hud=True)
+                    if (not native or not .95 <= native[0].confidence <= 1
+                            or parse_resource_number(found[0].text) != parse_resource_number(native[0].text)
+                            or native[1].get("digit_count") != len(native[0].text)
+                            or len(native[1].get("native_reads", [])) != 2):
+                        return None
+                    verified[verified.index(found[0])] = native[0]
+                anchors = _current_home_full_ocr_resources(verified, path, resolution, None)
+            if not anchors:
                 return None
             pairs.append(anchors)
         first, second = sorted(pairs, key=lambda p: sum("line_verification" in a for a in p.values()))

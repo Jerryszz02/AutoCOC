@@ -377,7 +377,11 @@ class Startup:
                     self.step("主村已确认")
                     return
                 first = (frame.screenshot_path, values)
-            elif frame.scene in ("unknown", "loading", "starting") and first is None:
+            elif (frame.scene in ("unknown", "loading", "starting")
+                  and (first is None or getattr(session, "agent_daily", False) is True)):
+                # A partial HUD breaks the pair. Retry from scratch within the
+                # original startup deadline. Never use the first reading across a gap.
+                first = None
                 text = "".join(row.get("text", "") for row in frame.observations.get("ocr", ()))
                 text = text.replace("正在登录", "")
                 for word in ("登录", "更新", "支付", "购买", "切换账号", "重新加载", "重试"):
