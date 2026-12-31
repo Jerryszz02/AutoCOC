@@ -2201,10 +2201,18 @@ class ScreenshotRecognizer:
             key: sorted((r for r in texts if r.bbox and r.confidence >= .9 and self._in_observed_roi(r, roi)),
                         key=lambda r: r.bbox[0]) for key, roi in RESOURCE_ROIS.items()
         }
+        # A full gold bar can be read upside down while the elixir line is split.
+        # Do not infer the leading gold digits from that reversed label.
+        gold = [r for r in texts if r.bbox and .8 <= r.confidence <= 1
+                and self._in_observed_roi(r, RESOURCE_ROIS["gold"])]
+        rotated = (len(gold) == 1 and re.fullmatch("0{6}[0-9A-Z]{2}", gold[0].text.replace(" ", ""))
+                   and len(fragments["elixir"]) >= 2)
+        if rotated:
+            del fragments["gold"]
         if (len(fragments["gems"]) != 1 or not any(len(group) >= 2 for group in fragments.values())
                 or any(not 1 <= len(group) <= 3 for group in fragments.values())):
             return None
-        regions = [(1950, 0, 2560, 550), (1920, 0, 2560, 470)]
+        regions = [(1950, 0, 2560, 550), (1990, 0, 2560, 460) if rotated else (1920, 0, 2560, 470)]
         anchors = None
         for region in regions:
             rows = self._upright_hud_rows(path, region, resolution)
@@ -2232,6 +2240,14 @@ class ScreenshotRecognizer:
                     return None
         fixed = tuple(v * 2 for v in RESOURCE_ROIS["gems"])
         read = getattr(self.provider, "recognize_line", None)
+        if rotated:
+            box = tuple(v * 2 for v in RESOURCE_ROIS["gold"])
+            check = read(path, box) if callable(read) else None
+            value = anchors["gold"]["value"]
+            if (not re.fullmatch("[1-9][0-9]0{6}", str(value)) or not isinstance(check, list)
+                    or len(check) != 1 or check[0].bbox != box or not .98 <= check[0].confidence <= 1
+                    or parse_resource_number(check[0].text) != value):
+                return None
         gem = read(path, fixed) if callable(read) else None
         if (not isinstance(gem, list) or len(gem) != 1 or gem[0].bbox != fixed
                 or not .98 <= gem[0].confidence <= 1 or parse_resource_number(gem[0].text) != anchors["gems"]["value"]):

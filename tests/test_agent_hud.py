@@ -238,3 +238,31 @@ def test_fragmented_rows_need_joint_proof(tmp_path, fault):
         assert [x["value"] for x in proof[0].values()] == list(map(int, values))
     else:
         assert proof is None
+
+@pytest.mark.parametrize("fault", ["", "wrong_gold", "not_full", "weak", "wrong_prefix", "stray", "weak_gem"])
+def test_split_elixir_with_an_upside_down_full_gold_label(tmp_path, fault):
+    from dataclasses import replace
+    from autococ.home_evidence import RESOURCE_ROIS
+
+    provider = Mock()
+    reader = ScreenshotRecognizer(provider=provider)
+    reader.client_version = "19.32.21"
+    values = ["32000001" if fault == "not_full" else "32000000", "32854895", "451427", "1419"]
+    rows = [OCRText(x, .99, box) for x, box in zip(values, RESOURCE_ROIS.values())]
+    crop = [replace(r, bbox=tuple(v * 2 for v in r.bbox)) for r in rows]
+    full = [OCRText("000 00023", .88, (1080, 24, 1220, 54)),
+            OCRText("33" if fault == "wrong_prefix" else "32", .99, (1094, 76, 1121, 98)),
+            OCRText("854 895", .98, (1121, 74, 1220, 100)), *rows[2:]]
+    if fault == "stray":
+        full.append(replace(rows[0], text="123"))
+    provider.recognize.side_effect = [crop, crop]
+    provider.recognize_line.side_effect = [
+        [replace(crop[0], text="31000000" if fault == "wrong_gold" else values[0],
+                 confidence=.96 if fault == "weak" else .99)],
+        [replace(crop[-1], confidence=.87 if fault == "weak_gem" else .99)]]
+    reader._native_amount = Mock(side_effect=[
+        (r, dict(digit_count=len(r.text), native_reads=[1, 2])) for r in rows[:3]])
+    proof = reader._fragmented_home_hud(tmp_path / "test.png", full, (2560, 1440))
+    assert bool(proof) == (not fault)
+    if proof:
+        assert [x["value"] for x in proof[0].values()] == list(map(int, values))
