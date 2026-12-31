@@ -124,7 +124,7 @@ function render(data){
   if(p){
     body+=agent('<p>'+esc(s.action?'当前步骤结束后复核最新目标。':s.phase)+'</p>'+planView(p,!locked&&!s.sealed,s));
     if(done(s)){
-      const ores=s.ores?'\n矿石库存 '+Object.values(s.ores).join(' / '):'';
+      const ores=s.ores?'\n矿石库存 '+['闪亮 '+s.ores.shiny,'辉光 '+s.ores.glowy,'星辉 '+s.ores.starry].join(' / '):'';
       const summary=s.phase+'\n完成 '+s.count+' 场 · 胜 '+s.wins+' 场 · 搜敌预留 '+s.searches+' 次\n周期维护 '+s.maintenance+' 次 · 估费 '+money(bill.cost)+ores;
       body+=agent('<div class="result">'+esc(summary)+'</div>');
     }

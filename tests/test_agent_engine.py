@@ -144,3 +144,47 @@ def test_no_arbitrary_tools(reply):
 def test_unsafe_reconnect(label):
     frame = SimpleNamespace(scene="disconnected", confidence=1, observations={"ocr": [{"text": label}]})
     assert not ordinary_disconnect(frame)
+
+
+def test_ore_after_battle_cannot_search(tmp_path, monkeypatch):
+    from autococ.agent import device
+    from autococ.agent.device import Device
+    from autococ.task_ledger import file_hash
+
+    cfg = tmp_path / "fixture"
+    cfg.write_bytes(b"local fixture")
+    sim = object.__new__(Device)
+    sim.strict = True
+    sim.reference = sim.path = cfg
+    sim.binding = [device.SERIAL, file_hash(cfg), file_hash(cfg)]
+    sim.stop, sim.folder = Event(), tmp_path
+    sim.log = lambda *args, **kwargs: None
+    sim.session = SimpleNamespace(check_device=lambda: None, begin_task=lambda: None,
+                                  pending=SimpleNamespace(check=lambda: None, action=None))
+
+    def ore(session):
+        assert session.searches_left == session.battle_search_limit == 0
+        return SimpleNamespace(status="succeeded", reason="stable", metrics={
+            "inventory": {"ores": {"shiny": {"amount": 75}, "glowy": {"amount": 22}, "starry": {"amount": 0}}}
+        })
+
+    monkeypatch.setattr(device, "profile", lambda *args: None)
+    monkeypatch.setattr(device, "SingleRunner", lambda *args, **kw: SimpleNamespace(_handler=lambda name: ore))
+    result = sim.perform("ore_inventory", "one", {})
+    assert result["ores"] == {"shiny": 75, "glowy": 22, "starry": 0}
+
+
+def test_sealed_ore_retry_after_stock_goal(scenario):
+    from autococ.agent.goals import begin, finish, pick
+
+    db, t, _ = scenario
+    confirm(db, t, 1, "change", dict(full=["gold"], ore=True, close=True))
+    s = db.load(t)
+    s.update(started=0, status="running", inventory=dict(gold=10000), capacities=dict(gold=10000))
+    assert pick(s, 2) == "ore_inventory"
+    token = begin(s, "ore_inventory")
+    s.update(inventory=None, capacities={})
+    finish(s, token, dict(ores={"shiny": 5}))
+    assert pick(s, 50) == "close"
+    finish(s, begin(s, "close"), {})
+    assert pick(s, 60) == "done"

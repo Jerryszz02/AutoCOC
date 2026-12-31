@@ -286,10 +286,10 @@ class Device:
         runner = SingleRunner(config, None, SERIAL, stop_event=self.stop, recovery=kind != "event")
         runner.balance = runner.initial = values
         session.begin_task()
-        session.searches_left = session.battle_search_limit = 1
+        battle = kind in ("regular", "event")
+        session.searches_left = session.battle_search_limit = int(battle)
         session.battle_id = token
         session.progress_callback = self.phase
-        battle = kind in ("regular", "event")
         result = runner._handler("battle" if battle else kind)(session)
         m = result.metrics
         d = m.get("deployment") or {}
@@ -297,7 +297,8 @@ class Device:
                    and m.get("returned_home")), deployed=bool(d.get("deployed_units") or d.get("heroes")),
                    victory=m.get("victory"), strict_ok=bool(m.get("inventory_reconciled")),
                    gold=m.get("confirmed_search_cost_gold"), stars=m.get("stars"),
-                   ores=(m.get("inventory") or {}).get("balances"), unavailable=kind == "event"
+                   ores={k: v["amount"] for k, v in ((m.get("inventory") or {}).get("ores") or {}).items()},
+                   unavailable=kind == "event"
                    and result.status == "limited" and not d.get("attempted_placements"))
         self.log("工具回执", tool=kind, token=token, **row)
         if session.pending.action or result.status == "failed" and not (battle and row["ended"]):
