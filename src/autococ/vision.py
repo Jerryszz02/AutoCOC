@@ -2300,16 +2300,27 @@ class ScreenshotRecognizer:
             return None
         for name in ("dark_elixir", "gems"):
             full = located(texts, name)
-            if not full and name == "dark_elixir" and len(gold) == 1 and len(groups) == 3:
+            if not full and name == "dark_elixir" and len(groups) == 3:
                 # A split elixir row may suppress detection of the next row.
                 # Require two strong complete detections plus a fixed line,
                 # in addition to the two glyph-counted reads below.
                 fixed = tuple(v * 2 for v in RESOURCE_ROIS[name])
                 read = getattr(self.provider, "recognize_line", None)
+                if not gold:
+                    # An upside-down string of zeros can also hide the gold
+                    # label. Require an independent complete upright line.
+                    box = tuple(v * 2 for v in RESOURCE_ROIS["gold"])
+                    check = read(path, box) if callable(read) else None
+                    if (not re.fullmatch("[1-9][0-9]0{6}", str(first["gold"]["value"]))
+                            or not isinstance(check, list) or len(check) != 1 or check[0].bbox != box
+                            or not .98 <= check[0].confidence <= 1
+                            or parse_resource_number(check[0].text) != first["gold"]["value"]):
+                        return None
                 check = read(path, fixed) if callable(read) else None
                 if (any(p[name]["ocr"]["confidence"] < .95 for p in pairs)
                         or not isinstance(check, list) or len(check) != 1 or check[0].bbox != fixed
-                        or not .9 <= check[0].confidence <= 1 or parse_resource_number(check[0].text) != first[name]["value"]):
+                        or not .9 <= check[0].confidence <= 1
+                        or parse_resource_number(check[0].text) != first[name]["value"]):
                     return None
                 continue
             if len(full) != 1 or parse_resource_number(full[0].text) != first[name]["value"]:
