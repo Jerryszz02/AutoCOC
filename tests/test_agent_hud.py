@@ -60,7 +60,8 @@ def test_weak_full_screen_number_cannot_replace_missing_native_proof(tmp_path):
 
 
 @pytest.mark.parametrize("fault", ["", "split", "three_groups", "bad_split", "partial", "conflict",
-                                  "other_gold", "wrong_gems", "weak", "missing"])
+                                  "other_gold", "wrong_gems", "weak", "missing", "missing_dark",
+                                  "dark_conflict", "dark_box", "dark_low"])
 def test_clipped_gold_and_elixir_require_two_complete_crops_and_digit_proof(tmp_path, fault):
     from autococ.home_evidence import RESOURCE_ROIS
     provider = Mock()
@@ -72,6 +73,13 @@ def test_clipped_gold_and_elixir_require_two_complete_crops_and_digit_proof(tmp_
     initial = [OCRText("382", .99, (1125, 74, 1172, 100)), OCRText("658", .99, (1169, 74, 1219, 100)),
                *rows[2:]]
     other = crop.copy()
+    if "dark" in fault:
+        initial.remove(rows[2])
+        initial.extend([OCRText("29 811 239", .98, (1088, 24, 1221, 54)),
+                        OCRText("27", 1, (1091, 74, 1124, 100))])
+        provider.recognize_line.return_value = [
+            OCRText("410909" if fault == "dark_conflict" else "410908", .89 if fault == "dark_low" else .94,
+                    rows[2].bbox if fault == "dark_box" else crop[2].bbox)]
     if fault == "three_groups":
         initial.extend([OCRText("29 811 239", .94, (1088, 24, 1221, 54)),
                         OCRText("27", 1, (1091, 74, 1124, 100))])
@@ -95,7 +103,7 @@ def test_clipped_gold_and_elixir_require_two_complete_crops_and_digit_proof(tmp_
                                                         native_reads=[] if fault == "missing" else [1, 2]))
                                               for r in rows[:3]])
     checked = reader._clipped_home_hud(tmp_path / "hud.png", initial, (2560, 1440))
-    if fault not in ("", "split", "three_groups"):
+    if fault not in ("", "split", "three_groups", "missing_dark"):
         assert checked is None
     else:
         assert checked[0]["elixir"]["value"] == 27382658 and len(checked[2]) == 2

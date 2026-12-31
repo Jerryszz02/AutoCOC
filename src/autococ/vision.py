@@ -2300,6 +2300,18 @@ class ScreenshotRecognizer:
             return None
         for name in ("dark_elixir", "gems"):
             full = located(texts, name)
+            if not full and name == "dark_elixir" and len(gold) == 1 and len(groups) == 3:
+                # A split elixir row may suppress detection of the next row.
+                # Require two strong complete detections plus a fixed line,
+                # in addition to the two glyph-counted reads below.
+                fixed = tuple(v * 2 for v in RESOURCE_ROIS[name])
+                read = getattr(self.provider, "recognize_line", None)
+                check = read(path, fixed) if callable(read) else None
+                if (any(p[name]["ocr"]["confidence"] < .95 for p in pairs)
+                        or not isinstance(check, list) or len(check) != 1 or check[0].bbox != fixed
+                        or not .9 <= check[0].confidence <= 1 or parse_resource_number(check[0].text) != first[name]["value"]):
+                    return None
+                continue
             if len(full) != 1 or parse_resource_number(full[0].text) != first[name]["value"]:
                 return None
         for name, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272)):
