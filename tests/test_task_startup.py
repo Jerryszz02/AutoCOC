@@ -106,6 +106,47 @@ class Rig:
         self.tasks += 1
 
 
+@pytest.mark.parametrize("count", [1, 2])
+def test_stale_adb_server_state_is_not_a_running_guest(tmp_path, monkeypatch, count):
+    import subprocess
+    from autococ.errors import AdbError
+
+    rig = Rig(monkeypatch, tmp_path, "village")
+    original = rig.run
+    reads = []
+    def query(args, *a, **kw):
+        if "getprop" in args and len(reads) < count:
+            reads.append(args)
+            raise AdbError("timeout") from subprocess.TimeoutExpired(["adb"], 5)
+        return original(args, *a, **kw)
+    monkeypatch.setattr(rig, "run", query)
+    if count == 1:
+        rig.execute()
+        assert rig.tasks == 1
+    else:
+        with pytest.raises(FlowError, match="Android 连续无响应"):
+            rig.execute()
+        assert not rig.tasks
+    assert not rig.commands and len(reads) == count
+
+
+def test_startup_waits_for_shutdown_then_launches_once(tmp_path, monkeypatch):
+    rig = Rig(monkeypatch, tmp_path, "off")
+    command = rig.command
+    first = [True]
+    def staged(*args):
+        if first:
+            first.clear()
+            return dict(index=1, error_code=0, is_process_started=True, is_android_started=False,
+                        player_state="stopping")
+        return command(*args)
+    monkeypatch.setattr(rig.runner, "command", staged)
+    monkeypatch.setattr(boot, "check_maa", Mock())
+    rig.execute()
+    assert rig.runner.log["initial"] == "stopping"
+    assert rig.commands == ["emulator", "game"]
+
+
 @pytest.mark.parametrize("fault", ["settings", "path", "home", "system", "changed", "off", "valid"])
 def test_only_preinstalled_lawnchair_home(tmp_path, monkeypatch, fault):
     rig = Rig(monkeypatch, tmp_path, "ready", emu=False, game=fault != "off")

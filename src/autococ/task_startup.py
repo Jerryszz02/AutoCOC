@@ -11,7 +11,7 @@ import time
 
 from .adb import ADBClient
 from .device import parse_display_targets
-from .errors import FlowError, StopRequested
+from .errors import AdbError, FlowError, StopRequested
 from .mumu import verify_instance
 from .single_round import PACKAGE, inventory
 from .task_plans import save_json
@@ -80,6 +80,8 @@ def state(info):
         raise FlowError("MuMu 实例状态不明")
     if not running:
         return "off"
+    if info.get("player_state") == "stopping":
+        return "stopping"
     if not android:
         return "booting"
     if f"{info.get('adb_host_ip')}:{info.get('adb_port')}" != SERIAL:
@@ -251,6 +253,12 @@ class Startup:
         self.step("查询 MuMu 1")
         status = state(self.command("info", "--vmindex", "1"))
         self.log["initial"] = status
+        if status == "stopping":
+            self.step("等待 MuMu 1 完成关机")
+            while status == "stopping":
+                self.wait()
+                status = state(self.command("info", "--vmindex", "1"))
+            check_maa()
         if status == "off":
             if not self.pref.emulator:
                 raise FlowError("模拟器未运行，自动启动模拟器已关闭")
@@ -269,10 +277,22 @@ class Startup:
             return adb.run(["shell", *args], serial=SERIAL, timeout_sec=self.left(), check=False).stdout
 
         connected = False
+        stalled = False
         while True:
             online = adb.run(["get-state"], serial=SERIAL, timeout_sec=self.left(), check=False)
             if online.returncode == 0 and online.stdout.strip() == "device":
-                if query("getprop", "sys.boot_completed").strip() == "1":
+                try:
+                    booted = query("getprop", "sys.boot_completed").strip() == "1"
+                except AdbError as exc:
+                    if not isinstance(exc.__cause__, subprocess.TimeoutExpired):
+                        raise
+                    if stalled:
+                        raise FlowError("MuMu 1 的 ADB 在线，但 Android 连续无响应") from None
+                    self.step("ADB 在线，重新检查 Android 是否响应")
+                    stalled = True
+                    self.wait()
+                    continue
+                if booted:
                     break
             elif not connected:
                 adb.connect(SERIAL, timeout_sec=self.left())

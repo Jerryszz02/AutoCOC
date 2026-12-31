@@ -183,7 +183,13 @@ class Device:
         now = time.monotonic()
         startup = Startup(config, Preferences(), self.stop, lambda e: self.phase(e["text"]), now, now+900)
         self.startup = startup
-        if action.get("kind") == "close" and state(startup.command("info", "--vmindex", "1")) == "off":
+        if action.get("kind") == "close":
+            # Never open a fresh game or reissue shutdown to check a prior close.
+            status = state(startup.command("info", "--vmindex", "1"))
+            if status == "stopping":
+                raise FlowError("等待 MuMu 1 完成关机")
+            if status != "off":
+                raise Refused("关闭请求结果不明，禁止重复发送")
             return
         adb = startup.connect()
         directory = self.folder / self.run

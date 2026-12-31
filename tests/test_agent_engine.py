@@ -100,6 +100,29 @@ def test_balance_failure_never_opens_search_or_reserves(scenario, monkeypatch, f
         assert e.device.called == ["open", "open", "regular"]
 
 
+@pytest.mark.parametrize("state", ["off", "ready", "booting", "stopping"])
+def test_interrupted_close_never_starts_or_closes_again(tmp_path, monkeypatch, state):
+    from unittest.mock import Mock
+    from autococ.agent import device
+
+    d = Mock(path=tmp_path/"config", marker=tmp_path/"marker", binding=[device.SERIAL, "hash", "hash"])
+    startup = Mock()
+    monkeypatch.setattr(device, "Startup", lambda *a: startup)
+    monkeypatch.setattr(device, "state", lambda _: state)
+    monkeypatch.setattr(device, "storage", lambda _: 5 * 1024**3)
+    monkeypatch.setattr(device, "file_hash", lambda _: "hash")
+    monkeypatch.setattr(device, "check_maa", lambda: None)
+    monkeypatch.setattr(device, "profile", lambda *a: None)
+    s = dict(action=dict(kind="close"))
+    if state == "off":
+        device.Device.open(d, s)
+    else:
+        with pytest.raises(FlowError, match="等待" if state == "stopping" else "禁止重复发送"):
+            device.Device.open(d, s)
+    startup.command.assert_called_once_with("info", "--vmindex", "1")
+    startup.connect.assert_not_called()
+
+
 def test_single_owner_and_read_only_history(scenario):
     db, t, e = scenario
     e.start(1)
