@@ -103,6 +103,42 @@ def flow(tmp_path, session, *states):
     return receipt
 
 
+@pytest.mark.parametrize("steps", [[4, 3, 2, 1], [4, 3, 2], [4, 3, 2, 1, "continue"],
+                                  [4, 2, 1], [4, 3, 2, 1, 1], []])
+def test_interrupted_bonus_checks_original_order_and_never_repeats(tmp_path, session, steps):
+    from contextlib import nullcontext
+    from autococ.agent.device import Device
+
+    device = Mock(folder=tmp_path, session=session)
+    action = dict(run="a"*32, id="one", deployed=True, sent=True, kind="regular")
+    state = dict(status="running", action=action.copy())
+    device.store.change.side_effect = lambda *args: nullcontext(state)
+    device.stop.is_set.return_value = False
+    session.pending._check_owner = Mock()
+    session.directory = tmp_path/"recovery"/action["run"]
+    session.event = Device._trace(device, Mock())
+    folder = tmp_path/action["run"]
+    folder.mkdir()
+    events = [dict(kind="star_bonus_action", run=action["run"], battle_id="one",
+                   proof=dict(stage="strike", remaining=i) if type(i) is int else dict(stage=i))
+              for i in steps]
+    (folder/"events.jsonl").write_text("".join(json.dumps(row)+"\n" for row in events))
+    frames = [snapshot(tmp_path / f"{i}.png", scene)
+              for i, scene in enumerate(("stored", "stored", "home", "home"))]
+    session.observe.side_effect = frames[1:]
+    if steps == [4, 3, 2, 1]:
+        Device.resume_bonus(device, frames[0], action)
+        session.tap.assert_called_once()
+        assert state["action"]["bonus_step"] == "continue"
+        with pytest.raises(FlowError):
+            Device.resume_bonus(device, frames[0], state["action"])
+        session.tap.assert_called_once()
+    else:
+        with pytest.raises(FlowError):
+            Device.resume_bonus(device, frames[0], action)
+        session.tap.assert_not_called()
+
+
 def test_claim_needs_five_stars_and_all_free_receipt_anchors(tmp_path):
     path = tmp_path / "receipt.png"
     rows = make_claim(path, 4)

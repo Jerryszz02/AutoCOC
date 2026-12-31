@@ -262,6 +262,19 @@ class Device:
 
     def _trace(self, original):
         def event(kind, **data):
+            if kind == "star_bonus_action":
+                from ..star_bonus import bonus_step, follows
+                step = bonus_step(data["proof"])
+                self.session.check_device()
+                self.session.pending._check_owner("battle")
+                with self.store.change(self.task) as s:
+                    a = s["action"]
+                    if (not a or not a.get("sent") or a["kind"] not in ("regular", "event")
+                            or a["run"] != self.session.directory.name or self.stop.is_set()
+                            or s["status"] not in ("running", "pausing")
+                            or not follows(a.get("bonus_step"), step)):
+                        raise Refused("胜利之星进度变化，禁止重复输入")
+                    a["bonus_step"] = step
             original(kind, **data)
             placed = (kind == "timeline_effect" and data["command"]["kind"] in ("deploy_troop", "deploy_hero")
                       or kind == "event_line_verified")
@@ -339,6 +352,9 @@ class Device:
             return_to_village(session, initial_snapshot=frame)
         if action["kind"] not in ("regular", "event") or session.pending.action != "battle":
             return
+        if scene == "battle_reward":
+            self.resume_bonus(frame, action)
+            return
         if scene in ("enemy_village", "battle"):
             # No replay, no surrender. Wait for the server to end the match.
             self.phase("等待已有战斗结束")
@@ -351,6 +367,44 @@ class Device:
             session.click(frame, "return_home")
             session.wait_for({"village"}, timeout_sec=45, label="agent-return")
             self.log("从已确认结算回村")
+
+    def resume_bonus(self, frame, action):
+        from ..star_bonus import _current, bonus_step, finish_star_bonus, follows
+        session = self.session
+        session.pending._check_owner("battle")
+        if (not action.get("deployed") or not action.get("sent") or session.directory.name != action["run"]
+                or not re.fullmatch("[a-f0-9]{32}", action["run"])):
+            raise Refused("奖励缺少已实投的战斗记录")
+        step = bonus_step(_current(session, frame))
+        previous = action.get("bonus_step")
+        if previous is None:
+            # Older interrupted battles journalled attempted steps before input.
+            # Replay evidence only. Never infer the last step from the current UI.
+            path = self.folder / action["run"] / "events.jsonl"
+            if not path.is_file() or path.resolve() != path:
+                raise Refused("缺少原战斗步骤记录")
+            with path.open("rb") as stream:
+                for line in stream:
+                    event = json.loads(line)
+                    if event["kind"] != "star_bonus_action":
+                        continue
+                    stage = bonus_step(event["proof"])
+                    if (event["run"] != action["run"] or event["battle_id"] != action["id"]
+                            or not follows(previous, stage)):
+                        raise Refused("胜利之星记录与战斗不符")
+                    previous = stage
+            if previous is not None:
+                with self.store.change(self.task) as s:
+                    if s["action"] != action or s["status"] != "running":
+                        raise FlowError("战斗进度已变化")
+                    s["action"]["bonus_step"] = previous
+        if not follows(previous, step):
+            raise Refused("胜利之星步骤未前进，禁止重放")
+        receipt = {}
+        session.battle_id = action["id"]
+        session.live_timeline = True
+        finish_star_bonus(session, frame, [], receipt, previous=previous)
+        self.log("胜利之星回村复核", previous=previous, steps=len(receipt["actions"]))
 
     def dismiss_storage_detail(self, first):
         """A previously opened storage panel must never supply village balances."""
