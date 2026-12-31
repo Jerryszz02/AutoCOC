@@ -75,8 +75,10 @@ def transient_load_failure(frame):
             or tuple(o.get("source_resolution", ())) != (2560, 1440)):
         return False
     rows = o.get("ocr", [])
+    # "切换目标" appears in the Inferno Tower hint below the loading bar.
     if any(re.search("设备|账号|帐号|切换|密码|验证|绑定|封禁|异地|更新|支付|购买|充值|维护|重新登录",
-                     "".join(r["text"].split())) for r in rows):
+                     "".join(r["text"].split()).replace("切换目标", "") if r.get("bbox") and r["bbox"][1] >= 640
+                     else "".join(r["text"].split())) for r in rows):
         return False
     dialog = [r for r in rows if r.get("bbox") and 265 <= r["bbox"][1] <= 465]
     if len(dialog) != 3 or not any(r["text"] == "正在载入" and r["confidence"] >= .95
@@ -356,9 +358,12 @@ class Device:
     def retry_after_restart(self, frame, state):
         """Verify the same transient dialog in two separately bound checks minutes apart."""
         session = self.session
-        previous = state.get("load_check")
+        # A later verified home followed by a new disconnect is a new incident.
+        # Preserve earlier checks and issued attempts across process restarts.
+        record = self.load_record(state)
+        previous = record.get("load_check")
         uid = frame.observations.get("frame_id")
-        if (not uid or state.get("frozen_frame") == uid or state.get("restart_retry") or not transient_load_failure(frame)
+        if (not uid or state.get("frozen_frame") == uid or record.get("restart_retry") or not transient_load_failure(frame)
                 or frame.observations.get("repeated_pixels") or session.capture.serial != SERIAL
                 or session.config.runtime.dry_run):
             raise Refused("载入重试已用尽或当前提示无法核实")
@@ -368,16 +373,17 @@ class Device:
         if not pid.isdecimal():
             raise Refused("无法唯一核实游戏进程")
         with self.store.change(self.task) as s:
-            if (s["status"] != "running" or self.stop.is_set() or s.get("restart_retry")
-                    or state["last_reload"] != s.get("last_reload") or previous != s.get("load_check")):
+            record = self.load_record(s)
+            if (s["status"] != "running" or self.stop.is_set() or record.get("restart_retry")
+                    or state["last_reload"] != s.get("last_reload") or previous != record.get("load_check")):
                 raise Refused("重试前任务状态已改变")
             if not previous:
-                s["load_check"] = dict(at=time.time(), pid=pid, frame=uid, run=self.run)
+                record["load_check"] = dict(at=time.time(), pid=pid, frame=uid, run=self.run)
             elif (previous["pid"] != pid or previous["frame"] == uid or previous["run"] == self.run
                   or not 90 <= time.time() - previous["at"] <= 600):
                 raise Refused("载入等待期间进程或现场已改变")
             else:
-                s["restart_retry"] = dict(at=time.time(), pid=pid, frame=uid, run=self.run)
+                record["restart_retry"] = dict(at=time.time(), pid=pid, frame=uid, run=self.run)
         if not previous:
             raise FlowError("网络载入未恢复，等待独立复查")
         session.check_device()
@@ -385,6 +391,14 @@ class Device:
         self.log("重启后复核载入错误并重试")
         self.stop.wait(6)
         raise Reloaded("等待服务器重试后重新核实游戏")
+
+    @staticmethod
+    def load_record(s):
+        verified = s.get("observed") or 0
+        previous = (s.get("restart_retry") or {}).get("at")
+        if previous and previous < verified < s.get("last_reload", 0):
+            return s.setdefault("later_loads", {}).setdefault(str(verified), {})
+        return s
 
     def dismiss_phase_end(self, first):
         session = self.session

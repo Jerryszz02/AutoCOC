@@ -463,9 +463,13 @@ def test_post_restart_network_recheck_requires_two_fresh_sessions(scenario, monk
                  last_reload=device.time.time() - 200)
     rows = [dict(text=label, confidence=.999, bbox=(330, y, 426, y+20)) for label, y in (
         ("登录失败", 294), ("请稍后重试。", 334), ("重试", 408), ("正在载入", 590))]
+    rows.append(dict(text="地狱之塔每次切换目标后攻击力将降至最低。", confidence=.99, bbox=(200, 655, 920, 682)))
     button = dict(name="retry", text="重试", point=[360, 418], bbox=list(rows[2]["bbox"]), confidence=.99)
     frame = SimpleNamespace(scene="popup", confidence=.8, observations=dict(
         frame_id="a", source_resolution=[2560, 1440], buttons=[button], ocr=rows))
+    rows.append(dict(text="切换账号", confidence=.99, bbox=(200, 660, 480, 690)))
+    assert not device.transient_load_failure(frame)
+    rows.pop()
     with pytest.raises(FlowError, match="等待独立复查"):
         d.restart_frozen_load(frame)
     d.session.click.assert_not_called()
@@ -493,3 +497,23 @@ def test_post_restart_network_recheck_requires_two_fresh_sessions(scenario, monk
             d.restart_frozen_load(frame)
         d.session.click.assert_called_once_with(frame, "retry", region=device.RETRY_REGION)
     d.session.tap.assert_not_called()
+
+
+def test_retry_history_only_reopens_after_verified_home_and_new_disconnect(scenario):
+    from autococ.agent.device import Device
+
+    db, task, _ = scenario
+    with db.change(task) as s:
+        s.update(restart_retry=dict(at=100), last_reload=200)
+        for observed in (None, 50, 100, 200, 210):
+            s["observed"] = observed
+            assert Device.load_record(s)["restart_retry"]["at"] == 100
+        s["observed"] = 150
+        assert Device.load_record(s) == {}
+        Device.load_record(s)["restart_retry"] = dict(at=250)
+    s = db.load(task)
+    assert Device.load_record(s)["restart_retry"]["at"] == 250
+    s.update(last_reload=310, observed=300)
+    assert Device.load_record(s) == {}
+    assert s["later_loads"]["150"]["restart_retry"]["at"] == 250
+    assert s["restart_retry"]["at"] == 100
