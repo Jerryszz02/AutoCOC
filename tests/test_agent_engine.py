@@ -496,6 +496,27 @@ def test_post_restart_network_recheck_requires_two_fresh_sessions(scenario, monk
         with pytest.raises(device.Refused):
             d.restart_frozen_load(frame)
         d.session.click.assert_called_once_with(frame, "retry", region=device.RETRY_REGION)
+        d.run = "third"
+        with pytest.raises(FlowError, match="等待最近一次网络重试"):
+            d.restart_frozen_load(frame)
+        with db.change(task) as s:
+            s["last_reload"] -= 400
+            s["restart_retry"]["at"] -= 310
+        monkeypatch.setattr(device, "recent_socket_timeout", lambda *args: False)
+        with pytest.raises(device.Refused, match="未核实新的游戏网络超时"):
+            d.restart_frozen_load(frame)
+        monkeypatch.setattr(device, "recent_socket_timeout", lambda *args: True)
+        with pytest.raises(FlowError, match="等待独立复查"):
+            d.restart_frozen_load(frame)
+        assert d.session.click.call_count == 1
+        with db.change(task) as s:
+            s["network_recheck"]["load_check"]["at"] -= 110
+        frame.observations["frame_id"] = "d"
+        d.run = "fourth"
+        with pytest.raises(device.Reloaded):
+            d.restart_frozen_load(frame)
+        assert d.session.click.call_count == 2
+        assert db.load(task)["network_recheck"]["restart_retry"]["frame"] == "d"
     d.session.tap.assert_not_called()
 
 
@@ -517,3 +538,37 @@ def test_retry_history_only_reopens_after_verified_home_and_new_disconnect(scena
     assert Device.load_record(s) == {}
     assert s["later_loads"]["150"]["restart_retry"]["at"] == 250
     assert s["restart_retry"]["at"] == 100
+
+
+@pytest.mark.parametrize("case", ["valid", "old", "future", "wrong_pid", "other_tag", "no_timeout", "unavailable",
+                                  "before_retry"])
+def test_socket_timeout_evidence_is_scoped_to_the_current_game_and_attempt(monkeypatch, case):
+    from unittest.mock import MagicMock
+    from autococ.agent import device
+
+    monkeypatch.setattr(device.time, "time", lambda: 2000)
+    adb = MagicMock()
+    pid = "14" if case == "wrong_pid" else "24"
+    at = {"old": 1099, "future": 2010, "before_retry": 1610}.get(case, 1990)
+    tag = "Other" if case == "other_tag" else "GameApp"
+    message = "login failed" if case == "no_timeout" else "java.net.SocketTimeoutException: read timed out"
+    adb.run.return_value.returncode = int(case == "unavailable")
+    adb.run.return_value.stdout = f"{at}.502 {pid} 63 E {tag} : {message}"
+    assert device.recent_socket_timeout(adb, "24", 1700 if case != "old" else 1000) == (case == "valid")
+    args, kwargs = adb.run.call_args
+    assert "--pid=24" in args[0] and "GameApp:E" in args[0] and kwargs["serial"] == device.SERIAL
+
+
+def test_additional_network_checks_are_bounded_and_do_not_discard_prior_attempts():
+    from autococ.agent.device import Device
+
+    s = dict(restart_retry=dict(at=110))
+    for previous, now in [(110, 520), (520, 1020)]:
+        record, last = Device.load_attempt(s)
+        assert not record and last["at"] == previous
+        record["restart_retry"] = dict(at=now)
+    record, last = Device.load_attempt(s)
+    assert record["restart_retry"]["at"] == 1020 and last["at"] == 520
+    assert s["restart_retry"]["at"] == 110
+    s.update(observed=1040, last_reload=1050)
+    assert Device.load_attempt(s) == ({}, None)

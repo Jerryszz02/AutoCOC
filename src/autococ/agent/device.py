@@ -69,7 +69,7 @@ def ordinary_disconnect(frame):
 
 
 def transient_load_failure(frame):
-    """One retry of a dropped connection during loading, never an account choice."""
+    """Recognize a dropped connection during loading, never an account choice."""
     o = frame.observations
     if (frame.scene != "popup" or frame.confidence < .8 or o.get("account_in_use")
             or tuple(o.get("source_resolution", ())) != (2560, 1440)):
@@ -94,6 +94,20 @@ def transient_load_failure(frame):
         return False
     _require_retry(frame)
     return tuple(buttons[0]["bbox"]) == tuple(hit[0]["bbox"])
+
+
+def recent_socket_timeout(adb, pid, since):
+    """Read only the pinned game's recent error tag. Never retain or transmit log text."""
+    now = time.time()
+    lines = adb.run(["shell", "logcat", "-d", "--pid=" + pid, "-v", "epoch", "-t", "500",
+                     "GameApp:E", "*:S"], serial=SERIAL, timeout_sec=6, check=False)
+    if lines.returncode:
+        return False
+    for line in lines.stdout.splitlines():
+        error = re.match(r"^\s*(\d+\.\d+)\s+(\d+)\s+\d+\s+E\s+GameApp\s*:.*SocketTimeoutException.*timed out", line)
+        if error and error[2] == pid and max(since, now - 900) < float(error[1]) <= now:
+            return True
+    return False
 
 
 class Device:
@@ -360,7 +374,7 @@ class Device:
         session = self.session
         # A later verified home followed by a new disconnect is a new incident.
         # Preserve earlier checks and issued attempts across process restarts.
-        record = self.load_record(state)
+        record, issued = self.load_attempt(state)
         previous = record.get("load_check")
         uid = frame.observations.get("frame_id")
         if (not uid or state.get("frozen_frame") == uid or record.get("restart_retry") or not transient_load_failure(frame)
@@ -372,9 +386,16 @@ class Device:
         pid = session.capture.adb.run(["shell", "pidof", PACKAGE], serial=SERIAL, timeout_sec=5).stdout.strip()
         if not pid.isdecimal():
             raise Refused("无法唯一核实游戏进程")
+        if issued:
+            if issued.get("pid") != pid or issued.get("run") == self.run or issued.get("frame") == uid:
+                raise Refused("载入重试后现场无法核实")
+            if time.time() - issued["at"] < 300:
+                raise FlowError("等待最近一次网络重试")
+            if not recent_socket_timeout(session.capture.adb, pid, issued["at"]):
+                raise Refused("未核实新的游戏网络超时")
         with self.store.change(self.task) as s:
-            record = self.load_record(s)
-            if (s["status"] != "running" or self.stop.is_set() or record.get("restart_retry")
+            record, current = self.load_attempt(s)
+            if (s["status"] != "running" or self.stop.is_set() or record.get("restart_retry") or current != issued
                     or state["last_reload"] != s.get("last_reload") or previous != record.get("load_check")):
                 raise Refused("重试前任务状态已改变")
             if not previous:
@@ -391,6 +412,18 @@ class Device:
         self.log("重启后复核载入错误并重试")
         self.stop.wait(6)
         raise Reloaded("等待服务器重试后重新核实游戏")
+
+    @staticmethod
+    def load_attempt(s):
+        record = Device.load_record(s)
+        issued = None
+        # Two further pairs of observations at most, within the original 30-minute window.
+        for _ in range(2):
+            if not record.get("restart_retry"):
+                break
+            issued = record["restart_retry"]
+            record = record.setdefault("network_recheck", {})
+        return record, issued
 
     @staticmethod
     def load_record(s):
