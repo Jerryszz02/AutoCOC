@@ -269,7 +269,8 @@ def test_split_elixir_with_an_upside_down_full_gold_label(tmp_path, fault):
 
 
 @pytest.mark.parametrize("fault", ["", "other_version", "not_round", "wrong_dark", "wrong_gold", "wrong_gems",
-                                   "extra", "no_gems", "mismatch", "weak", "native", "proof", "box", "digit"])
+                                   "extra", "no_gems", "mismatch", "weak", "native", "proof", "box", "digit",
+                                   "reread", "weak_conflict", "weak_repeat", "weak_duplicate"])
 def test_two_round_bars_require_matching_full_rows_and_complete_glyph_counts(tmp_path, fault):
     from dataclasses import replace
     from autococ.home_evidence import RESOURCE_ROIS
@@ -291,7 +292,14 @@ def test_two_round_bars_require_matching_full_rows_and_complete_glyph_counts(tmp
     other = [replace(crop[0], confidence=.942), *crop[1:]]
     if fault == "mismatch":
         other[2] = replace(other[2], text="464490")
-    provider.recognize.side_effect = [crop, other]
+    if fault in ("reread", "weak_conflict", "weak_repeat", "weak_duplicate"):
+        weak = [*other]
+        weak[2] = replace(weak[2], confidence=.94, text="485582" if fault == "weak_conflict" else values[2])
+        if fault == "weak_duplicate":
+            weak.append(crop[2])
+        provider.recognize.side_effect = [crop, weak, weak, weak if fault == "weak_repeat" else other]
+    else:
+        provider.recognize.side_effect = [crop, other]
 
     def fixed(path, box):
         row = next(a for a in crop if a.bbox == box)
@@ -304,6 +312,9 @@ def test_two_round_bars_require_matching_full_rows_and_complete_glyph_counts(tmp
          dict(digit_count=3 if fault == "digit" else len(r.text), native_reads=[1] if fault == "proof" else [1, 2]))
         for r in rows[:3]])
     result = reader._full_bars_hud(tmp_path / "test.png", full, (2560, 1440))
-    assert bool(result) == (not fault)
+    assert bool(result) == (fault in ("", "reread"))
     if result:
         assert [x["value"] for x in result[0].values()] == list(map(int, values))
+        assert len(result[2]) == 2
+    if fault == "reread":
+        assert provider.recognize.call_count == 4

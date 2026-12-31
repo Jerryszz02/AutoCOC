@@ -2207,14 +2207,37 @@ class ScreenshotRecognizer:
                 or not any(group and re.fullmatch("[1-9][0-9]0{6}", group[0].text.replace(" ", ""))
                            for group in (original["gold"], original["elixir"]))):
             return None
-        regions = [(1920, 0, 2560, 470), (1880, 0, 2560, 540)]
+        regions = []
         pair = []
-        for region in regions:
+        for region in ((1920, 0, 2560, 470), (2000, 0, 2560, 520),
+                       (1880, 0, 2560, 540), (1940, 0, 2560, 500)):
             rows = self._upright_hud_rows(path, region, resolution)
             proof = _current_home_full_ocr_resources(rows, path, resolution, read)
             if not proof:
-                return None
+                # Two slightly weak rows cannot both be supplemented. Try another
+                # crop only if every row is complete and independently agrees.
+                weak = 0
+                for name, roi in RESOURCE_ROIS.items():
+                    hits = [x for x in rows if x.bbox and self._in_observed_roi(x, roi) and .9 <= x.confidence <= 1]
+                    if len(hits) != 1:
+                        return None
+                    weak += hits[0].confidence < .95
+                    value = parse_resource_number(hits[0].text)
+                    fixed = tuple(v * 2 for v in roi)
+                    line = read(path, fixed)
+                    if (value is None or not isinstance(line, list) or len(line) != 1 or line[0].bbox != fixed
+                            or not .95 <= line[0].confidence <= 1 or parse_resource_number(line[0].text) != value
+                            or pair and pair[0][name]["value"] != value):
+                        return None
+                if weak < 2:
+                    return None
+                continue
+            regions.append(region)
             pair.append(proof)
+            if len(pair) == 2:
+                break
+        if len(pair) != 2:
+            return None
         first, second = sorted(pair, key=lambda p: sum("line_verification" in a for a in p.values()))
         for name, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272), ("gems", None)):
             value = first[name]["value"]
