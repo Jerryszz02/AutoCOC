@@ -372,3 +372,15 @@ def test_return_zoom_requires_unique_dual_signatures_and_position(monkeypatch):
     assert not ore._match(np.roll(image, 1, axis=0), "return_roof")
     image[260:282, 460:478] = tile("start_roof")
     assert not ore._match(image, "return_roof")
+
+def test_level_eleven_never_uses_the_upgrade_position_based_on_ocr_alone():
+    rows = [dict(text="铁匠铺（11级）", bbox=[546, 457, 719, 502], confidence=.95),
+            dict(text="信息", bbox=[552, 584, 592, 612], confidence=1),
+            dict(text="装备", bbox=[689, 585, 731, 611], confidence=1)]
+    image = np.zeros((720, 1280, 3), np.uint8)
+    image[527:575, 684:736] = tile("equipment")
+    assert not ore._menu(image, dict(ocr=rows))
+    rows.append(dict(text="升级", bbox=[678, 584, 731, 611], confidence=1))
+    assert not ore._menu(image, dict(ocr=rows))
+    rows[0]["text"] = "铁匠铺（10级）"
+    assert not ore._menu(image, dict(ocr=rows))

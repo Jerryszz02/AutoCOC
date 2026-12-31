@@ -1,4 +1,5 @@
 """Single, read-only blacksmith visit on the pinned 19.32.21 desktop session."""
+import hashlib
 import time
 from pathlib import Path
 
@@ -35,6 +36,12 @@ def _match(image, name, area=(300, 115, 1000, 470)):
         name = name.replace("return_", "start_")
     tile = read_template(_TEMPLATES / f"ore_{name}_19_32_21.png")
     left, top, right, bottom = area
+    if name.endswith("_roof"):
+        # Discard impossible scales cheaply before the one-second motion veto.
+        # Positive matches still have to beat every other peak in the full map.
+        roi = image[148:193 + tile.shape[0], 705:746 + tile.shape[1]]
+        if cv2.matchTemplate(roi, tile, cv2.TM_CCOEFF_NORMED).max() < (.82 if variant else .98):
+            return None
     scores = cv2.matchTemplate(image[top:bottom, left:right], tile, cv2.TM_CCOEFF_NORMED)
     _, peak, _, (x, y) = cv2.minMaxLoc(scores)
     scores[max(y - 25, 0):y + 26, max(x - 25, 0):x + 26] = -1
@@ -110,10 +117,45 @@ def _blacksmith_title(image, rows):
     return True
 
 
+def _level_eleven(image, rows):
+    # On level 10 this position is an upgrade. The two-button menu must
+    # independently prove its title, both labels and the unique anvil icon.
+    titles = [r["text"] for r in rows if "铁匠铺" in r["text"]]
+    if (len(titles) != 1 or titles[0] not in ("铁匠铺（11级）", "铁匠铺（11级")
+            or not _exact(rows, titles[0], (535, 450, 730, 508), .90)
+            or not _exact(rows, "信息", (544, 575, 603, 620), .99)
+            or any(any(word in r["text"] for word in ("升级", "购买", "花费", "确认"))
+                   or (_overlaps(r["bbox"], (400, 510, 910, 625)) and r["text"] not in ("信息", "装备"))
+                   for r in rows)):
+        return None
+    # The small Equipment caption often has no OCR row. Match its actual
+    # white glyph strokes as well as Information, even when OCR is available.
+    for left, right, expected in (
+            (548, 593, "3d3c740b7211f50f8ee5f6518381e14a9e93657fb0875952fe794066ea6c5325"),
+            (689, 731, "ba6d9284381cef7829eed11e6532730f34aae73cd0c04d71a44895a0c98954a5")):
+        mask = cv2.inRange(image[585:611, left:right], (195, 195, 195), (255, 255, 255))
+        if hashlib.sha256(mask).hexdigest() != expected:
+            return None
+    tile = read_template(_TEMPLATES / "ore_equipment_19_32_21.png")
+    scores = cv2.matchTemplate(image[502:608, 372:917], tile, cv2.TM_CCOEFF_NORMED)
+    _, peak, _, (x, y) = cv2.minMaxLoc(scores)
+    if (x + 372, y + 502) != (684, 527) or peak < .955:
+        return None
+    scores[y - 25:y + 26, x - 25:x + 26] = -1
+    actual = image[527:575, 684:736]
+    if (peak - scores.max() < .25 or cv2.absdiff(actual, tile).mean() > 9
+            or (_gradient_signature(actual) ^ 0xfee01903702a022c00c00ac107e77f9e1b30c781980b2022872c5c25834331b7b9de4784
+                ).bit_count() > 3):
+        return None
+    return dict(icon=dict(x=684, y=527, peak=peak), point=[710, 551], scale="level11")
+
+
 def _menu(image, observations):
     # The old Equipment position is now an upgrade. Require both upgrade labels
     # elsewhere, as well as the unique rightmost Equipment label AND icon.
     rows = observations["ocr"]
+    if any("铁匠铺（11级" in r["text"] for r in rows):
+        return _level_eleven(image, rows)
     if (not _blacksmith_title(image, rows)
             or not _exact(rows, "信息", (400, 570, 472, 622), .99)
             or not _exact(rows, "升级", (535, 570, 605, 622), .99)
