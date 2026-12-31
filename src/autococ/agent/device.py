@@ -114,6 +114,19 @@ def recent_socket_timeout(adb, pid, since):
     return False
 
 
+def plain_loading_screen(frame):
+    o = frame.observations
+    rows = o.get("ocr", [])
+    return (frame.scene == "starting" and frame.confidence >= .65 and o.get("frame_id")
+            and not o.get("account_in_use") and not o.get("buttons")
+            and tuple(o.get("source_resolution", ())) == (2560, 1440)
+            and len(rows) == 3 and all(r["confidence"] >= .95 for r in rows)
+            and rows[0]["text"] == "部落冲突" and 70 <= rows[0]["bbox"][1] <= 100
+            and rows[1]["text"] == "正在载入" and 580 <= rows[1]["bbox"][1] <= 605
+            and rows[2]["bbox"][1] >= 640
+            and not re.search("账号|帐号|登录|验证|更新|支付|绑定|充值|封禁|维护|密码|异地", rows[2]["text"]))
+
+
 class Device:
     def __init__(self, store, task, path, stop, *, strict=False):
         self.store, self.task, self.path, self.stop = store, task, Path(path), stop
@@ -274,6 +287,8 @@ class Device:
         self.log("现场复核", scene=scene)
         if scene == "account_in_use" or frame.observations.get("account_in_use"):
             raise Refused("账号被其他设备占用")
+        if scene == "starting" and plain_loading_screen(frame):
+            self.check_stalled_start(frame)
         if scene == "popup" and transient_load_failure(frame):
             self.restart_frozen_load(frame)
         if scene == "disconnected":
@@ -332,6 +347,50 @@ class Device:
             session.click(frame, "return_home")
             session.wait_for({"village"}, timeout_sec=45, label="agent-return")
             self.log("从已确认结算回村")
+
+    def check_stalled_start(self, frame):
+        """A socket timeout can freeze the loading bar without any retry control."""
+        session = self.session
+        state = self.store.load(self.task)
+        record, issued = self.load_attempt(state)
+        last = record.get("restart_retry") or issued
+        if (not last or state.get("gems") is None or state.get("bar_restart")
+                or not state.get("last_reload", 0) < last["at"]
+                or not 300 <= time.time() - last["at"] <= 900
+                or session.capture.serial != SERIAL or session.config.runtime.dry_run):
+            return
+        session.check_device()
+        adb = session.capture.adb
+        pid = adb.run(["shell", "pidof", PACKAGE], serial=SERIAL, timeout_sec=5).stdout.strip()
+        if not pid.isdecimal() or pid != last["pid"] or not recent_socket_timeout(adb, pid, last["at"]):
+            return
+        proof = dict(pid=pid, digest=file_hash(frame.screenshot_path), retry=last["at"])
+        prior = state.get("bar_check")
+        uid = frame.observations["frame_id"]
+        if not prior or any(prior.get(k) != v for k, v in proof.items()):
+            with self.store.change(self.task) as s:
+                s["bar_check"] = dict(proof, at=time.time(), frame=uid, run=self.run)
+            raise NetworkReview("核实网络超时后的载入进度")
+        if prior["run"] == self.run or prior["frame"] == uid or not 90 <= time.time() - prior["at"] <= 600:
+            return
+        again = session.observe("agent-recheck-bar")
+        if (not plain_loading_screen(again) or not again.observations.get("repeated_pixels")
+                or again.observations["frame_id"] in (uid, prior["frame"])
+                or file_hash(again.screenshot_path) != proof["digest"]):
+            return
+        check_maa()
+        session.check_device()
+        with self.store.change(self.task) as s:
+            if (s["status"] != "running" or self.stop.is_set() or s.get("bar_restart")
+                    or s.get("bar_check") != prior or s.get("last_reload") != state["last_reload"]):
+                raise FlowError("现场变化，取消重启")
+            s["bar_restart"] = dict(at=time.time(), pid=pid, run=self.run)
+        session.check_device()
+        with session.device_call("restart_stalled_game"):
+            adb.run(["shell", "am", "force-stop", PACKAGE], serial=SERIAL, timeout_sec=6)
+        self.log("重启网络超时后进度停滞的游戏")
+        self.stop.wait(4)
+        raise Reloaded("重新核实载入进度及主村")
 
     def restart_frozen_load(self, first):
         """Restart at most once. A persistent network prompt needs a separate timed check."""

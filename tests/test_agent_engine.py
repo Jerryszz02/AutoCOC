@@ -587,3 +587,66 @@ def test_scheduled_network_review_has_its_own_delay_without_resetting_failure_ba
     e.on_error(FlowError("载入失败"))
     assert delays == [95, 300]
     assert db.load(task)["retries"] == 15
+
+
+@pytest.mark.parametrize("fault", ["", "no_timeout", "other_pid", "too_soon", "paused", "account", "buttons",
+                                   "new_frame", "non_repeat", "first_launch", "duplicate", "changed_image"])
+def test_stalled_bar_after_game_timeout_only_restarts_a_verified_process_once(scenario, monkeypatch, fault):
+    from unittest.mock import MagicMock
+    from autococ.agent import device
+
+    db, task, _ = scenario
+    d = object.__new__(device.Device)
+    d.store, d.task, d.session, d.stop, d.log = db, task, MagicMock(), Event(), MagicMock()
+    d.run = "first"
+    d.session.config.runtime.dry_run = False
+    d.session.capture.serial = device.SERIAL
+    adb = d.session.capture.adb
+    adb.run.return_value.stdout = "34" if fault == "other_pid" else "23"
+    monkeypatch.setattr(d.stop, "wait", lambda _: False)
+    monkeypatch.setattr(device, "file_hash", lambda path: path)
+    monkeypatch.setattr(device, "check_maa", lambda: None)
+    monkeypatch.setattr(device, "recent_socket_timeout", lambda *args: fault != "no_timeout")
+    now = device.time.time()
+    with db.change(task) as s:
+        s.update(status="running", gems=12, last_reload=now-600)
+        if fault != "first_launch":
+            s["restart_retry"] = dict(pid="23", at=now-400)
+
+    def frame(uid, text="兵种提示", buttons=()):
+        rows = [dict(text=label, confidence=.99, bbox=[320, y, 412, y+19])
+                for label, y in [("部落冲突", 80), ("正在载入", 591), (text, 650)]]
+        return SimpleNamespace(scene="starting", confidence=.65, screenshot_path="loading", observations=dict(
+            frame_id=uid, source_resolution=[2560, 1440], ocr=rows, buttons=buttons,
+            repeated_pixels=fault != "non_repeat"))
+
+    if fault in ("no_timeout", "other_pid", "first_launch"):
+        d.check_stalled_start(frame("a"))
+        assert "bar_check" not in db.load(task)
+    else:
+        with pytest.raises(device.NetworkReview):
+            d.check_stalled_start(frame("a"))
+        with db.change(task) as s:
+            s["bar_check"]["at"] -= 20 if fault == "too_soon" else 100
+            if fault == "paused":
+                s["status"] = "paused"
+        d.run = "second"
+        again = frame("b" if fault == "duplicate" else "c", "账号验证" if fault == "account" else "提示",
+                      ["retry"] if fault == "buttons" else [])
+        if fault == "new_frame":
+            again.scene = "village"
+        if fault == "changed_image":
+            again.screenshot_path = "new"
+        d.session.observe.return_value = again
+        if not fault:
+            with pytest.raises(device.Reloaded):
+                d.check_stalled_start(frame("b"))
+            d.check_stalled_start(frame("d"))
+        elif fault == "paused":
+            with pytest.raises(FlowError):
+                d.check_stalled_start(frame("b"))
+        else:
+            d.check_stalled_start(frame("b"))
+    d.session.click.assert_not_called()
+    calls = [args[0][0] for args in adb.run.call_args_list if "force-stop" in args[0][0]]
+    assert calls == ([] if fault else [["shell", "am", "force-stop", device.PACKAGE]])
