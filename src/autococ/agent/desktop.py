@@ -77,7 +77,7 @@ class Desktop:
         with self.lock:
             if op == "plan":
                 confirm(self.store, task, args["version"], args["message"], args["plan"],
-                        args.get("mode", "set"), budget=args.get("budget", ...))
+                        args.get("mode", "set"), budget=args.get("budget", ...), preview=args.get("preview"))
                 if args.get("text"):
                     self.store.log(task, event="用户", text=args["text"][:500])
             elif op == "budget":

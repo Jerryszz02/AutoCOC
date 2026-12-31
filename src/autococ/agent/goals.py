@@ -81,13 +81,15 @@ def revised(s, patch, mode):
     return Plan(**patch)
 
 
-def confirm(store, task, version, message, patch, mode="set", *, budget=...):
+def confirm(store, task, version, message, patch, mode="set", *, budget=..., preview=None):
     if not message:
         raise ValueError("缺少消息编号")
     with store.change(task, version=version, message=message, budget=budget) as s:
         if s["status"] in TERMINAL or s.get("sealed"):
             raise FlowError("任务已结束或正在执行收尾动作")
         new = revised(s, patch, mode)
+        if preview is not None and asdict(new) != preview:
+            raise FlowError("本场进度已变化，请重新确认目标")
         previous = s["plan"] or {}
         if not previous or s["status"] == "draft":
             s["queue"] = new.before.copy()

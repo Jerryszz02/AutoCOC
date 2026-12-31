@@ -16,6 +16,7 @@ from ..preflight import storage
 from ..recovery import _require_retry
 from ..routine_config import GoalConfig, RoutineConfig, TaskSpec
 from ..single_round import SingleRunner, inventory, prepare_queue
+from ..task_ledger import file_hash
 from ..task_plans import Preferences
 from ..task_startup import SERIAL, Startup, account_reference, check_maa, idle_dialog, state
 from .goals import Plan
@@ -60,6 +61,10 @@ class Device:
         self.session = None
         self.reference = account_reference()
         self.run = None
+        self.binding = [SERIAL, file_hash(self.reference), file_hash(self.path)]
+        with store.change(task) as s:
+            if s.setdefault("binding", self.binding) != self.binding:
+                raise Refused("配置或指定账号参考已变化，不能自动续办")
 
     def log(self, event, **data):
         self.store.log(self.task, event=event, run=self.run, **data)
@@ -71,12 +76,18 @@ class Device:
 
     def disconnect(self):
         if self.session:
-            self.session.close()
-            self.session = None
+            session, self.session = self.session, None
+            session.__dict__.pop("event", None)
+            session.progress_callback = None
+            session.close()
 
     def open(self, s):
         self.disconnect()
         check_maa()
+        if [SERIAL, file_hash(self.reference), file_hash(self.path)] != self.binding:
+            raise Refused("任务期间配置或指定账号参考发生变化")
+        if (self.path.parent / "reports/desktop-resume.json").exists():
+            raise Refused("存在第一版未续办任务，需先复核")
         if storage(self.folder) < 3 * 1024**3:
             raise Refused("剩余空间不足 3 GiB")
         if (self.path.parent / "reports/STOP").exists():
@@ -108,6 +119,7 @@ class Device:
         session.agent_daily = True
         session.desktop_allowance = self.wallet
         session.collection_guard = session.pending
+        session.pending.before_begin = self.before_input
         session.allow_free_overflow = False
         session.startup_wait = startup.wait
         session.recovery = Recovery(enabled=True)
@@ -123,6 +135,15 @@ class Device:
         if s.get("gems") is not None and inventory(session.last_snapshot)["gems"] != s["gems"]:
             raise Refused("宝石读数变化，挂起复核")
         self.log("主村账号已确认", startup=startup.log.get("total_sec"))
+
+    def before_input(self, action):
+        with self.store.change(self.task) as s:
+            current = s["action"]
+            if not current or s["status"] != "running":
+                raise FlowError("任务已暂停或停止，取消新操作")
+            if action == "battle" and s["version"] != current["version"]:
+                raise FlowError("搜敌前计划发生变化，回村重读")
+            current["sent"] = True
 
     def _trace(self, original):
         def event(kind, **data):
@@ -225,18 +246,28 @@ class Device:
                 raise Refused("求援已发出但未核实，禁止重放")
             if values["gems"] != s["gems"]:
                 raise Refused("待核实宝石变化")
+            before = s["last_home"]
+            exact_search = (not action.get("attempted") and not action["deployed"]
+                            and action.get("reserved") and values == {**before, "gold": before["gold"] - 1800})
             self.log("未决动作回村复核", token=action["id"], action=kind, inventory=values,
-                     deployed=action["deployed"], strict_accounting=False)
+                     deployed=action["deployed"], strict_accounting=bool(exact_search))
+            if self.strict and kind in ("regular", "event") and not exact_search:
+                raise Refused("未决搜敌或战斗未通过严格核账")
             pending.confirm(pending.action)
         if self.strict and kind in ("regular", "event") and action["deployed"]:
             raise Refused("已复核回村，但本场严格核账未完成")
-        if kind == "ore_inventory" or kind == "train":
+        if kind in ("ore_inventory", "train"):
+            return None
+        if kind in ("collect", "request") and not action.get("sent"):
+            # Re-observe free maintenance only if its irreversible boundary was never reached.
             return None
         if kind in ("regular", "event"):
             return dict(ended=True, deployed=action["deployed"], recovered=True)
         return dict(recovered=True, skipped=True)
 
     def perform(self, kind, token, values):
+        if [SERIAL, file_hash(self.reference), file_hash(self.path)] != self.binding:
+            raise Refused("启动后配置或账号参考发生变化")
         session = self.session
         session.pending.check()
         session.check_device()
@@ -275,7 +306,7 @@ class Device:
             raise Refused("开发严格核账失败")
         return row
 
-    def compact(self):
+    def compact(self, *, failed=False):
         # Only trim this adapter's completed run. Never traverse directories or old markers.
         if not self.session or self.marker.exists():
             return
@@ -283,6 +314,9 @@ class Device:
         if not directory.resolve().is_relative_to(self.folder.resolve()) or directory.is_symlink():
             return
         files = sorted(directory.glob("*.png"))
-        for path in files[:-1]:
+        # A bounded number of return frames is enough for steady-state evidence.
+        # Preserve the first and last failure frames when compacting an interrupted run.
+        remove = files[1:-2] if failed else files[:-1]
+        for path in remove:
             if not path.is_symlink() and re.fullmatch(r"\d{5}-[\w-]+\.png", path.name):
                 path.unlink()

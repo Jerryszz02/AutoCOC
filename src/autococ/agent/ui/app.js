@@ -178,7 +178,7 @@ function edit(p){
 }
 function preview(r,message,text=''){
   const budget='budget' in r?r.budget:current.bill.limit;
-  const args={version:r.version,message,text,mode:r.action,plan:r.plan};
+  const args={version:r.version,message,text,mode:r.action,plan:r.plan,preview:r.action==="append"?r.preview:null};
   if('budget' in r)args.budget=r.budget;
   const extra=current.state.started?'确认修改后将在下一安全步骤使用新计划。':'保存后仍需点击「开始任务」。';
   modal('核对计划',planView(r.preview,false)+'<p>本次预算 <b>'+money(budget)+'</b>　'+extra+'</p>'+
@@ -203,7 +203,9 @@ async function send(){
   if(!text||input.disabled)return;
   const message=crypto.randomUUID();
   toast('正在理解任务…');
+  const request=serial;
   const r=await api('propose',{text,message});
+  if(request!==serial)return;
   render(await api('state'));
   if(r.version!==current.state.version)throw Error('任务状态已变化，请重新发送');
   if(r.preview)return preview(r,message,text);
@@ -223,10 +225,15 @@ async function control(op){
   render(await api(op,{version:current.state.version}));dialog.close();
 }
 async function dispatch(action,el){
-  if(action==='dismiss')return dialog.close();
+  if(action==='dismiss'){confirmAction=null;return dialog.close();}
   if(action==='close')return closePanel();
   if(action==='menu'||action==='side')return document.body.classList.add(action==='menu'?'nav-open':'side-open');
-  if(action==='confirm')return confirmAction();
+  if(action==='confirm'){
+    const submit=confirmAction;
+    if(!submit)return;
+    confirmAction=null;
+    try{return await submit();}catch(e){confirmAction=submit;throw e;}
+  }
   if(action==='budget')return budgetForm();
   if(action==='edit')return edit(current.state.plan||{});
   if(action==='send')return send();
@@ -249,7 +256,7 @@ async function dispatch(action,el){
   if(action==='help')return modal('使用说明','<p>先设置任务预算。对话会计费，常用方案和手动编辑可直接生成计划。确认后才能开始实机执行。</p><p>发“再打五场”保留补库目标，“改成打五场”按本次累计场数替换。点击暂停会先收尾，Esc 打开停止确认。关窗超过 90 秒会在安全步骤暂停。</p>');
 }
 async function act(action,el){
-  if(!current||busy&&action!=='stop')return;
+  if(!current||busy&&!['pause','stop','confirm','dismiss'].includes(action))return;
   busy=true;serial++;
   try{await dispatch(action,el);}
   catch(e){if(dialog.open)$('error').textContent=e.message;else toast(e.message);}

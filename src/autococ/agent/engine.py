@@ -44,7 +44,7 @@ class Engine:
                 raise FlowError("任务已结束")
             if command == "stop":
                 self.stop.set()
-                s.update(status="stopped", phase="已停止")
+                s.update(status="stopped", phase="已停止", ended=time.time())
             elif command == "pause" and s["status"] in ("running", "budget", "waiting"):
                 s.update(status="pausing", phase="暂停中，正在收尾")
             elif command == "resume" and s["status"] in ("paused", "budget", "waiting", "blocked"):
@@ -73,10 +73,13 @@ class Engine:
                     self.device.disconnect()
         except StopRequested:
             with self.store.change(self.task) as s:
-                s.update(status="stopped", phase="已停止")
+                s.update(status="stopped", phase="已停止", ended=time.time())
         except Exception as exc:
             self.failure = exc
             if self.ready.is_set():
+                with self.store.change(self.task) as s:
+                    if s["status"] not in TERMINAL:
+                        s.update(status="blocked", phase="执行器异常退出，需核实现场再继续")
                 self.store.log(self.task, event="执行器异常退出", error=type(exc).__name__)
         finally:
             self.ready.set()
@@ -90,7 +93,8 @@ class Engine:
             if s["status"] == "pausing":
                 with self.store.change(self.task) as current:
                     if current["status"] == "pausing":
-                        current.update(status="paused", phase="已暂停")
+                        phase = "已暂停，继续时先复核本次操作" if current["action"] else "已暂停"
+                        current.update(status="paused", phase=phase)
                 continue
             if s["status"] != "running":
                 self.wake.wait(15)
@@ -101,6 +105,8 @@ class Engine:
                 if self.stop.is_set():
                     break
                 self.on_error(exc)
+                if isinstance(self.device, Device):
+                    self.device.compact(failed=True)
             finally:
                 self.device.disconnect()
 
@@ -115,6 +121,7 @@ class Engine:
             status = "blocked"
         with self.store.change(self.task) as s:
             if s["status"] != "running":
+                s["last_error"] = message
                 return
             s["retries"] += 1
             delay = backoff(s["retries"]) if status == "running" else 0
@@ -131,6 +138,7 @@ class Engine:
         if snapshot["action"]:
             d.open(snapshot)
             result = d.reconcile(snapshot)
+            d.log("续办复核", token=snapshot["action"]["id"], result=result)
             with self.store.change(self.task) as s:
                 if result is None:
                     s["action"] = None
@@ -138,6 +146,8 @@ class Engine:
                     finish(s, snapshot["action"]["id"], result)
                 if "close" in s["finished"] and s["status"] == "running":
                     s.update(status="done", phase=s["outcome"], ended=time.time())
+            if isinstance(d, Device):
+                d.compact(failed=True)
             return
         values, capacities = d.observe(snapshot)
         now = time.time()
@@ -178,5 +188,7 @@ class Engine:
         d.log("动作完成", tool=kind, token=token, count=s["count"], result=result)
         if result.get("status") != "failed":
             d.compact()
+        elif isinstance(d, Device):
+            d.compact(failed=True)
         if kind in ("event", "regular") and not result.get("deployed"):
             self.wake.wait(max(5, backoff(s["empty_rounds"])))
