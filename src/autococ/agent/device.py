@@ -41,6 +41,10 @@ class Reloaded(FlowError):
     """A verified reload was sent. Discard the old window binding."""
 
 
+class NetworkReview(FlowError):
+    """An independent read of the same error is due after the observation interval."""
+
+
 def ordinary_disconnect(frame):
     if frame.scene != "disconnected" or frame.confidence < .9:
         return False
@@ -406,7 +410,7 @@ class Device:
             else:
                 record["restart_retry"] = dict(at=time.time(), pid=pid, frame=uid, run=self.run)
         if not previous:
-            raise FlowError("网络载入未恢复，等待独立复查")
+            raise NetworkReview("网络载入未恢复，等待独立复查")
         session.check_device()
         session.click(frame, "retry", region=RETRY_REGION)
         self.log("重启后复核载入错误并重试")

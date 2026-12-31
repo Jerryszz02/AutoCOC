@@ -572,3 +572,18 @@ def test_additional_network_checks_are_bounded_and_do_not_discard_prior_attempts
     assert s["restart_retry"]["at"] == 110
     s.update(observed=1040, last_reload=1050)
     assert Device.load_attempt(s) == ({}, None)
+
+
+def test_scheduled_network_review_has_its_own_delay_without_resetting_failure_backoff(scenario, monkeypatch):
+    from autococ.agent.device import NetworkReview
+
+    db, task, e = scenario
+    with db.change(task) as s:
+        s.update(status="running", retries=13)
+    e.device = FakeDevice(db, task, None, e.stop)
+    delays = []
+    monkeypatch.setattr(e.wake, "wait", delays.append)
+    e.on_error(NetworkReview("待复核"))
+    e.on_error(FlowError("载入失败"))
+    assert delays == [95, 300]
+    assert db.load(task)["retries"] == 15

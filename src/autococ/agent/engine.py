@@ -6,7 +6,7 @@ from ..errors import FlowError, Refused, StopRequested
 from ..queue_lock import run_lock
 from ..task_runtime import performance_scope
 from ..task_startup import awake
-from .device import Device, Reloaded
+from .device import Device, NetworkReview, Reloaded
 from .goals import Plan, TERMINAL, begin, finish, pick
 from .store import BudgetError
 
@@ -128,6 +128,8 @@ class Engine:
             delay = backoff(s["retries"]) if status == "running" else 0
             if isinstance(exc, Reloaded):
                 delay = 2  # The new binding must be checked promptly. Repeated taps have a separate cooldown.
+            if isinstance(exc, NetworkReview):
+                delay = 95  # A scheduled read must not inherit the delay for repeated failed actions.
             record, _ = Device.load_attempt(s)
             if record.get("load_check") and not record.get("restart_retry") and delay:
                 delay = max(delay, int(record["load_check"]["at"] + 95 - time.time()))
