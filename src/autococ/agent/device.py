@@ -11,7 +11,7 @@ from ..errors import FlowError, Refused
 from ..flow import return_to_village
 from ..live_session import connect
 from ..objectives import read_progress
-from ..overlay import Recovery, candidate
+from ..overlay import Recovery, candidate, phase_end_notice
 from ..preflight import storage
 from ..recovery import _require_retry
 from ..routine_config import GoalConfig, RoutineConfig, TaskSpec
@@ -222,6 +222,9 @@ class Device:
             self.log("已点击重新载入")
             self.stop.wait(6)
             raise FlowError("重连后重新绑定设备与账号")
+        if scene == "popup" and phase_end_notice(frame):
+            self.dismiss_phase_end(frame)
+            return
         if scene == "popup" and candidate(frame):
             session.recovery.recover(session, frame)
             return
@@ -253,6 +256,35 @@ class Device:
             session.click(frame, "return_home")
             session.wait_for({"village"}, timeout_sec=45, label="agent-return")
             self.log("从已确认结算回村")
+
+    def dismiss_phase_end(self, first):
+        session = self.session
+        state = self.store.load(self.task)
+        if state.get("notice_attempted") or state.get("gems") is None:
+            raise Refused("精工阶段公告需先核实账号，禁止重复点击")
+        ids = set()
+        for i in range(2):
+            session.check_device()
+            frame = first if not i else session.observe("phase-notice-check")
+            o = frame.observations
+            gems = [r for r in o["ocr"] if r["text"] == str(state["gems"]) and r["confidence"] >= .94
+                    and 1130 <= r["bbox"][0] < r["bbox"][2] <= 1240 and 164 <= r["bbox"][1] < r["bbox"][3] <= 208]
+            if (frame.scene != "popup" or not phase_end_notice(frame) or len(gems) != 1
+                    or not o.get("frame_id") or o["frame_id"] in ids or o.get("repeated_pixels")
+                    or not 0 <= time.monotonic() - o["observed_at_monotonic"] <= 8):
+                raise FlowError("精工阶段公告发生变化，保留现场")
+            ids.add(o["frame_id"])
+        if session.pending.action:
+            session.pending._check_owner(session.pending.action)
+        else:
+            session.pending.check()
+        with self.store.change(self.task) as s:
+            if s["status"] != "running" or s.get("notice_attempted"):
+                raise FlowError("状态变化，取消关闭公告")
+            s["notice_attempted"] = True
+        session.tap(frame, (965, 159), reason="Close verified defense phase notice")
+        self.log("关闭已核实的精工阶段公告")
+        self.stop.wait(1)
 
     def observe(self, s):
         self.open(s)

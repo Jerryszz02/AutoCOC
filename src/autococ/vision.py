@@ -433,6 +433,8 @@ class ScreenshotRecognizer:
                     if (anchors is None and self.client_version == "19.32.21"
                             and resolution == (2560, 1440)):
                         hud_recheck = self._recheck_home_hud(path, texts, resolution)
+                        if not hud_recheck:
+                            hud_recheck = self._clipped_home_hud(path, texts, resolution)
                         if hud_recheck:
                             anchors, extra, regions = hud_recheck
                     if anchors is not None:
@@ -689,8 +691,11 @@ class ScreenshotRecognizer:
         if (self.recognize_announcements and self.client_version == "19.32.21"
                 and scene == SCENE_UNKNOWN and not account_claim_visible):
             # Only local geometry, title and icon checks can establish a popup.
-            from .overlay import candidate
-            if candidate(snapshot) is not None:
+            from .overlay import candidate, phase_end_notice
+            if phase_end_notice(snapshot):
+                observations["matched_reasons"] = ["verified_phase_end_notice"]
+                snapshot = SceneSnapshot(SCENE_POPUP, .99, path, observations)
+            elif candidate(snapshot) is not None:
                 observations["matched_reasons"] = ["bounded_announcement_with_close_icon"]
                 snapshot = SceneSnapshot(SCENE_POPUP, .95, path, observations)
         attach_preparation_countdown(snapshot, self.baseline_resolution)
@@ -2177,6 +2182,46 @@ class ScreenshotRecognizer:
                 **({"green_fraction": green.confidence} if current_request else {}),
                 "bbox": list(box), "point": [(box[0] + box[2]) // 2, (box[1] + box[3]) // 2],
                 "confidence": match.confidence, "template": str(template)}
+
+    def _clipped_home_hud(self, path, texts, resolution):
+        """Missing gold and two trailing elixir groups on a downscaled full frame."""
+        def located(rows, name):
+            return sorted((r for r in rows if r.bbox and self._in_observed_roi(r, RESOURCE_ROIS[name])
+                           and r.confidence >= .9), key=lambda r: r.bbox[0])
+
+        groups = located(texts, "elixir")
+        if (self.client_version != "19.32.21" or resolution != (2560, 1440)
+                or located(texts, "gold") or len(groups) != 2
+                or not all(.95 <= r.confidence <= 1 and re.fullmatch("[0-9]{3}", r.text) for r in groups)
+                or not 1115 <= groups[0].bbox[0] <= 1135 or not 1205 <= groups[1].bbox[2] <= 1225):
+            return None
+        suffix = "".join(r.text for r in groups)
+        regions = [(1950, 0, 2560, 550), (1970, 0, 2560, 510)]
+        pairs = []
+        for region in regions:
+            rows = [self._baseline_result(r, resolution) for r in self.provider.recognize(path, region)]
+            anchors = _current_home_full_ocr_resources(rows, path, resolution, None)
+            if not anchors:
+                return None
+            pairs.append(anchors)
+        first, second = pairs
+        if any(first[k]["value"] != second[k]["value"] for k in RESOURCE_NAMES):
+            return None
+        elixir = str(first["elixir"]["value"])
+        if len(elixir) != 8 or not elixir.endswith(suffix):
+            return None
+        for name in ("dark_elixir", "gems"):
+            full = located(texts, name)
+            if len(full) != 1 or parse_resource_number(full[0].text) != first[name]["value"]:
+                return None
+        for name, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272)):
+            value = str(first[name]["value"])
+            native = self._native_amount(path, center, 2440, hud=True)
+            if (not native or native[0].text != value or native[1].get("digit_count") != len(value)
+                    or len(native[1].get("native_reads", ())) != 2):
+                return None
+        extra = [OCRText(**first[name]["ocr"]) for name in RESOURCE_NAMES]
+        return first, [r for r in extra if r not in texts], list(map(list, regions))
 
     def _recheck_home_hud(self, path, texts, resolution):
         """Recover a single missing row from four independently located HUD labels."""

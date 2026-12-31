@@ -40,3 +40,77 @@ def test_weak_full_screen_number_cannot_replace_missing_native_proof(tmp_path):
                                          [OCRText("3244892", .85, (1124, 122, 1220, 148))],
                                          (2560, 1440), new_home_hud=True)
     assert values["dark_elixir"] is None
+
+
+@pytest.mark.parametrize("fault", ["", "partial", "conflict", "other_gold", "wrong_gems", "weak", "missing"])
+def test_clipped_gold_and_elixir_require_two_complete_crops_and_digit_proof(tmp_path, fault):
+    from autococ.home_evidence import RESOURCE_ROIS
+    provider = Mock()
+    reader = ScreenshotRecognizer(provider=provider)
+    reader.client_version = "19.32.21"
+    data = dict(gold="29811239", elixir="27382658", dark_elixir="410908", gems="1419")
+    rows = [OCRText(value, .99, RESOURCE_ROIS[k]) for k, value in data.items()]
+    crop = [OCRText(r.text, .99, tuple(2 * v for v in r.bbox)) for r in rows]
+    initial = [OCRText("382", .99, (1125, 74, 1172, 100)), OCRText("658", .99, (1169, 74, 1219, 100)),
+               *rows[2:]]
+    other = crop.copy()
+    if fault == "partial":
+        initial.pop(0)
+    if fault == "conflict":
+        other[1] = OCRText("26382658", .99, crop[1].bbox)
+    if fault == "other_gold":
+        initial.append(rows[0])
+    if fault == "wrong_gems":
+        initial[-1] = OCRText("999", .99, rows[-1].bbox)
+    if fault == "weak":
+        other[1] = OCRText(other[1].text, .94, crop[1].bbox)
+    provider.recognize.side_effect = [crop, other]
+    reader._native_amount = Mock(side_effect=[(r, dict(digit_count=len(r.text),
+                                                        native_reads=[] if fault == "missing" else [1, 2]))
+                                              for r in rows[:3]])
+    checked = reader._clipped_home_hud(tmp_path / "hud.png", initial, (2560, 1440))
+    if fault:
+        assert checked is None
+    else:
+        assert checked[0]["elixir"]["value"] == 27382658 and len(checked[2]) == 2
+
+
+@pytest.mark.parametrize("fault", ["", "price", "title", "stale", "account", "repeat"])
+def test_phase_notice_rechecks_at_most_once(tmp_path, monkeypatch, fault):
+    from types import SimpleNamespace
+    from autococ.agent import device
+    from autococ.agent.goals import initial
+    from autococ.agent.store import Store
+    from autococ.errors import FlowError
+    from autococ.overlay import phase_end_notice
+
+    rows = [dict(text=t, bbox=b, confidence=.999) for t, b in (
+        ("X", (945, 140, 986, 178)), ("精工防御阶段已结束！", (534, 154, 740, 182)),
+        ("当前精制阶段已结束，精制台已重置。为下个精制阶段做准备吧！", (340, 402, 935, 428)),
+        ("继续", (614, 549, 666, 582)), ("100", (1161, 174, 1220, 198)))]
+    first = SimpleNamespace(scene="popup", screenshot_path=tmp_path / "missing.png",
+                            observations=dict(source_resolution=[2560, 1440], buttons=[], ocr=rows,
+                                              frame_id="a", observed_at_monotonic=device.time.monotonic()))
+    if fault in ("price", "title"):
+        rows[1]["text"] = "购买" if fault == "price" else "新消息"
+        assert not phase_end_notice(first)
+        return
+    obj = object.__new__(device.Device)
+    obj.store = Store(tmp_path / "db", initialize=True)
+    obj.task = obj.store.create(dict(initial(), gems=101 if fault == "account" else 100))
+    with obj.store.change(obj.task) as state:
+        state.update(status="running", notice_attempted=fault == "repeat")
+    obj.session, obj.stop, obj.log = Mock(), Mock(), Mock()
+    obj.session.pending.action = None
+    second = SimpleNamespace(scene="popup", observations=dict(first.observations, frame_id="a" if fault == "stale" else "b"))
+    obj.session.observe.return_value = second
+    monkeypatch.setattr(device, "phase_end_notice", lambda _: True)
+    if fault:
+        with pytest.raises(FlowError):
+            obj.dismiss_phase_end(first)
+        obj.session.tap.assert_not_called()
+    else:
+        obj.dismiss_phase_end(first)
+        with pytest.raises(FlowError):
+            obj.dismiss_phase_end(first)
+        obj.session.tap.assert_called_once_with(second, (965, 159), reason="Close verified defense phase notice")

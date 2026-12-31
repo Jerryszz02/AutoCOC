@@ -29,6 +29,44 @@ BOUNDARIES = {"launch", "collect", "request", "train", "battle",
               "after_collect", "after_request", "after_train"}
 
 
+def phase_end_notice(frame):
+    """Only the informational end-of-phase panel on the pinned Chinese client."""
+    o = frame.observations
+    if (frame.scene not in ("unknown", "popup") or o.get("account_in_use") or o.get("surrender_dialog")
+            or tuple(o.get("source_resolution", ())) != (2560, 1440) or o.get("buttons") != []):
+        return False
+    rows = o.get("ocr", [])
+    labels = {
+        "X": (937, 131, 993, 186, .94),
+        "精工防御阶段已结束！": (515, 145, 766, 190, .97),
+        "当前精制阶段已结束，精制台已重置。为下个精制阶段做准备吧！": (315, 395, 965, 445, .97),
+        "继续": (606, 540, 675, 590, .97),
+    }
+    if len(rows) < 4 or DENY.search("".join("".join(row["text"].split()) for row in rows)):
+        return False
+    for row in rows:
+        x, y, a, b = row["bbox"]
+        if a <= 280 or x >= 1000 or b <= 127 or y >= 636:
+            continue
+        expected = labels.pop(row["text"], None)
+        if not expected:
+            return False
+        l, t, r, bottom, minimum = expected
+        if not (l <= x < a <= r and t <= y < b <= bottom and minimum <= row["confidence"] <= 1):
+            return False
+    if labels:
+        return False
+    source = read_frame(frame.screenshot_path)
+    if source is None or source.shape != (1440, 2560, 3):
+        return False
+    im = cv2.resize(source, (1280, 720), interpolation=cv2.INTER_AREA)
+    # Match both controls and the full notice body. A model can never select them.
+    return all(hashlib.sha256(im[y:b, x:a].tobytes()).hexdigest() == digest for x, y, a, b, digest in (
+        (940, 135, 990, 183, "64cb9750fc8199cdf4d46c5f6ba8ee685ffc62d6704250e3d1ff746710291660"),
+        (535, 525, 746, 607, "08dd6aeee00062b9f40cdcb454fe688119a15f4680174308f64df69bc5a6d86d"),
+        (319, 397, 945, 432, "86f524f6de99b11e5df116f0ecfc1865969b0e77d551be92da466e99cdfce60a")))
+
+
 def candidate(frame):
     """Keep all but the matched icon private. Require a centered framed announcement."""
     o = frame.observations
