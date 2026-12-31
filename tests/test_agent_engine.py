@@ -365,3 +365,29 @@ def test_reconnect_before_during_after_deployment(scenario, monkeypatch, stage, 
             finish(s, token, result)
     assert db.load(task)["count"] == int(placed)
     d.session.tap.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["", "bad_text", "header", "low", "shift", "account", "duplicate", "payment"])
+def test_network_disconnect_requires_the_exact_central_dialog(fault):
+    rows = [
+        dict(text="连接中断", bbox=(329, 291, 429, 326), confidence=.999),
+        dict(text="与服务器失去连接，请检查您的网络连接后再次尝试。", bbox=(330, 332, 756, 358), confidence=.999),
+        dict(text="重试", bbox=(337, 407, 375, 430), confidence=.999),
+    ]
+    button = dict(name="retry", text="重试", point=[356, 418], bbox=list(rows[-1]["bbox"]), confidence=.999)
+    if fault == "bad_text":
+        rows[1]["text"] = "操作失败，请重试"
+    if fault == "header":
+        rows[0]["bbox"] = (329, 120, 429, 160)
+    if fault == "low":
+        rows[1]["confidence"] = .85
+    if fault == "shift":
+        button["bbox"][0] += 2
+    if fault == "account":
+        rows.append(dict(text="其他设备登录"))
+    if fault == "duplicate":
+        rows.append(rows[2])
+    if fault == "payment":
+        rows.append(dict(text="确认支付"))
+    frame = SimpleNamespace(scene="disconnected", confidence=.95, observations=dict(ocr=rows, buttons=[button]))
+    assert ordinary_disconnect(frame) == (not fault)

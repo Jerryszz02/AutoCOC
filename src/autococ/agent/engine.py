@@ -6,7 +6,7 @@ from ..errors import FlowError, Refused, StopRequested
 from ..queue_lock import run_lock
 from ..task_runtime import performance_scope
 from ..task_startup import awake
-from .device import Device
+from .device import Device, Reloaded
 from .goals import Plan, TERMINAL, begin, finish, pick
 from .store import BudgetError
 
@@ -126,6 +126,8 @@ class Engine:
             s["retries"] += 1
             s["issues"] = s.get("issues", 0) + 1
             delay = backoff(s["retries"]) if status == "running" else 0
+            if isinstance(exc, Reloaded):
+                delay = 2  # The new binding must be checked promptly. Repeated taps have a separate cooldown.
             s.update(phase=message + (f" · {delay} 秒后复查" if delay else ""),
                      status=status, retry_at=time.time()+delay if delay else None)
             if "昵称区域" in message and s["retries"] >= 3:

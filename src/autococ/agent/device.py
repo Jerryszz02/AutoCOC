@@ -37,6 +37,10 @@ def profile(path, folder, kind):
     return prepare_queue(config)
 
 
+class Reloaded(FlowError):
+    """A verified reload was sent. Discard the old window binding."""
+
+
 def ordinary_disconnect(frame):
     if frame.scene != "disconnected" or frame.confidence < .9:
         return False
@@ -45,6 +49,19 @@ def ordinary_disconnect(frame):
     if re.search("设备|登录|登陆|账号|帐号|购买|支付|充值|维护|切换|更新|验证|封禁|异地", text):
         return False
     _require_retry(frame)
+    if "连接中断" in text:
+        required = (("连接中断", 275, 330),
+                    ("与服务器失去连接，请检查您的网络连接后再次尝试。", 325, 375),
+                    ("重试", 380, 460))
+        for label, low, high in required:
+            hits = [r for r in rows if r.get("text") == label and .95 <= r.get("confidence", 0) <= 1
+                    and len(r.get("bbox", ())) == 4 and 305 <= r["bbox"][0] < r["bbox"][2] <= 975
+                    and low <= r["bbox"][1] < r["bbox"][3] <= high]
+            if len(hits) != 1:
+                return False
+        buttons = [b for b in frame.observations["buttons"] if b.get("name") == "retry"]
+        return (len(buttons) == 1 and buttons[0].get("text") == "重试"
+                and tuple(buttons[0]["bbox"]) == tuple(hits[0]["bbox"]))
     return idle_dialog(frame) or any(
         re.fullmatch(r"(?:您已与服务器断开连接|与服务器断开连接|网络连接已断开|您已断开连接)[。！!]?",
                      "".join(r["text"].split())) and r["confidence"] >= .93
@@ -228,7 +245,7 @@ class Device:
             session.click(again, "retry", region=RETRY_REGION)
             self.log("已点击重新载入")
             self.stop.wait(6)
-            raise FlowError("重连后重新绑定设备与账号")
+            raise Reloaded("重连后重新绑定设备与账号")
         if scene == "popup" and phase_end_notice(frame):
             self.dismiss_phase_end(frame)
             return
