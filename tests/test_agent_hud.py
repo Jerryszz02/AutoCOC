@@ -42,7 +42,7 @@ def test_weak_full_screen_number_cannot_replace_missing_native_proof(tmp_path):
     assert values["dark_elixir"] is None
 
 
-@pytest.mark.parametrize("fault", ["", "split", "bad_split", "partial", "conflict",
+@pytest.mark.parametrize("fault", ["", "split", "three_groups", "bad_split", "partial", "conflict",
                                   "other_gold", "wrong_gems", "weak", "missing"])
 def test_clipped_gold_and_elixir_require_two_complete_crops_and_digit_proof(tmp_path, fault):
     from autococ.home_evidence import RESOURCE_ROIS
@@ -55,6 +55,11 @@ def test_clipped_gold_and_elixir_require_two_complete_crops_and_digit_proof(tmp_
     initial = [OCRText("382", .99, (1125, 74, 1172, 100)), OCRText("658", .99, (1169, 74, 1219, 100)),
                *rows[2:]]
     other = crop.copy()
+    if fault == "three_groups":
+        initial.extend([OCRText("29 811 239", .94, (1088, 24, 1221, 54)),
+                        OCRText("27", 1, (1091, 74, 1124, 100))])
+        other[-1] = OCRText("1419", .85, crop[-1].bbox)
+        provider.recognize_line.return_value = [crop[-1]]
     if fault == "partial":
         initial.pop(0)
     if fault == "conflict":
@@ -73,7 +78,7 @@ def test_clipped_gold_and_elixir_require_two_complete_crops_and_digit_proof(tmp_
                                                         native_reads=[] if fault == "missing" else [1, 2]))
                                               for r in rows[:3]])
     checked = reader._clipped_home_hud(tmp_path / "hud.png", initial, (2560, 1440))
-    if fault not in ("", "split"):
+    if fault not in ("", "split", "three_groups"):
         assert checked is None
     else:
         assert checked[0]["elixir"]["value"] == 27382658 and len(checked[2]) == 2

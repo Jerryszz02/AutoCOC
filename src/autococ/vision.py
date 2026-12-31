@@ -2192,9 +2192,12 @@ class ScreenshotRecognizer:
         groups = located(texts, "elixir")
         gold = located(texts, "gold")
         if (self.client_version != "19.32.21" or resolution != (2560, 1440)
-                or len(gold) > 2 or len(groups) != 2
-                or not all(.95 <= r.confidence <= 1 and re.fullmatch("[0-9]{3}", r.text) for r in groups)
-                or not 1115 <= groups[0].bbox[0] <= 1135 or not 1205 <= groups[1].bbox[2] <= 1225):
+                or len(gold) > 2 or len(groups) not in (2, 3)
+                or not all(.95 <= r.confidence <= 1 and re.fullmatch("[0-9]{3}", r.text) for r in groups[-2:])
+                or not 1115 <= groups[-2].bbox[0] <= 1135 or not 1205 <= groups[-1].bbox[2] <= 1225):
+            return None
+        if len(groups) == 3 and (not re.fullmatch("[1-9][0-9]", groups[0].text)
+                                 or groups[0].confidence < .95 or groups[0].bbox[0] >= groups[1].bbox[0]):
             return None
         if len(gold) == 1 and (not 1070 <= gold[0].bbox[0] <= 1120 or not 1205 <= gold[0].bbox[2] <= 1225
                                or not re.fullmatch("[0-9]{8}", gold[0].text.replace(" ", ""))):
@@ -2209,11 +2212,23 @@ class ScreenshotRecognizer:
         pairs = []
         for region in regions:
             rows = [self._baseline_result(r, resolution) for r in self.provider.recognize(path, region)]
-            anchors = _current_home_full_ocr_resources(rows, path, resolution, None)
+            # A partly clipped gem label must agree with both the full-frame
+            # digits and an independent, complete fixed line. Never infer a gem count.
+            gems = located(texts, "gems")
+            if not located(rows, "gems") and len(gems) == 1 and gems[0].confidence >= .95:
+                fixed = tuple(v * 2 for v in RESOURCE_ROIS["gems"])
+                read = getattr(self.provider, "recognize_line", None)
+                check = read(path, fixed) if callable(read) else None
+                if (not isinstance(check, list) or len(check) != 1 or check[0].bbox != fixed
+                        or not .99 <= check[0].confidence <= 1 or check[0].text != gems[0].text):
+                    return None
+                rows.append(gems[0])
+            anchors = _current_home_full_ocr_resources(
+                rows, path, resolution, getattr(self.provider, "recognize_line", None))
             if not anchors:
                 return None
             pairs.append(anchors)
-        first, second = pairs
+        first, second = sorted(pairs, key=lambda p: sum("line_verification" in a for a in p.values()))
         if any(first[k]["value"] != second[k]["value"] for k in RESOURCE_NAMES):
             return None
         if gold and "".join(r.text.replace(" ", "") for r in gold) != str(first["gold"]["value"]):
