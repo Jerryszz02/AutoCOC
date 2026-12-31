@@ -137,6 +137,9 @@ class Device:
             raise Refused("宝石读数变化，挂起复核")
         if not action and not self.marker.exists():
             self.remember_home(session.last_snapshot)
+        if s.get("diagnosed"):
+            with self.store.change(self.task) as current:
+                current.pop("diagnosed", None)
         self.log("主村账号已确认", startup=startup.log.get("total_sec"))
 
     def remember_home(self, frame):
@@ -228,10 +231,14 @@ class Device:
         if scene == "popup" and candidate(frame):
             session.recovery.recover(session, frame)
             return
-        if scene in ("unknown", "popup") and self.store.load(self.task)["retries"] >= 2:
+        state = self.store.load(self.task)
+        if (scene in ("unknown", "popup") and state["retries"] >= 2
+                and scene not in state.get("diagnosed", [])):
             from .planner import diagnose
             suggestion = diagnose(self.wallet, scene, action.get("kind") in ("regular", "event"),
                                    self.run, stop=self.stop)
+            with self.store.change(self.task) as current:
+                current.setdefault("diagnosed", []).append(scene)
             self.log("受限恢复建议", suggestion=suggestion)
             if suggestion == "pause":
                 raise Refused("无法确定当前弹窗，等待复核")

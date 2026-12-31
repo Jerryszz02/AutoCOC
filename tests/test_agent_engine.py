@@ -252,3 +252,20 @@ def test_compact_only_current_and_confirmed_run(tmp_path):
     d.compact(reconciled=old)
     assert [len(list(p.iterdir())) for p in folders] == [7, 11, 2]
     assert all((p / "unrelated.png").exists() for p in folders)
+
+def test_unknown_scene_diagnosed_once_until_confirmed_home(scenario, monkeypatch):
+    from autococ.agent import planner
+    from autococ.agent.device import Device
+
+    db, task, _ = scenario
+    obj = object.__new__(Device)
+    obj.task, obj.store, obj.run, obj.wallet, obj.stop = task, db, "fixture", object(), Event()
+    obj.session = SimpleNamespace(observe=lambda _: SimpleNamespace(scene="unknown", observations={}))
+    with db.change(task) as s:
+        s.update(status="running", retries=3)
+    calls = []
+    monkeypatch.setattr(planner, "diagnose", lambda *a, **k: calls.append(a[1]) or "wait")
+    with pytest.raises(FlowError, match="等待画面恢复"):
+        obj.restore(None, {})
+    obj.restore(None, {})
+    assert calls == ["unknown"] and db.load(task)["diagnosed"] == ["unknown"]

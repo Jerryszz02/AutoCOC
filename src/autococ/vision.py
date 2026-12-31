@@ -2184,7 +2184,7 @@ class ScreenshotRecognizer:
                 "confidence": match.confidence, "template": str(template)}
 
     def _clipped_home_hud(self, path, texts, resolution):
-        """Missing or split gold and two trailing elixir groups on a downscaled frame."""
+        """Recheck two trailing elixir groups against the entire native HUD."""
         def located(rows, name):
             return sorted((r for r in rows if r.bbox and self._in_observed_roi(r, RESOURCE_ROIS[name])
                            and r.confidence >= .9), key=lambda r: r.bbox[0])
@@ -2192,16 +2192,20 @@ class ScreenshotRecognizer:
         groups = located(texts, "elixir")
         gold = located(texts, "gold")
         if (self.client_version != "19.32.21" or resolution != (2560, 1440)
-                or len(gold) not in (0, 2) or len(groups) != 2
+                or len(gold) > 2 or len(groups) != 2
                 or not all(.95 <= r.confidence <= 1 and re.fullmatch("[0-9]{3}", r.text) for r in groups)
                 or not 1115 <= groups[0].bbox[0] <= 1135 or not 1205 <= groups[1].bbox[2] <= 1225):
             return None
-        if gold and (not all(.95 <= r.confidence <= 1 and re.fullmatch("[0-9 ]+", r.text) for r in gold)
-                     or abs(gold[0].bbox[1] - gold[1].bbox[1]) > 6
-                     or not -10 <= gold[1].bbox[0] - gold[0].bbox[2] <= 16):
+        if len(gold) == 1 and (not 1070 <= gold[0].bbox[0] <= 1120 or not 1205 <= gold[0].bbox[2] <= 1225
+                               or not re.fullmatch("[0-9]{8}", gold[0].text.replace(" ", ""))):
+            return None
+        if len(gold) == 2 and (
+                not all(.95 <= r.confidence <= 1 and re.fullmatch("[0-9 ]+", r.text) for r in gold)
+                or abs(gold[0].bbox[1] - gold[1].bbox[1]) > 6
+                or not -14 <= gold[1].bbox[0] - gold[0].bbox[2] <= 16):
             return None
         suffix = "".join(r.text for r in groups)
-        regions = [(1950, 0, 2560, 550), (1970, 0, 2560, 510)]
+        regions = [(1920, 0, 2560, 470), (1970, 0, 2560, 510)]
         pairs = []
         for region in regions:
             rows = [self._baseline_result(r, resolution) for r in self.provider.recognize(path, region)]
