@@ -1005,6 +1005,24 @@ class ScreenshotRecognizer:
                 item = min(readings, key=lambda row: row.confidence)
                 return self._baseline_result(item, (2560, 1440)), {
                     "digit_count": len(boxes) - int(bonus), "native_reads": [asdict(row) for row in readings]}
+        # The thousands gap can be read as a dash on a colored HUD. Never
+        # strip punctuation or trust a longer full-screen guess. Require one
+        # complete raw crop plus a second, differently padded glyph-only read.
+        masked_read = getattr(self.provider, "recognize_line_image", None)
+        if (hud and not bonus and self.client_version == "19.32.21" and len(readings) == 1
+                and callable(masked_read)):
+            first = readings[0]
+            region = (start-6, center-height+2, end+6, center+height-2)
+            roi = image[region[1]:region[3], region[0]:region[2]]
+            white = cv2.inRange(roi, (216, 216, 216), (255, 255, 255))
+            rows = masked_read(cv2.cvtColor(white, cv2.COLOR_GRAY2BGR))
+            if (isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], OCRText)
+                    and .98 <= rows[0].confidence <= 1 and re.sub(r"\s", "", rows[0].text) == first.text):
+                second = OCRText(first.text, rows[0].confidence, region)
+                item = min((first, second), key=lambda row: row.confidence)
+                return self._baseline_result(item, (2560, 1440)), {
+                    "digit_count": len(boxes), "native_reads": [asdict(first), asdict(second)],
+                    "second_source": "white_glyphs"}
         return None
 
     def _settlement_observation(
@@ -2351,7 +2369,8 @@ class ScreenshotRecognizer:
                     candidates = [(item.confidence, int(item.text), item)]
                     source = "native_digits"
                     tight_evidence = proof
-                elif len(candidates) == 1 and re.match(r"^0\d", candidates[0][2].text):
+                elif len(candidates) == 1 and (re.match(r"^0\d", candidates[0][2].text)
+                                               or candidates[0][0] < .9):
                     candidates = []
             if new_home_hud and source != "line_roi" and len(candidates) != 1:
                 # The new wide balance can be split into overlapping OCR fragments.
