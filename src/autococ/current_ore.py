@@ -142,6 +142,19 @@ def _blacksmith_title(image, rows):
     return True
 
 
+def _level_eleven_labels(image):
+    # The return zoom can remove one antialiased pixel at (11,18) on
+    # Information. Pin both observed masks, with no tolerance elsewhere.
+    for left, right, expected in (
+            (548, 593, {"3d3c740b7211f50f8ee5f6518381e14a9e93657fb0875952fe794066ea6c5325",
+                        "960e8b47af7f2bac5a2c965b7b9dac0d34afdf6c723dad61347c96447b045ef7"}),
+            (689, 731, {"ba6d9284381cef7829eed11e6532730f34aae73cd0c04d71a44895a0c98954a5"})):
+        mask = cv2.inRange(image[585:611, left:right], (195, 195, 195), (255, 255, 255))
+        if hashlib.sha256(mask).hexdigest() not in expected:
+            return False
+    return True
+
+
 def _level_eleven(image, rows):
     # On level 10 this position is an upgrade. The two-button menu must
     # independently prove its title, both labels and the unique anvil icon.
@@ -155,12 +168,8 @@ def _level_eleven(image, rows):
         return None
     # The small Equipment caption often has no OCR row. Match its actual
     # white glyph strokes as well as Information, even when OCR is available.
-    for left, right, expected in (
-            (548, 593, "3d3c740b7211f50f8ee5f6518381e14a9e93657fb0875952fe794066ea6c5325"),
-            (689, 731, "ba6d9284381cef7829eed11e6532730f34aae73cd0c04d71a44895a0c98954a5")):
-        mask = cv2.inRange(image[585:611, left:right], (195, 195, 195), (255, 255, 255))
-        if hashlib.sha256(mask).hexdigest() != expected:
-            return None
+    if not _level_eleven_labels(image):
+        return None
     tile = read_template(_TEMPLATES / "ore_equipment_19_32_21.png")
     scores = cv2.matchTemplate(image[502:608, 372:917], tile, cv2.TM_CCOEFF_NORMED)
     _, peak, _, (x, y) = cv2.minMaxLoc(scores)

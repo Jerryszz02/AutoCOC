@@ -407,6 +407,30 @@ def test_post_battle_zoom_rejects_shifted_duplicate_or_changed_landmark(monkeypa
     assert not ore._match(image, name)
 
 
+def test_level_eleven_pinned_return_labels_reject_other_pixel_changes():
+    image = np.zeros((720, 1280, 3), np.uint8)
+    # Each integer is one row of the white lettering only, MSB first.
+    for x, y, width, rows in (
+            (548, 590, 45, [0x4002000, 0x10403ff80, 0x17fc20080, 0x200030080,
+                            0x220020080, 0x600020080, 0xe00020080, 0x23fc20080,
+                            0x20001ff80, 0x23f800000, 0x220429880, 0x220448840,
+                            0x220c48240, 0x220c0fe00]),
+            (689, 589, 42, [0x108020000, 0xd0803fc00, 0x108060c00, 0x3080b1800,
+                            0x1d0c00f000, 0x10001f000, 0x1e0700, 0x1fff000000,
+                            0x1a00ffc00, 0x332084200, 0xe1c0ffe00, 0x140c084200,
+                            0xc3084600, 0x2010c0600])):
+        for offset, row in enumerate(rows):
+            image[y + offset, x:x + width] = ((row >> np.arange(width - 1, -1, -1)) & 1)[:, None] * 255
+    assert ore._level_eleven_labels(image)
+    image[603, 559] = 0
+    assert ore._level_eleven_labels(image)
+    image[603, 560] ^= 255
+    assert not ore._level_eleven_labels(image)
+    image[603, 560] ^= 255
+    image[599, 710] ^= 255
+    assert not ore._level_eleven_labels(image)
+
+
 def test_level_eleven_never_uses_the_upgrade_position_based_on_ocr_alone():
     rows = [dict(text="铁匠铺（11级）", bbox=[546, 457, 719, 502], confidence=.95),
             dict(text="信息", bbox=[552, 584, 592, 612], confidence=1),
