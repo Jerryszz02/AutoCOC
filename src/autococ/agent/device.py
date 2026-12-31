@@ -13,7 +13,7 @@ from ..live_session import connect
 from ..objectives import read_progress
 from ..overlay import Recovery, candidate, phase_end_notice
 from ..preflight import storage
-from ..recovery import _require_retry
+from ..recovery import RETRY_REGION, _require_retry
 from ..routine_config import GoalConfig, RoutineConfig, TaskSpec
 from ..single_round import SingleRunner, inventory, prepare_queue
 from ..task_ledger import file_hash
@@ -215,13 +215,17 @@ class Device:
             if not ordinary_disconnect(frame):
                 raise Refused("非普通断线，禁止重新载入")
             again = session.observe("agent-reload-check")
-            if not ordinary_disconnect(again):
+            if (not ordinary_disconnect(again) or not frame.observations.get("frame_id")
+                    or not again.observations.get("frame_id")
+                    or again.observations["frame_id"] == frame.observations.get("frame_id")):
                 raise FlowError("断线画面已变化")
             with self.store.change(self.task) as s:
+                if s["status"] != "running" or self.stop.is_set():
+                    raise FlowError("任务已暂停或停止，取消重新载入")
                 if time.time() - s.get("last_reload", 0) < 90:
                     raise FlowError("等待上一轮重连")
                 s["last_reload"] = time.time()
-            session.click(again, "retry")
+            session.click(again, "retry", region=RETRY_REGION)
             self.log("已点击重新载入")
             self.stop.wait(6)
             raise FlowError("重连后重新绑定设备与账号")

@@ -294,3 +294,71 @@ def test_unknown_scene_diagnosed_once_until_confirmed_home(scenario, monkeypatch
         obj.restore(None, {})
     obj.restore(None, {})
     assert calls == ["unknown"] and db.load(task)["diagnosed"] == ["unknown"]
+
+
+@pytest.mark.parametrize("stage,placed", [
+    ("enemy_village", False), ("battle", True), ("settlement", True), ("village", True),
+    ("village", False), ("collect", False), ("request", False),
+])
+def test_reconnect_before_during_after_deployment(scenario, monkeypatch, stage, placed):
+    from unittest.mock import Mock, call
+    from autococ.agent import device
+    from autococ.agent.goals import begin, finish
+    from autococ.recovery import RETRY_REGION
+
+    db, task, _ = scenario
+    d = object.__new__(device.Device)
+    d.store, d.task, d.session, d.stop, d.log = db, task, Mock(), Mock(), Mock()
+    d.stop.is_set.return_value = False
+    before = dict(gold=9000, gems=10)
+    after = dict(gold=7200 if not placed else 9500, gems=10)
+    kind = stage if stage in ("collect", "request") else "regular"
+    with db.change(task) as s:
+        s.update(status="running", started=1, gems=10, last_home=before)
+        token = begin(s, kind)
+        s["action"].update(deployed=placed, reserved=True, sent=True)
+    action = db.load(task)["action"]
+
+    def disconnected(number):
+        return SimpleNamespace(scene="disconnected", confidence=1, observations=dict(
+            frame_id=number, buttons=[dict(name="retry", point=[381, 419], bbox=[320, 390, 480, 440], confidence=1)],
+            ocr=[dict(text=t, confidence=1, bbox=[400, y, 650, y+20]) for t, y in (
+                ("还在吗？", 290), ("因为太久没有进行操作，您已断开连接。", 330), ("重新载入游戏", 400))]))
+
+    a, b = disconnected("a"), disconnected("b")
+    home = SimpleNamespace(scene="village", observations={})
+    settlement = SimpleNamespace(scene="settlement", observations={})
+    actual = (home if stage in ("village", "collect", "request") else settlement if stage == "settlement"
+              else SimpleNamespace(scene=stage, observations={}))
+    d.session.observe.side_effect = [a, a, a, b, a, b, actual]
+    d.session.wait_for.side_effect = [settlement, home] if stage in ("battle", "enemy_village") else [home]
+    d.session.pending.action = "battle" if kind == "regular" else kind
+    with pytest.raises(FlowError, match="断线画面已变化"):
+        d.restore(Mock(), action)
+    d.session.click.assert_not_called()
+    with pytest.raises(FlowError, match="重连后重新绑定"):
+        d.restore(Mock(), action)
+    with pytest.raises(FlowError, match="等待上一轮重连"):
+        d.restore(Mock(), action)
+    d.restore(Mock(), action)
+    calls = [call(b, "retry", region=RETRY_REGION)]
+    if actual is not home:
+        calls.append(call(settlement, "return_home"))
+    assert d.session.click.call_args_list == calls
+    assert db.load(task)["action"] == action
+    d.strict = False
+    d.session.last_snapshot = home
+    monkeypatch.setattr(device, "inventory", lambda frame: after if frame is home else None)
+    if kind == "request":
+        with pytest.raises(device.Refused, match="禁止重放"):
+            d.reconcile(db.load(task))
+        d.session.pending.confirm.assert_not_called()
+        return
+    result = d.reconcile(db.load(task))
+    d.session.pending.confirm.assert_called_once_with(d.session.pending.action)
+    with db.change(task) as s:
+        finish(s, token, result)
+        with pytest.raises(FlowError, match="重复"):
+            finish(s, token, result)
+    assert db.load(task)["count"] == int(placed)
+    d.session.tap.assert_not_called()
