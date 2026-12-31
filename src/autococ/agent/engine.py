@@ -4,6 +4,7 @@ import time
 
 from ..errors import FlowError, Refused, StopRequested
 from ..queue_lock import run_lock
+from ..task_ledger import BalanceUnavailable
 from ..task_runtime import performance_scope
 from ..task_startup import awake
 from .device import Device, NetworkReview, Reloaded
@@ -126,6 +127,8 @@ class Engine:
             s["retries"] += 1
             s["issues"] = s.get("issues", 0) + 1
             delay = backoff(s["retries"]) if status == "running" else 0
+            if isinstance(exc, BalanceUnavailable):
+                delay = max(30, delay)
             if isinstance(exc, Reloaded):
                 delay = 2  # The new binding must be checked promptly. Repeated taps have a separate cooldown.
             if isinstance(exc, NetworkReview):

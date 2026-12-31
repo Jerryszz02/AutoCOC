@@ -59,6 +59,47 @@ def scenario(tmp_path, monkeypatch):
     return db, task, Engine(db, task, None, factory=FakeDevice)
 
 
+@pytest.mark.parametrize("failure", ["dns", "timeout", 408, 429, 503, 401, 403, 200])
+def test_balance_failure_never_opens_search_or_reserves(scenario, monkeypatch, failure):
+    import socket
+    from unittest.mock import Mock
+    from autococ.task_ledger import BalanceUnavailable, balance
+    from autococ.agent.store import BudgetError
+
+    db, task, e = scenario
+    e.device = FakeDevice(db, task, None, e.stop)
+    e.device.wallet.available = balance
+    e.wake.set()
+    with db.change(task) as s:
+        s.update(status="running", started=1)
+    connection = Mock()
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test")
+    monkeypatch.setattr("autococ.task_ledger.http.client.HTTPSConnection", lambda *a, **k: connection)
+    if failure in ("dns", "timeout"):
+        connection.request.side_effect = socket.gaierror() if failure == "dns" else TimeoutError()
+    else:
+        response = connection.getresponse.return_value
+        response.status = failure
+        response.read.return_value = (b'{"is_available":false,"balance_infos":'
+                                      b'[{"currency":"CNY","total_balance":"0"}]}')
+    retry = failure in ("dns", "timeout", 408, 429, 503)
+    with pytest.raises(BalanceUnavailable if retry else BudgetError) as caught:
+        e.step(db.load(task))
+    e.on_error(caught.value)
+    s = db.load(task)
+    assert s["status"] == ("running" if retry else "budget")
+    assert ("30 秒后复查" in s["phase"]) == retry
+    assert not s["action"] and not s["searches"] and db.bill(task)["calls"] == 0
+    assert e.device.called == ["open"]
+    connection.close.assert_called_once()
+    if retry:
+        e.device.wallet.available = lambda _: 10
+        e.device.go.set()
+        e.step(s)
+        assert db.load(task)["count"] == 1
+        assert e.device.called == ["open", "open", "regular"]
+
+
 def test_single_owner_and_read_only_history(scenario):
     db, t, e = scenario
     e.start(1)

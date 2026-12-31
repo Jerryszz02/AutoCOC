@@ -8,7 +8,7 @@ import time
 from uuid import uuid4
 
 from ..errors import FlowError
-from ..task_ledger import balance
+from ..task_ledger import BalanceUnavailable, balance
 
 MICRO = 1_000_000
 DEVELOPMENT_LIMIT = 50 * MICRO
@@ -167,6 +167,8 @@ class Wallet:
         self.check(kind)
         try:
             available = money(self.available("DEEPSEEK_API_KEY"))
+        except BalanceUnavailable:
+            raise
         except Exception:
             raise BudgetError("无法确认服务商可用余额") from None
         if available is None or available < maximum(kind):
