@@ -15,6 +15,7 @@ from ..errors import AutoCOCError, FlowError
 from .engine import Engine
 from .goals import confirm, initial, TERMINAL
 from .planner import propose
+from .review import review, stopped_battle
 from .store import Store, Wallet
 
 FILES = Path(__file__).parent / "ui"
@@ -51,6 +52,10 @@ class Desktop:
             s = self.store.load(task)
             if not s.get("desktop"):
                 raise FlowError("非桌面任务")
+            if s["status"] == "draft" and not self.active():
+                pending = stopped_battle(self.store)
+                if pending:
+                    result["review"] = pending[0]
             with self.store.transaction() as db:
                 messages = db.execute("""SELECT json_extract(detail,'$.text') FROM events
                     WHERE task=? AND json_extract(detail,'$.event')='用户'
@@ -80,7 +85,9 @@ class Desktop:
             suggestion = propose(Wallet(self.store, task), args["text"], args["message"])
             return suggestion
         with self.lock:
-            if op == "plan":
+            if op == "review" and not self.active():
+                review(self.store, self.config, task, args["version"], args["expected"])
+            elif op == "plan":
                 confirm(self.store, task, args["version"], args["message"], args["plan"],
                         args.get("mode", "set"), budget=args.get("budget", ...), preview=args.get("preview"))
                 if args.get("text"):

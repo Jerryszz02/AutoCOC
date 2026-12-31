@@ -126,7 +126,7 @@ function render(data){
     if(done(s)){
       const ores=s.ores?'\n矿石库存 '+['闪亮 '+s.ores.shiny,'辉光 '+s.ores.glowy,'星辉 '+s.ores.starry].join(' / '):'';
       const stock=s.last_home?'\n最后核实库存 '+resources.map(k=>names[k]+' '+s.last_home[k].toLocaleString()).join(' / '):'';
-      const pending=s.action?'\n停止时有步骤尚未核实，请查看运行记录。':'';
+      const pending=s.action&&['regular','event'].includes(s.action.kind)?'\n停止时有战斗尚未核实。请回到主村，新建任务后根据提示核实。':s.action?'\n停止时有步骤尚未核实，请查看运行记录。':'';
       const summary=s.phase+' · '+duration(s.ended-s.started)+'\n完成 '+s.count+' 场 · 确认胜场 '+s.wins+
         ' · 胜负未知 '+(s.unknown_results||0)+' · 搜敌预留 '+s.searches+' 次\n周期维护 '+s.maintenance+
         ' 次 · 异常 '+(s.issues||0)+' 次 · 估费 '+money(bill.cost)+' · 待确认 '+money(bill.pending)+stock+ores+pending;
@@ -150,6 +150,7 @@ function render(data){
   if(locked)controls='<div class="summary">记录只读</div>'+button(owner?'history-'+owner:'new',owner?'返回当前任务':'新建任务','primary');
   else if(mine)controls='<div class="summary" role="status">'+esc(s.phase)+'</div>'+(s.status==='running'?button('pause','暂停','ghost','pause'):s.status==='pausing'?'':button('resume','继续','primary','play'))+button('stop','停止','ghost stop','stop');
   else controls='<div class="summary">预算 '+money(bill.limit)+' · '+(s.started?'请核对现场再继续':'计划确认后操作游戏')+'</div>'+button('edit','手动编辑')+(p?button('start',s.started?'核对并继续':'开始任务','primary','play'):'');
+  if(data.review&&!locked&&!mine)controls='<div class="summary">有停止后待核实的战斗</div>'+button('review','核实主村','primary');
   setHTML('controls',controls);
   setHTML('chips',locked?'':(p?['还差多少','再打五场','改成打五场','只补满黑油']:['打一场','收资源再查军队','打五场再查矿石']).map(x=>button('chip',x,'')).join(''));
   input.disabled=locked;
@@ -243,6 +244,12 @@ async function dispatch(action,el){
   if(action==='edit')return edit(current.state.plan||{});
   if(action==='send')return send();
   if(action==='chip'){input.value=el.textContent;input.focus();return;}
+  if(action==='review'){
+    const expected=current.review,version=current.state.version,id=current.id;
+    return modal('核实上次停止的战斗','<p>请先回到原账号主村。仅从 MuMu 1 读取两次画面，核实账号、库存和宝石后确认上次战斗已结束。不会点击游戏、续打或开始新任务。</p>',async()=>{
+      render(await api('review',{expected,version},id));dialog.close();toast('已核实回村，新任务仍需确认开始');
+    },'只读核实');
+  }
   if(action==='stop')return modal('停止任务？','<p>立即停止后续输入和重试。已发出的操作无法撤回。</p>',()=>control('stop'),'确认停止',true);
   if(action==='pause'||action==='resume')return control(action);
   if(action==='start'){
