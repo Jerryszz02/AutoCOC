@@ -81,10 +81,10 @@ def revised(s, patch, mode):
     return Plan(**patch)
 
 
-def confirm(store, task, version, message, patch, mode="set"):
+def confirm(store, task, version, message, patch, mode="set", *, budget=...):
     if not message:
         raise ValueError("缺少消息编号")
-    with store.change(task, version=version, message=message) as s:
+    with store.change(task, version=version, message=message, budget=budget) as s:
         if s["status"] in TERMINAL or s.get("sealed"):
             raise FlowError("任务已结束或正在执行收尾动作")
         new = revised(s, patch, mode)

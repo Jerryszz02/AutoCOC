@@ -84,7 +84,7 @@ class Store:
         return json.loads(row[0])
 
     @contextmanager
-    def change(self, task, *, version=None, message=None):
+    def change(self, task, *, version=None, message=None, budget=...):
         with self.transaction() as db:
             s = self.read(db, task)
             if message:
@@ -94,6 +94,12 @@ class Store:
                     raise FlowError("消息已处理") from None
             if version is not None and version != s["version"]:
                 raise FlowError("计划已更新，请重新预览")
+            if budget is not ...:
+                limit = money(budget)
+                spent, held, _ = self.totals(db, task)
+                if limit is not None and limit < spent + held:
+                    raise BudgetError("预算低于已用和待确认金额")
+                db.execute("UPDATE tasks SET budget=? WHERE id=?", (limit, task))
             yield s
             db.execute("UPDATE tasks SET state=? WHERE id=?", (json.dumps(s), task))
 
