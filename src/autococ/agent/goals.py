@@ -167,6 +167,8 @@ def finish(s, token, result):
         if result.get("ended") and (result.get("deployed") or action["deployed"]):
             s["count"] += 1
             s["wins"] += int(result.get("victory") is True)
+            if type(result.get("victory")) is not bool:
+                s["unknown_results"] = s.get("unknown_results", 0) + 1
         if kind == "event" and result.get("unavailable") and s["plan"]["strategy"] == "prefer_event":
             s["fallback"] = True
     elif kind in HOME:

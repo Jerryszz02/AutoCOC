@@ -104,3 +104,27 @@ def test_private_content_stays_local(app):
         with pytest.raises(ValueError):
             propose(wallet, text, "msg", transport=lambda *_: pytest.fail("unexpected external request"))
     assert app.store.bill(t)["calls"] == 0
+
+
+def test_refresh_cannot_start_a_different_revision(app, monkeypatch):
+    task = app.call("new")["id"]
+    app.call("plan", task, version=0, message="a", plan={"battles": 1}, text="打一场")
+    app.call("plan", task, version=1, message="b", plan={"battles": 3}, text="改为三场")
+    monkeypatch.setattr("autococ.agent.desktop.Engine", lambda *_: pytest.fail("unexpected device owner"))
+    with pytest.raises(FlowError, match="重新核对"):
+        app.call("start", task, version=1)
+    for i in range(90):
+        app.store.log(task, event="库存判定", count=i)
+    recent = app.call("state", task)
+    assert recent["messages"] == ["打一场", "改为三场"]
+    assert len(recent["events"]) == 80
+    assert app.engine is None and recent["state"]["status"] == "draft"
+
+
+def test_completed_round_with_missing_result_is_not_a_loss():
+    from autococ.agent.goals import finish
+
+    s = dict(initial(), status="running", plan=asdict(Plan(battles=3)))
+    for result in ({"victory": True}, {"victory": False}, {}):
+        finish(s, begin(s, "regular"), dict(result, ended=True, deployed=True))
+    assert (s["count"], s["wins"], s["unknown_results"]) == (3, 1, 1)

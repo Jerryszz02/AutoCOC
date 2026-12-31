@@ -120,12 +120,16 @@ function render(data){
   $('phase').textContent=statuses[s.status];
   $('phase').className=s.status;
   setHTML('history',history.map(h=>'<button data-do="history-'+h.id+'" class="'+(h.id===id?'current':'')+'">'+icon('chat')+'<span>'+esc(title(h.plan))+'</span><small>'+statuses[h.status]+'</small></button>').join(''));
-  let body=events.filter(x=>x.event==='用户').reverse().map(x=>'<p class="bubble">'+esc(x.text)+'</p>').join('');
+  let body=data.messages.map(text=>'<p class="bubble">'+esc(text)+'</p>').join('');
   if(p){
-    body+=agent('<p>'+esc(s.action?'当前步骤结束后复核最新目标。':s.phase)+'</p>'+planView(p,!locked&&!s.sealed,s));
+    body+=agent('<p>'+esc(s.action&&s.status==='running'?'当前步骤结束后复核最新目标。':s.phase)+'</p>'+planView(p,!locked&&!s.sealed,s));
     if(done(s)){
       const ores=s.ores?'\n矿石库存 '+['闪亮 '+s.ores.shiny,'辉光 '+s.ores.glowy,'星辉 '+s.ores.starry].join(' / '):'';
-      const summary=s.phase+'\n完成 '+s.count+' 场 · 胜 '+s.wins+' 场 · 搜敌预留 '+s.searches+' 次\n周期维护 '+s.maintenance+' 次 · 估费 '+money(bill.cost)+ores;
+      const stock=s.last_home?'\n最后核实库存 '+resources.map(k=>names[k]+' '+s.last_home[k].toLocaleString()).join(' / '):'';
+      const pending=s.action?'\n停止时有步骤尚未核实，请查看运行记录。':'';
+      const summary=s.phase+' · '+duration(s.ended-s.started)+'\n完成 '+s.count+' 场 · 确认胜场 '+s.wins+
+        ' · 胜负未知 '+(s.unknown_results||0)+' · 搜敌预留 '+s.searches+' 次\n周期维护 '+s.maintenance+
+        ' 次 · 异常 '+(s.issues||0)+' 次 · 估费 '+money(bill.cost)+' · 待确认 '+money(bill.pending)+stock+ores+pending;
       body+=agent('<div class="result">'+esc(summary)+'</div>');
     }
   }else body='<div class="welcome">'+avatar+'<h2>今天想让村庄做什么？</h2><p>告诉我目标，或选择常用方案。发送前请先确认本次预算。</p><div class="choices">'+presets(true)+'</div></div>';
@@ -217,12 +221,13 @@ async function send(){
   }
   if(['pause','resume','stop'].includes(r.action)){
     const label={pause:'暂停',resume:'继续',stop:'停止'}[r.action];
-    return modal('确认'+label,'<p>确定要'+label+'当前任务吗？</p>',()=>control(r.action),'确认'+label,r.action==='stop');
+    return modal('确认'+label,'<p>确定要'+label+'当前任务吗？</p>',()=>control(r.action,r.version),'确认'+label,r.action==='stop');
   }
   toast('请补充具体目标、场数或资源名称。');
 }
-async function control(op){
-  render(await api(op,{version:current.state.version}));dialog.close();
+async function control(op,version=current.state.version){
+  if(['resume','start'].includes(op)&&current.state.version!==version)throw Error('计划已更新，请重新核对');
+  render(await api(op,{version}));dialog.close();
 }
 async function dispatch(action,el){
   if(action==='dismiss'){confirmAction=null;return dialog.close();}
@@ -240,7 +245,10 @@ async function dispatch(action,el){
   if(action==='chip'){input.value=el.textContent;input.focus();return;}
   if(action==='stop')return modal('停止任务？','<p>立即停止后续输入和重试。已发出的操作无法撤回。</p>',()=>control('stop'),'确认停止',true);
   if(action==='pause'||action==='resume')return control(action);
-  if(action==='start')return modal('确认实机执行',planView(current.state.plan,false)+'<p>本次 DeepSeek 预算 '+money(current.bill.limit)+'。仅在 MuMu 1 核实账号后执行，宝石 0。</p>',()=>control('start'),'确认开始');
+  if(action==='start'){
+    const version=current.state.version;
+    return modal('确认实机执行',planView(current.state.plan,false)+'<p>本次 DeepSeek 预算 '+money(current.bill.limit)+'。仅在 MuMu 1 核实账号后执行，宝石 0。</p>',()=>control('start',version),'确认开始');
+  }
   if(action==='manual'){await api('manual');closePanel();return;}
   if(action==='new'||action.startsWith('history-')){
     closePanel();input.value='';

@@ -36,10 +36,10 @@ class Engine:
         if self.failure:
             raise self.failure
 
-    def control(self, command):
+    def control(self, command, *, version=None):
         if not self.thread or not self.thread.is_alive():
             raise FlowError("此窗口未持有操作权")
-        with self.store.change(self.task) as s:
+        with self.store.change(self.task, version=version) as s:
             if s["status"] in TERMINAL:
                 raise FlowError("任务已结束")
             if command == "stop":
@@ -124,6 +124,7 @@ class Engine:
                 s["last_error"] = message
                 return
             s["retries"] += 1
+            s["issues"] = s.get("issues", 0) + 1
             delay = backoff(s["retries"]) if status == "running" else 0
             s.update(phase=message + (f" · {delay} 秒后复查" if delay else ""),
                      status=status, retry_at=time.time()+delay if delay else None)

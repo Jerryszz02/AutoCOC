@@ -75,6 +75,9 @@ def test_single_owner_and_read_only_history(scenario):
                 break
             Event().wait(.02)
         assert db.load(t)["status"] == "paused"
+        with pytest.raises(FlowError, match="计划已更新"):
+            e.control("resume", version=2)
+        assert db.load(t)["status"] == "paused"
         with pytest.raises(FlowError):
             Engine(db, t, None, factory=FakeDevice).start(3)
         e.control("resume")

@@ -51,7 +51,12 @@ class Desktop:
             s = self.store.load(task)
             if not s.get("desktop"):
                 raise FlowError("非桌面任务")
-            result.update(state=s, bill=self.store.bill(task), events=self.store.recent(task))
+            with self.store.transaction() as db:
+                messages = db.execute("""SELECT json_extract(detail,'$.text') FROM events
+                    WHERE task=? AND json_extract(detail,'$.event')='用户'
+                    ORDER BY rowid DESC LIMIT 100""", (task,)).fetchall()
+            result.update(state=s, bill=self.store.bill(task), events=self.store.recent(task),
+                          messages=[row[0] for row in reversed(messages)])
         return result
 
     def call(self, op, task=None, **args):
@@ -86,11 +91,13 @@ class Desktop:
             elif op == "start":
                 if self.active():
                     raise FlowError("执行器已启动")
+                if args["version"] != s["version"]:
+                    raise FlowError("计划已更新，请重新核对")
                 engine = Engine(self.store, task, self.config)
                 engine.start(args["version"])
                 self.engine = engine
             elif op in ("pause", "resume", "stop") and self.active() and self.engine.task == task:
-                self.engine.control(op)
+                self.engine.control(op, version=args["version"] if op == "resume" else None)
             else:
                 raise FlowError("无法操作该任务")
         return self.state(task)
