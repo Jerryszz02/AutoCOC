@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>AutoCOC Agent · 交互演示</title>
+  <link rel="stylesheet" href="demo.css">
+</head>
+<body>
+  <div class="shell">
+    <aside id="nav" aria-label="任务导航">
+      <div class="brand"><span id="logo"></span>AutoCOC<span class="brand-tag">Agent</span>
+        <button class="icon nav-close" data-do="close" aria-label="收起导航" data-i="x"></button>
+      </div>
+      <button class="primary new" data-do="new"><i data-i="plus"></i>新建任务</button>
+      <div class="nav-body">
+        <h2>常用方案</h2>
+        <div id="presets"></div>
+        <h2 class="history-title">任务记录<span title="同一时间只执行一个任务">单任务运行</span></h2>
+        <nav id="history"></nav>
+      </div>
+      <div class="nav-foot">
+        <button data-do="help"><i data-i="help"></i>使用说明</button>
+        <button data-do="reset"><i data-i="reset"></i>重置演示</button>
+      </div>
+    </aside>
+    <main>
+      <header>
+        <button class="icon menu" data-do="menu" aria-label="打开导航" data-i="menu"></button>
+        <h1 id="title"></h1><span id="phase" role="status"></span>
+        <button class="quiet log-button" data-do="log" aria-label="运行记录"><i data-i="history"></i><span>运行记录</span></button>
+        <button class="icon side-button" data-do="side" aria-label="查看村庄与预算" data-i="chart"></button>
+      </header>
+      <section id="flow" aria-label="任务对话" tabindex="0"><div class="thread" id="thread"></div></section>
+      <div class="bottom">
+        <div id="controls"></div>
+        <div id="chips" aria-label="快捷指令"></div>
+        <div class="composer">
+          <textarea rows="2" maxlength="500" id="input" aria-label="给 Agent 发送消息" placeholder="告诉我你想做什么，或调整当前任务…"></textarea>
+          <div class="composer-line">
+            <span class="model"><i data-i="spark"></i>DeepSeek <small>模拟</small></span>
+            <span class="hint">Enter 发送</span>
+            <button class="send primary" data-do="send" data-i="up" aria-label="发送" disabled></button>
+          </div>
+        </div>
+        <p class="note"><i data-i="shield"></i>离线演示 · 不连接游戏或模型，不产生费用</p>
+      </div>
+    </main>
+    <aside id="side" aria-label="村庄与任务状态">
+      <div class="side-title"><h2>村庄与任务</h2><button class="icon" data-do="close" aria-label="收起侧栏" data-i="x"></button></div>
+      <div class="village card">
+        <div class="land"><img src="village.svg" alt="群山环绕的主村"><span class="location"><i data-i="pin"></i><span id="location">主村</span></span></div>
+        <div id="resources"></div>
+      </div>
+      <div class="card stats">
+        <h2>本次运行</h2>
+        <div id="numbers"></div>
+        <div class="bill">
+          <div class="bill-top"><span>DeepSeek 预算</span><button class="text" data-do="budget" aria-label="设置任务预算"><i data-i="edit"></i>设置</button></div>
+          <div id="cost"></div>
+        </div>
+      </div>
+      <div class="lab">
+        <div class="lab-line"><h2><i data-i="flask"></i>演示控制</h2><button id="speed" class="quiet" data-do="speed"></button></div>
+        <button class="ghost inject" data-do="inject"><i data-i="pulse"></i><span id="inject-label">模拟异常</span><i data-i="chevron"></i></button>
+      </div>
+    </aside>
+  </div>
+  <button class="backdrop" data-do="close" aria-label="关闭侧栏"></button>
+  <dialog id="modal" aria-labelledby="modal-title"></dialog>
+  <div role="status" id="toast"></div>
+  <script src="simulator.js"></script>
+  <script src="demo.js"></script>
+</body>
+</html>
