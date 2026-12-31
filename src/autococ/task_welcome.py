@@ -22,6 +22,8 @@ from .account_guard import digest
 
 def _reference(session):
     """Use a previous verified full HUD, never enroll the partly covered name."""
+    if getattr(session, "agent_daily", False) is True:
+        return session.agent_home()
     folder = session.directory.parent.resolve()
     for report in sorted(folder.glob("run-*.json"), reverse=True)[:20]:
         if (report.is_symlink() or not re.fullmatch(r"run-\d{8}-\d{6}-\d{6}-[0-9a-f]{8}\.json", report.name)

@@ -117,6 +117,7 @@ class Device:
                           recover_action=recover)
         self.session = session
         session.agent_daily = True
+        session.agent_home = self.home_reference
         session.desktop_allowance = self.wallet
         session.collection_guard = session.pending
         session.pending.before_begin = self.before_input
@@ -134,7 +135,41 @@ class Device:
         session.boundary = None
         if s.get("gems") is not None and inventory(session.last_snapshot)["gems"] != s["gems"]:
             raise Refused("宝石读数变化，挂起复核")
+        if not action and not self.marker.exists():
+            self.remember_home(session.last_snapshot)
         self.log("主村账号已确认", startup=startup.log.get("total_sec"))
+
+    def remember_home(self, frame):
+        """Keep just the latest verified HUD, independently of evidence rotation."""
+        from ..device_reader import _check_home
+        path = self.folder.parent / "last-verified.png"
+        raw = frame.screenshot_path.read_bytes()
+        _check_home(self.reference.read_bytes(), raw)
+        proof = dict(binding=self.binding, run=self.run, stamp=time.time(), gems=inventory(frame)["gems"],
+                     digest=file_hash(frame.screenshot_path))
+        for target, data in ((path, raw), (path.with_suffix(".json"), json.dumps(proof).encode())):
+            temp = target.with_suffix("." + uuid4().hex)
+            with temp.open("xb") as out:
+                out.write(data)
+            temp.replace(target)
+
+    def home_reference(self):
+        from ..device_reader import _check_home
+        from ..hybrid_battle_map import image_at
+        path = self.folder.parent / "last-verified.png"
+        meta = path.with_suffix(".json")
+        if (self.marker.exists() or any(p.is_symlink() or not p.is_file() for p in (path, meta))):
+            raise FlowError("缺少已核实的近期主村或存在未决操作，保留战报")
+        proof = json.loads(meta.read_bytes())
+        if (proof.get("binding") != self.binding or not 0 <= time.time() - proof["stamp"] < 86400
+                or type(proof.get("gems")) is not int or not re.fullmatch("[0-9a-f]{32}", proof["run"])
+                or file_hash(path) != proof["digest"]):
+            raise FlowError("近期主村参考已改变或失效，保留战报")
+        _check_home(self.reference.read_bytes(), path.read_bytes())
+        image = image_at(path)
+        if file_hash(path) != proof["digest"]:
+            raise FlowError("读取期间主村参考发生变化")
+        return image, proof["gems"], proof["run"]
 
     def before_input(self, action):
         with self.store.change(self.task) as s:

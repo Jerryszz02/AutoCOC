@@ -188,3 +188,43 @@ def test_sealed_ore_retry_after_stock_goal(scenario):
     assert pick(s, 50) == "close"
     finish(s, begin(s, "close"), {})
     assert pick(s, 60) == "done"
+
+def test_only_fresh_pinned_hud_can_back_defense(tmp_path, monkeypatch):
+    from autococ import device_reader, hybrid_battle_map, task_welcome
+    from autococ.agent import device
+
+    d = object.__new__(device.Device)
+    d.folder = tmp_path / "runs" / "task"
+    d.folder.mkdir(parents=True)
+    d.run = "a" * 32
+    d.binding = ["serial", "verified", "settings"]
+    d.marker = tmp_path / "pending"
+    d.reference = tmp_path / "home"
+    d.reference.write_bytes(b"user")
+    frame = SimpleNamespace(screenshot_path=tmp_path / "verified")
+    frame.screenshot_path.write_bytes(b"hud")
+    calls = []
+    monkeypatch.setattr(device_reader, "_check_home", lambda a, b: calls.append((a, b)))
+    monkeypatch.setattr(hybrid_battle_map, "image_at", lambda p: p.read_bytes())
+    monkeypatch.setattr(device, "inventory", lambda _: {"gems": 42})
+    session = SimpleNamespace(agent_daily=True, agent_home=d.home_reference)
+    with pytest.raises(FlowError):
+        task_welcome._reference(session)
+    d.remember_home(frame)
+    assert task_welcome._reference(session) == (b"hud", 42, d.run)
+    assert calls == [(b"user", b"hud")] * 2
+    with monkeypatch.context() as m:
+        m.setattr(device.time, "time", lambda: 10**11)
+        with pytest.raises(FlowError):
+            task_welcome._reference(session)
+    with monkeypatch.context() as m:
+        m.setattr(d, "binding", ["different"])
+        with pytest.raises(FlowError):
+            task_welcome._reference(session)
+    (d.folder.parent / "last-verified.png").write_bytes(b"changed")
+    with pytest.raises(FlowError):
+        task_welcome._reference(session)
+    d.remember_home(frame)
+    d.marker.touch()
+    with pytest.raises(FlowError):
+        task_welcome._reference(session)
