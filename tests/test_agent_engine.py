@@ -228,3 +228,27 @@ def test_only_fresh_pinned_hud_can_back_defense(tmp_path, monkeypatch):
     d.marker.touch()
     with pytest.raises(FlowError):
         task_welcome._reference(session)
+
+def test_compact_only_current_and_confirmed_run(tmp_path):
+    from autococ.agent.device import Device
+
+    d = object.__new__(Device)
+    d.marker = tmp_path / "pending"
+    d.folder = tmp_path.resolve() / "task"
+    old, other, current = ("a" * 32, "b" * 32, "c" * 32)
+    d.session = SimpleNamespace(directory=d.folder / current)
+    folders = [d.folder / name / "frames" for name in (old, other, current)]
+    for folder in folders:
+        folder.mkdir(parents=True)
+        for i in range(10):
+            (folder / f"{i:05d}-frame.png").touch()
+        (folder / "unrelated.png").touch()
+    d.marker.touch()
+    d.compact(reconciled=old)
+    assert [len(list(p.iterdir())) for p in folders] == [11, 11, 11]
+    d.marker.unlink()
+    d.compact(reconciled="../" + other)
+    assert [len(list(p.iterdir())) for p in folders] == [11, 11, 2]
+    d.compact(reconciled=old)
+    assert [len(list(p.iterdir())) for p in folders] == [7, 11, 2]
+    assert all((p / "unrelated.png").exists() for p in folders)

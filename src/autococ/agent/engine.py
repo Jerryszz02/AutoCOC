@@ -147,7 +147,7 @@ class Engine:
                 if "close" in s["finished"] and s["status"] == "running":
                     s.update(status="done", phase=s["outcome"], ended=time.time())
             if isinstance(d, Device):
-                d.compact(failed=True)
+                d.compact(failed=True, reconciled=snapshot["action"].get("run"))
             return
         values, capacities = d.observe(snapshot)
         now = time.time()

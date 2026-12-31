@@ -342,17 +342,23 @@ class Device:
             raise Refused("开发严格核账失败")
         return row
 
-    def compact(self, *, failed=False):
-        # Only trim this adapter's completed run. Never traverse directories or old markers.
+    def compact(self, *, failed=False, reconciled=None):
+        # Trim only this adapter's session and the exact run just reconciled.
         if not self.session or self.marker.exists():
             return
-        directory = self.session.directory / "frames"
-        if not directory.resolve().is_relative_to(self.folder.resolve()) or directory.is_symlink():
+        self._trim(self.session.directory / "frames", failed)
+        if reconciled and re.fullmatch("[a-f0-9]{32}", reconciled):
+            self._trim(self.folder / reconciled / "frames", True)
+
+    def _trim(self, directory, failed):
+        if (not directory.is_relative_to(self.folder) or directory.resolve() != directory
+                or self.marker.exists()):
             return
-        files = sorted(directory.glob("*.png"))
+        files = sorted(p for p in directory.glob("*.png")
+                       if not p.is_symlink() and p.is_file() and re.fullmatch(r"\d{5}-[\w-]+\.png", p.name))
         # A bounded number of return frames is enough for steady-state evidence.
         # Preserve the first and last failure frames when compacting an interrupted run.
-        remove = files[1:-2] if failed else files[:-1]
+        remove = files[1:-5] if failed else files[:-1]
         for path in remove:
-            if not path.is_symlink() and re.fullmatch(r"\d{5}-[\w-]+\.png", path.name):
+            if not path.is_symlink():
                 path.unlink()
