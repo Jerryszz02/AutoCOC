@@ -200,3 +200,41 @@ def test_rotated_zero_hud_needs_independent_complete_lines(tmp_path, fault):
         assert [v["value"] for v in result[0].values()] == list(map(int, values))
     else:
         assert result is None
+
+
+@pytest.mark.parametrize("fault", ["", "overlap", "conflict", "gap", "duplicate", "missing", "native",
+                                   "gem", "weak", "digit_count", "disagree", "version"])
+def test_fragmented_rows_need_joint_proof(tmp_path, fault):
+    from dataclasses import replace
+    from autococ.home_evidence import RESOURCE_ROIS
+
+    provider = Mock()
+    reader = ScreenshotRecognizer(provider=provider)
+    reader.client_version = "18.647.5" if fault == "version" else "19.32.21"
+    values = ["30480000", "28856186", "421380", "1419"]
+    rows = [OCRText(x, .99, box) for x, box in zip(values, RESOURCE_ROIS.values())]
+    crop = [replace(r, bbox=tuple(v * 2 for v in r.bbox)) for r in rows]
+    full = [OCRText("30", .99, (1080, 26, 1119, 52)), OCRText("480", .99, (1111, 26, 1172, 50)),
+            OCRText("000", .99, (1161, 26, 1218, 50)),
+            OCRText("28 856" if fault == "" else "288561", .96, (1093, 72, 1185, 100)),
+            OCRText("286" if fault == "conflict" else "186", .99,
+                    (1186 if fault == "gap" else 1174, 74, 1218, 100)), *rows[2:]]
+    if fault == "duplicate":
+        full.append(rows[-1])
+    if fault == "missing":
+        full.pop(-2)
+    other = crop.copy()
+    if fault == "weak":
+        other[1] = replace(other[1], confidence=.94)
+    if fault == "disagree":
+        other[2] = replace(other[2], text="421390")
+    provider.recognize.side_effect = [crop, other]
+    provider.recognize_line.return_value = [replace(crop[-1], text="1418" if fault == "gem" else "1419")]
+    reader._native_amount = Mock(side_effect=[
+        (replace(r, text="200" if fault == "native" else r.text),
+         dict(digit_count=2 if fault == "digit_count" else len(r.text), native_reads=[1, 2])) for r in rows[:3]])
+    proof = reader._fragmented_home_hud(tmp_path / "test.png", full, (2560, 1440))
+    if fault in ("", "overlap"):
+        assert [x["value"] for x in proof[0].values()] == list(map(int, values))
+    else:
+        assert proof is None

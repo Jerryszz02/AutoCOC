@@ -437,6 +437,8 @@ class ScreenshotRecognizer:
                             hud_recheck = self._clipped_home_hud(path, texts, resolution)
                         if not hud_recheck:
                             hud_recheck = self._rotated_zero_hud(path, texts, resolution)
+                        if not hud_recheck:
+                            hud_recheck = self._fragmented_home_hud(path, texts, resolution)
                         if hud_recheck:
                             anchors, extra, regions = hud_recheck
                     if anchors is not None:
@@ -2190,6 +2192,58 @@ class ScreenshotRecognizer:
         # for the rest of the screen and the interface of custom OCR providers.
         opts = {"upright": True} if isinstance(self.provider, RapidOCRProvider) else {}
         return [self._baseline_result(r, resolution) for r in self.provider.recognize(path, region, **opts)]
+
+    def _fragmented_home_hud(self, path, texts, resolution):
+        """Match split full-screen labels against two complete, independent detections."""
+        if self.client_version != "19.32.21" or resolution != (2560, 1440):
+            return None
+        fragments = {
+            key: sorted((r for r in texts if r.bbox and r.confidence >= .9 and self._in_observed_roi(r, roi)),
+                        key=lambda r: r.bbox[0]) for key, roi in RESOURCE_ROIS.items()
+        }
+        if (len(fragments["gems"]) != 1 or not any(len(group) >= 2 for group in fragments.values())
+                or any(not 1 <= len(group) <= 3 for group in fragments.values())):
+            return None
+        regions = [(1950, 0, 2560, 550), (1920, 0, 2560, 470)]
+        anchors = None
+        for region in regions:
+            rows = self._upright_hud_rows(path, region, resolution)
+            proof = _current_home_full_ocr_resources(rows, path, resolution, None)
+            if not proof or anchors and any(anchors[k]["value"] != proof[k]["value"] for k in RESOURCE_NAMES):
+                return None
+            anchors = proof
+        for name, group in fragments.items():
+            expected = str(anchors[name]["value"])
+            if any(not re.fullmatch("[0-9 ]+", r.text) or not .9 <= r.confidence <= 1 for r in group):
+                return None
+            digits = group[0].text.replace(" ", "")
+            for previous, item in zip(group, group[1:]):
+                gap = item.bbox[0] - previous.bbox[2]
+                if (not -14 <= gap <= 16 or item.bbox[2] <= previous.bbox[2]
+                        or abs(item.bbox[1] - previous.bbox[1]) > 6):
+                    return None
+                digits += item.text.replace(" ", "")
+            if digits != expected:
+                # Adjacent detections can both include the boundary digit.
+                if (len(group) != 2 or group[1].bbox[0] >= group[0].bbox[2]
+                        or len(digits) != len(expected) + 1
+                        or not expected.startswith(group[0].text.replace(" ", ""))
+                        or not expected.endswith(group[1].text.replace(" ", ""))):
+                    return None
+        fixed = tuple(v * 2 for v in RESOURCE_ROIS["gems"])
+        read = getattr(self.provider, "recognize_line", None)
+        gem = read(path, fixed) if callable(read) else None
+        if (not isinstance(gem, list) or len(gem) != 1 or gem[0].bbox != fixed
+                or not .98 <= gem[0].confidence <= 1 or parse_resource_number(gem[0].text) != anchors["gems"]["value"]):
+            return None
+        for name, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272)):
+            value = str(anchors[name]["value"])
+            native = self._native_amount(path, center, 2440, hud=True)
+            if (not native or native[0].text != value or native[1].get("digit_count") != len(value)
+                    or len(native[1].get("native_reads", ())) != 2):
+                return None
+        extra = [OCRText(**anchors[name]["ocr"]) for name in RESOURCE_NAMES]
+        return anchors, [r for r in extra if r not in texts], list(map(list, regions))
 
     def _rotated_zero_hud(self, path, texts, resolution):
         """A full bar can make the OCR orientation classifier rotate the zeroes."""
