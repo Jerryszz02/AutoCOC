@@ -1,6 +1,6 @@
 # AutoCOC
 
-**Agent 开发版**　双击 [启动AutoCOC-Agent.cmd](启动AutoCOC-Agent.cmd) 打开新桌面。支持自然语言和手动计划、任务预算、按回村目标连续战斗与恢复。发送对话可能收费，保存计划后需另行确认实机执行。见 [操作说明](docs/agent.md) 和 [开发与验收计划](docs/phase2.md)。
+**Agent 开发版**　双击 [启动AutoCOC-Agent.cmd](启动AutoCOC-Agent.cmd) 打开新桌面。支持自然语言和手动计划、任务预算、按回村目标连续战斗与恢复。发送对话可能收费，保存计划后需另行确认实机执行。见 [操作说明](docs/agent.md)、[开发与验收计划](docs/phase2.md) 和 [验收记录](docs/phase2-results.md)。
 
 ## 第一版 1.0.0
 
