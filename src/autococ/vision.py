@@ -16,7 +16,7 @@ from .history_resources import current_history
 from .images import read_frame, read_template
 from .errors import LocatorError, OCRError, SceneError
 from .locator import find_color_feature, find_template, scale_box
-from .ocr import OCRProvider, OCRText, create_ocr_provider, filter_ocr_results
+from .ocr import OCRProvider, OCRText, RapidOCRProvider, create_ocr_provider, filter_ocr_results
 from .scene import SCENE_ACCOUNT_IN_USE, SCENE_BATTLE, SCENE_BATTLE_REWARD, SCENE_CLAN_CHAT, SCENE_DISCONNECTED, SCENE_ENEMY_VILLAGE, SCENE_MAINTENANCE, SCENE_POPUP, SCENE_REQUEST, SCENE_SEARCH, SCENE_SETTLEMENT, SCENE_STARTING, SCENE_TRAINING, SCENE_UNKNOWN, SCENE_VILLAGE, SceneSnapshot, account_in_use_dialog_evidence, classify_scene_text, surrender_dialog_evidence
 from .home_evidence import CURRENT_ICON_FILES, RESOURCE_NAMES, RESOURCE_ROIS, ocr_sha256
 
@@ -435,6 +435,8 @@ class ScreenshotRecognizer:
                         hud_recheck = self._recheck_home_hud(path, texts, resolution)
                         if not hud_recheck:
                             hud_recheck = self._clipped_home_hud(path, texts, resolution)
+                        if not hud_recheck:
+                            hud_recheck = self._rotated_zero_hud(path, texts, resolution)
                         if hud_recheck:
                             anchors, extra, regions = hud_recheck
                     if anchors is not None:
@@ -2182,6 +2184,46 @@ class ScreenshotRecognizer:
                 **({"green_fraction": green.confidence} if current_request else {}),
                 "bbox": list(box), "point": [(box[0] + box[2]) // 2, (box[1] + box[3]) // 2],
                 "confidence": match.confidence, "template": str(template)}
+
+    def _rotated_zero_hud(self, path, texts, resolution):
+        """A full bar can make the OCR orientation classifier rotate the zeroes."""
+        if self.client_version != "19.32.21" or resolution != (2560, 1440):
+            return None
+        region = (1970, 0, 2560, 510)
+        # Only the fixed HUD is known to be upright. Preserve rotation detection
+        # for the rest of the screen and the interface of custom OCR providers.
+        opts = {"upright": True} if isinstance(self.provider, RapidOCRProvider) else {}
+        rows = [self._baseline_result(r, resolution) for r in self.provider.recognize(path, region, **opts)]
+        anchors = _current_home_full_ocr_resources(rows, path, resolution, None)
+        read = getattr(self.provider, "recognize_line", None)
+        if not anchors or not callable(read):
+            return None
+        if not any(re.fullmatch("[1-9][0-9]0{6}", str(anchors[n]["value"])) for n in ("gold", "elixir")):
+            return None
+        for name, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272), ("gems", None)):
+            roi = RESOURCE_ROIS[name]
+            original = [r for r in texts if r.bbox and self._in_observed_roi(r, roi) and r.confidence >= .9]
+            value = str(anchors[name]["value"])
+            if len(original) > 1 or name == "gems" and not original:
+                return None
+            if original and parse_resource_number(original[0].text) != int(value):
+                if (name not in ("gold", "elixir") or not re.fullmatch("[1-9][0-9]0{6}", value)
+                        or not re.fullmatch("0{6}[0-9A-Z]{2}", original[0].text.replace(" ", ""))):
+                    return None
+            if name == "gems" or value.endswith("000000") or not original:
+                fixed = tuple(v * 2 for v in roi)
+                check = read(path, fixed)
+                minimum = .95 if name == "dark_elixir" else .98
+                if (not isinstance(check, list) or len(check) != 1 or check[0].bbox != fixed
+                        or not minimum <= check[0].confidence <= 1 or parse_resource_number(check[0].text) != int(value)):
+                    return None
+            if center:
+                native = self._native_amount(path, center, 2440, hud=True)
+                if (not native or native[0].text != value or native[1].get("digit_count") != len(value)
+                        or len(native[1].get("native_reads", ())) != 2):
+                    return None
+        extra = [OCRText(**anchors[name]["ocr"]) for name in RESOURCE_NAMES]
+        return anchors, [r for r in extra if r not in texts], [list(region)]
 
     def _clipped_home_hud(self, path, texts, resolution):
         """Recheck two trailing elixir groups against the entire native HUD."""

@@ -90,6 +90,8 @@ class RapidOCRProvider:
         self,
         image_path: Path,
         roi: tuple[int, int, int, int] | None = None,
+        *,
+        upright: bool = False,
     ) -> list[OCRText]:
         try:
             import cv2
@@ -109,7 +111,7 @@ class RapidOCRProvider:
                 offset_x, offset_y = left, top
                 image = image[top:bottom, left:right]
             # RapidOCR remembers these switches between calls; line OCR disables detection.
-            output = self._engine(image, use_det=True, use_cls=True, use_rec=True)
+            output = self._engine(image, use_det=True, use_cls=not upright, use_rec=True)
             if output.txts is None or output.boxes is None or output.scores is None:
                 return []
             results = []

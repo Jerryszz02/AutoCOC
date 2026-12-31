@@ -123,3 +123,48 @@ def test_phase_notice_rechecks_at_most_once(tmp_path, monkeypatch, fault):
         with pytest.raises(FlowError):
             obj.dismiss_phase_end(first)
         obj.session.tap.assert_called_once_with(second, (965, 159), reason="Close verified defense phase notice")
+
+
+@pytest.mark.parametrize("fault", ["", "reversed", "elixir", "other", "version", "gems", "fixed", "crop",
+                                  "conflict", "native", "proof", "duplicate", "low", "bbox"])
+def test_rotated_zero_hud_needs_independent_complete_lines(tmp_path, fault):
+    from dataclasses import replace
+    from autococ.home_evidence import RESOURCE_ROIS
+
+    reader = ScreenshotRecognizer(provider=Mock())
+    reader.client_version = "18.647.5" if fault == "version" else "19.32.21"
+    values = ["32000000", "29928010", "427933", "1419"]
+    if fault == "other":
+        values[0] = "31998765"
+    if fault == "elixir":
+        values[1] = "32000000"
+    rows = [OCRText(value, .99, roi) for value, roi in zip(values, RESOURCE_ROIS.values())]
+    full = [replace(rows[0], text="000 000 2E", confidence=.92 if fault == "reversed" else .88),
+            rows[1], rows[3]]
+    if fault == "gems":
+        full.pop()
+    if fault == "conflict":
+        full[0] = replace(rows[0], text="31000000")
+    if fault == "duplicate":
+        full.append(rows[1])
+    crop = [replace(r, bbox=tuple(x*2 for x in r.bbox)) for r in rows]
+    if fault == "crop":
+        crop[1] = replace(crop[1], confidence=.94)
+    reader.provider.recognize.return_value = crop
+
+    def fixed(path, box):
+        item = next(r for r in crop if r.bbox == box)
+        return [replace(item, text="123" if fault == "fixed" else item.text,
+                        confidence=.94 if fault == "low" else .99,
+                        bbox=rows[0].bbox if fault == "bbox" else box)]
+
+    reader.provider.recognize_line.side_effect = fixed
+    reader._native_amount = Mock(side_effect=[
+        (replace(r, text="31000000" if fault == "native" else r.text),
+         dict(digit_count=len(r.text), native_reads=[1] if fault == "proof" else [1, 2]))
+        for r in rows[:3]])
+    result = reader._rotated_zero_hud(tmp_path / "hud.png", full, (2560, 1440))
+    if fault in ("", "reversed", "elixir"):
+        assert [v["value"] for v in result[0].values()] == list(map(int, values))
+    else:
+        assert result is None
