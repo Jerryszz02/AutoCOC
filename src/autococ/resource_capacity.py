@@ -165,7 +165,12 @@ def _tooltip_border_absent(path: Path, resource: str) -> bool:
 def verified_unknown_tooltip(snapshot: SceneSnapshot, resource: str, proof: dict,
                              provider, version="19.32.21") -> bool:
     """An actively opened tooltip over HOME, not a general HOME scene proof."""
-    if version != "19.32.21" or snapshot.scene != "unknown" or resource not in _LAYOUT or not isinstance(proof, dict):
+    return snapshot.scene == "unknown" and verified_tooltip(snapshot, resource, proof, provider, version)
+
+
+def verified_tooltip(snapshot, resource, proof, provider, version):
+    if (version != "19.32.21" or snapshot.scene not in ("village", "unknown")
+            or resource not in _LAYOUT or not isinstance(proof, dict)):
         return False
     obs = snapshot.observations
     if (obs.get("source_resolution") not in ([1280, 720], [2560, 1440])
@@ -210,11 +215,14 @@ def verified_unknown_tooltip(snapshot: SceneSnapshot, resource: str, proof: dict
 
 
 def verified_overstock(session, resource, current, capacity):
-    """The reviewed free chest can add up to 11,900 above this village's storage limit."""
-    return (getattr(session, "client_version", None) == "19.32.21"
-            and getattr(session, "client_version_code", None) == 190032022
-            and resource == "dark_elixir" and capacity == 530_000
-            and type(current) is int and capacity < current <= capacity + 11_900)
+    """Recognize only observed surplus ranges. Never credit loot above capacity."""
+    if (getattr(session, "client_version", None) != "19.32.21"
+            or getattr(session, "client_version_code", None) != 190032022
+            or type(current) is not int or type(capacity) is not int):
+        return False
+    if resource == "gold" and capacity == 32_000_000 and getattr(session, "agent_daily", False) is True:
+        return capacity < current <= 32_500_000
+    return resource == "dark_elixir" and capacity == 530_000 and capacity < current <= capacity + 11_900
 
 
 def read_resource_capacity(session, home: SceneSnapshot, resource: str) -> tuple[dict[str, object], SceneSnapshot, list[Path]]:

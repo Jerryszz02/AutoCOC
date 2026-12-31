@@ -9,6 +9,7 @@ from uuid import uuid4
 from ..config import load_config
 from ..errors import FlowError, Refused
 from ..flow import return_to_village
+from ..home_evidence import storage_detail_visible
 from ..live_session import connect
 from ..objectives import read_progress
 from ..overlay import Recovery, candidate, phase_end_notice
@@ -287,6 +288,9 @@ class Device:
         self.log("现场复核", scene=scene)
         if scene == "account_in_use" or frame.observations.get("account_in_use"):
             raise Refused("账号被其他设备占用")
+        if scene == "village" and storage_detail_visible(frame):
+            self.dismiss_storage_detail(frame)
+            return
         if scene == "starting" and plain_loading_screen(frame):
             self.check_stalled_start(frame)
         if scene == "popup" and transient_load_failure(frame):
@@ -347,6 +351,52 @@ class Device:
             session.click(frame, "return_home")
             session.wait_for({"village"}, timeout_sec=45, label="agent-return")
             self.log("从已确认结算回村")
+
+    def dismiss_storage_detail(self, first):
+        """A previously opened storage panel must never supply village balances."""
+        from ..device_reader import _check_home
+        from ..resource_capacity import read_tooltip_capacity, verified_tooltip
+        session = self.session
+        if (session.client_version, session.client_version_code) != ("19.32.21", 190032022):
+            raise FlowError("储量详情版本不匹配")
+        provider = session.recognizer.provider
+        seen = set()
+        previous = None
+        for i in range(2):
+            session.check_device()
+            frame = first if i == 0 else session.observe("storage-detail-recheck")
+            o = frame.observations
+            key = o.get("frame_id")
+            if (frame.scene != "village" or not storage_detail_visible(frame)
+                    or not key or key in seen or o.get("repeated_pixels")
+                    or o.get("source_resolution") != [2560, 1440]
+                    or not 0 <= time.monotonic() - o.get("observed_at_monotonic", 0) <= 10):
+                raise FlowError("储量详情画面变化，等待复核")
+            seen.add(key)
+            _check_home(self.reference.read_bytes(), frame.screenshot_path.read_bytes())
+            proofs = []
+            for name in ("gold", "elixir", "dark_elixir"):
+                proof = read_tooltip_capacity(frame.screenshot_path, name, provider, session.client_version)
+                if proof and verified_tooltip(frame, name, proof, provider, session.client_version):
+                    proofs.append((name, proof["capacity"]))
+            if len(proofs) != 1 or (previous and proofs != previous):
+                raise FlowError("储量详情证据不足，等待复核")
+            previous = proofs
+        if session.pending.action:
+            session.pending._check_owner(session.pending.action)
+        else:
+            session.pending.check()
+        session.check_device()
+        with self.store.change(self.task) as s:
+            action = (s["action"] or {}).get("id", "startup")
+            if s.get("detail_closed") == action:
+                raise Refused("已尝试关闭储量详情，禁止重复输入")
+            if self.stop.is_set() or s["status"] != "running":
+                raise FlowError("任务已暂停或停止")
+            s["detail_closed"] = action
+        session.tap(frame, (980, 12), reason="Close reverified storage detail")
+        self.log("关闭已复核的储量详情", resource=proofs[0][0])
+        self.stop.wait(1)
 
     def check_stalled_start(self, frame):
         """A socket timeout can freeze the loading bar without any retry control."""

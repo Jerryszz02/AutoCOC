@@ -68,6 +68,18 @@ def ocr_sha256(rows: list[dict]) -> str:
                                      separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def storage_detail_visible(snapshot) -> bool:
+    """Tooltip labels overlap the other balances, including when the shop is visible."""
+    rows = snapshot.observations.get("ocr") or ()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        text = "".join(str(row.get("text", "")).split())
+        if any(label in text for label in ("最大储量", "每小时产量", "宝库中")):
+            return True
+    return False
+
+
 def home_navigation_verified(snapshot) -> bool:
     """Retain the old two-control contract or accept one strict current HOME proof.
 
@@ -82,7 +94,7 @@ def home_navigation_verified(snapshot) -> bool:
     if not isinstance(buttons, list) or any(not isinstance(item, dict) for item in buttons):
         return False
     count = lambda name: sum(item.get("name") == name for item in buttons)
-    if count("attack") != 1:
+    if count("attack") != 1 or storage_detail_visible(snapshot):
         return False
     if count("shop") == 1:
         return True
