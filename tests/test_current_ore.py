@@ -373,6 +373,21 @@ def test_return_zoom_requires_unique_dual_signatures_and_position(monkeypatch):
     image[260:282, 460:478] = tile("start_roof")
     assert not ore._match(image, "return_roof")
 
+
+def test_idle_zoom_requires_both_signatures_and_rejects_duplicates(monkeypatch):
+    image = np.zeros((720, 1280, 3), np.uint8)
+    image[170:192, 726:744] = tile("near_roof")
+    image[165:182, 731:755] = tile("near_chimney")
+    assert not ore._match(image, "idle_roof")
+    assert not ore._match(image, "idle_chimney")
+    monkeypatch.setattr(ore, "_gradient_signature", lambda a: ore._IDLE[
+        "roof" if a.shape[0] == 22 else "chimney"][-1])
+    assert ore._match(image, "idle_roof") and ore._match(image, "idle_chimney")
+    assert not ore._match(np.roll(image, 1, axis=1), "idle_chimney")
+    image[260:282, 460:478] = tile("near_roof")
+    assert not ore._match(image, "idle_roof")
+
+
 def test_level_eleven_never_uses_the_upgrade_position_based_on_ocr_alone():
     rows = [dict(text="铁匠铺（11级）", bbox=[546, 457, 719, 502], confidence=.95),
             dict(text="信息", bbox=[552, 584, 592, 612], confidence=1),

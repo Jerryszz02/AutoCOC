@@ -29,11 +29,19 @@ _RETURN = {
     "chimney": ((734, 159), .80, 18, 4, 0x7f7fa9f98265742f190bd3e6983dcfe7ee3c2ac3ac33632654b88d8e4863cc965c33e99c),
 }
 
+# After an idle reconnect, the same blacksmith can land between two known
+# zooms. A moving hero can obscure just one of the two required landmarks.
+_IDLE = {
+    "roof": ((726, 170), .84, 12, 2, 0xa789d461fd8e8638f813c023c0703f808100b659c6783ce38308dc1871c12c038c1880f8),
+    "chimney": ((731, 165), .81, 16.5, 5, 0x7f7f89f90267702f990fe1e39c34ffe7cf1c2acaac1165234cb8c5866ce1c4961c39c9cc),
+}
+
 
 def _match(image, name, area=(300, 115, 1000, 470)):
-    variant = _RETURN.get(name.removeprefix("return_")) if name.startswith("return_") else None
+    scale, _, landmark = name.partition("_")
+    variant = {"return": _RETURN, "idle": _IDLE}.get(scale, {}).get(landmark)
     if variant:
-        name = name.replace("return_", "start_")
+        name = ("start_" if scale == "return" else "near_") + landmark
     tile = read_template(_TEMPLATES / f"ore_{name}_19_32_21.png")
     left, top, right, bottom = area
     if name.endswith("_roof"):
@@ -67,7 +75,7 @@ def _roof(image, observations):
            {"信息", "装备", "确认", "购买", "取消", "是否", "花费", "升级"} for r in rows):
         return None
     candidates = []
-    for scale in ("far", "near", "start", "reconnect", "defense", "return"):
+    for scale in ("far", "near", "start", "reconnect", "defense", "return", "idle"):
         roof = _match(image, scale + "_roof")
         if not roof:
             continue
