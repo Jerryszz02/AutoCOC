@@ -432,7 +432,9 @@ class ScreenshotRecognizer:
                     hud_recheck = None
                     if (anchors is None and self.client_version == "19.32.21"
                             and resolution == (2560, 1440)):
-                        hud_recheck = self._recheck_home_hud(path, texts, resolution)
+                        hud_recheck = self._full_bars_hud(path, texts, resolution)
+                        if not hud_recheck:
+                            hud_recheck = self._recheck_home_hud(path, texts, resolution)
                         if not hud_recheck:
                             hud_recheck = self._clipped_home_hud(path, texts, resolution)
                         if not hud_recheck:
@@ -2192,6 +2194,51 @@ class ScreenshotRecognizer:
         # for the rest of the screen and the interface of custom OCR providers.
         opts = {"upright": True} if isinstance(self.provider, RapidOCRProvider) else {}
         return [self._baseline_result(r, resolution) for r in self.provider.recognize(path, region, **opts)]
+
+    def _full_bars_hud(self, path, texts, resolution):
+        """Cross-check two round balances when the full-frame OCR missed the dark row."""
+        read = getattr(self.provider, "recognize_line", None)
+        if not callable(read) or self.client_version != "19.32.21" or resolution != (2560, 1440):
+            return None
+        original = {name: [x for x in texts if x.bbox and x.confidence >= .9 and self._in_observed_roi(x, roi)]
+                    for name, roi in RESOURCE_ROIS.items()}
+        if (len(original["gems"]) != 1 or original["gems"][0].confidence < .95
+                or any(len(v) > 1 for v in original.values())
+                or not any(group and re.fullmatch("[1-9][0-9]0{6}", group[0].text.replace(" ", ""))
+                           for group in (original["gold"], original["elixir"]))):
+            return None
+        regions = [(1920, 0, 2560, 470), (1880, 0, 2560, 540)]
+        pair = []
+        for region in regions:
+            rows = self._upright_hud_rows(path, region, resolution)
+            proof = _current_home_full_ocr_resources(rows, path, resolution, read)
+            if not proof:
+                return None
+            pair.append(proof)
+        first, second = sorted(pair, key=lambda p: sum("line_verification" in a for a in p.values()))
+        for name, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272), ("gems", None)):
+            value = first[name]["value"]
+            round_bar = name in ("gold", "elixir")
+            if (second[name]["value"] != value or
+                    (round_bar and not re.fullmatch("[1-9][0-9]0{6}", str(value)))):
+                return None
+            for row in original[name]:
+                if (parse_resource_number(row.text) != value and not
+                        (round_bar and re.fullmatch("0{6}[0-9A-Z]{2}", row.text.replace(" ", "")))):
+                    return None
+            fixed = tuple(v * 2 for v in RESOURCE_ROIS[name])
+            line = read(path, fixed)
+            minimum = .98 if name == "gems" else .95
+            if (not isinstance(line, list) or len(line) != 1 or line[0].bbox != fixed
+                    or not minimum <= line[0].confidence <= 1 or parse_resource_number(line[0].text) != value):
+                return None
+            if center:
+                native = self._native_amount(path, center, 2440, hud=True)
+                if (not native or native[0].text != str(value) or native[1].get("digit_count") != len(str(value))
+                        or len(native[1].get("native_reads", ())) != 2):
+                    return None
+        extra = [OCRText(**first[name]["ocr"]) for name in RESOURCE_NAMES]
+        return first, [r for r in extra if r not in texts], list(map(list, regions))
 
     def _fragmented_home_hud(self, path, texts, resolution):
         """Match split full-screen labels against two complete, independent detections."""

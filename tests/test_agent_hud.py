@@ -266,3 +266,44 @@ def test_split_elixir_with_an_upside_down_full_gold_label(tmp_path, fault):
     assert bool(proof) == (not fault)
     if proof:
         assert [x["value"] for x in proof[0].values()] == list(map(int, values))
+
+
+@pytest.mark.parametrize("fault", ["", "other_version", "not_round", "wrong_dark", "wrong_gold", "wrong_gems",
+                                   "extra", "no_gems", "mismatch", "weak", "native", "proof", "box", "digit"])
+def test_two_round_bars_require_matching_full_rows_and_complete_glyph_counts(tmp_path, fault):
+    from dataclasses import replace
+    from autococ.home_evidence import RESOURCE_ROIS
+
+    provider = Mock()
+    reader = ScreenshotRecognizer(provider=provider)
+    reader.client_version = "other" if fault == "other_version" else "19.32.21"
+    values = ["32000001" if fault == "not_round" else "32000000", "33000000", "464495", "1419"]
+    rows = [OCRText(x, .99, box) for x, box in zip(values, RESOURCE_ROIS.values())]
+    crop = [replace(r, bbox=tuple(v * 2 for v in r.bbox)) for r in rows]
+    full = [replace(rows[0], text="31000000" if fault == "wrong_gold" else "000 00023"),
+            rows[1], replace(rows[-1], text="1418" if fault == "wrong_gems" else "1419")]
+    if fault == "extra":
+        full.append(rows[1])
+    if fault == "no_gems":
+        full.pop()
+    if fault == "wrong_dark":
+        full.append(replace(rows[2], text="464494"))
+    other = [replace(crop[0], confidence=.942), *crop[1:]]
+    if fault == "mismatch":
+        other[2] = replace(other[2], text="464490")
+    provider.recognize.side_effect = [crop, other]
+
+    def fixed(path, box):
+        row = next(a for a in crop if a.bbox == box)
+        return [replace(row, confidence=.93 if fault == "weak" else .987,
+                        bbox=rows[-1].bbox if fault == "box" else box)]
+
+    provider.recognize_line.side_effect = fixed
+    reader._native_amount = Mock(side_effect=[
+        (replace(r, text="123" if fault == "native" else r.text),
+         dict(digit_count=3 if fault == "digit" else len(r.text), native_reads=[1] if fault == "proof" else [1, 2]))
+        for r in rows[:3]])
+    result = reader._full_bars_hud(tmp_path / "test.png", full, (2560, 1440))
+    assert bool(result) == (not fault)
+    if result:
+        assert [x["value"] for x in result[0].values()] == list(map(int, values))
