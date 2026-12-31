@@ -359,3 +359,16 @@ def test_ore_dispatch_free_and_balanced(window, device, monkeypatch):
     assert "闪亮 14,108，璀璨 461，星辉 96" in task_reason(task)
     assert task_reason(task) == stop_summary(dict(task_results=[task]))
     assert "14,108" not in task_reason(dict(task, status="failed"))
+
+def test_return_zoom_requires_unique_dual_signatures_and_position(monkeypatch):
+    image = np.zeros((720, 1280, 3), np.uint8)
+    image[164:186, 729:747] = tile("start_roof")
+    image[159:176, 734:758] = tile("start_chimney")
+    assert not ore._match(image, "return_roof")
+    assert not ore._match(image, "return_chimney")
+    monkeypatch.setattr(ore, "_gradient_signature", lambda a: ore._RETURN["roof" if a.shape[0] == 22
+                                                                          else "chimney"][-1])
+    assert ore._match(image, "return_roof") and ore._match(image, "return_chimney")
+    assert not ore._match(np.roll(image, 1, axis=0), "return_roof")
+    image[260:282, 460:478] = tile("start_roof")
+    assert not ore._match(image, "return_roof")

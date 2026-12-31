@@ -3,6 +3,7 @@ import time
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from .errors import FlowError
 from .images import read_frame, read_template
@@ -13,7 +14,25 @@ from .ore_navigation import (_TEMPLATES, _exact, _home, _inside, _looks_selected
 from .single_round import inventory
 
 
+def _gradient_signature(region):
+    gray = cv2.resize(cv2.cvtColor(region, cv2.COLOR_BGR2GRAY), (13, 13), interpolation=cv2.INTER_AREA)
+    base = gray[:-1, :-1]
+    bits = np.concatenate(((gray[1:, :-1] > base).ravel(), (gray[:-1, 1:] > base).ravel()))
+    return int.from_bytes(np.packbits(bits).tobytes(), "big")
+
+
+# A sixth post-battle zoom. Require both independently located landmarks, each
+# at its pinned position and with a matching 288-bit edge signature.
+_RETURN = {
+    "roof": ((729, 164), .83, 13, 2, 0xce93e4e17f0e8c78f31f806e80781700c210e69b86f43cc787101c18e3833812943c83d8),
+    "chimney": ((734, 159), .80, 18, 4, 0x7f7fa9f98265742f190bd3e6983dcfe7ee3c2ac3ac33632654b88d8e4863cc965c33e99c),
+}
+
+
 def _match(image, name, area=(300, 115, 1000, 470)):
+    variant = _RETURN.get(name.removeprefix("return_")) if name.startswith("return_") else None
+    if variant:
+        name = name.replace("return_", "start_")
     tile = read_template(_TEMPLATES / f"ore_{name}_19_32_21.png")
     left, top, right, bottom = area
     scores = cv2.matchTemplate(image[top:bottom, left:right], tile, cv2.TM_CCOEFF_NORMED)
@@ -24,6 +43,12 @@ def _match(image, name, area=(300, 115, 1000, 470)):
     y += top
     region = image[y:y + tile.shape[0], x:x + tile.shape[1]]
     mad = float(cv2.absdiff(region, tile).mean())
+    if variant:
+        position, minimum, max_mad, distance, signature = variant
+        if ((x, y) == position and peak >= minimum and peak - runner >= .30 and mad <= max_mad
+                and (_gradient_signature(region) ^ signature).bit_count() <= distance):
+            return dict(x=x, y=y, peak=peak, runner=runner, mad=mad)
+        return None
     limit, deviation = (.995, 5) if name == "equipment" else (.985, 3)
     if peak >= limit and peak - runner >= .15 and mad <= deviation:
         return dict(x=x, y=y, peak=peak, runner=runner, mad=mad)
@@ -35,7 +60,7 @@ def _roof(image, observations):
            {"信息", "装备", "确认", "购买", "取消", "是否", "花费", "升级"} for r in rows):
         return None
     candidates = []
-    for scale in ("far", "near", "start", "reconnect", "defense"):
+    for scale in ("far", "near", "start", "reconnect", "defense", "return"):
         roof = _match(image, scale + "_roof")
         if not roof:
             continue
