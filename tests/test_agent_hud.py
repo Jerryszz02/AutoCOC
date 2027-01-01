@@ -116,6 +116,47 @@ def test_clipped_gold_and_elixir_require_two_complete_crops_and_digit_proof(tmp_
         assert checked[0]["elixir"]["value"] == 27382658 and len(checked[2]) == 2
 
 
+@pytest.mark.parametrize("fault", ["", "gold", "suffix", "prefix", "weak", "shift", "count", "too_short", "split",
+                                   "weak_dark", "weak_dark_conflict", "weak_dark_shift"])
+def test_seven_digit_gold_next_to_truncated_elixir_needs_two_fixed_lines(tmp_path, fault):
+    from autococ.home_evidence import RESOURCE_ROIS
+    provider = Mock()
+    reader = ScreenshotRecognizer(provider=provider)
+    reader.client_version = "19.32.21"
+    data = dict(gold="3828548", elixir="22837074", dark_elixir="322076", gems="1437")
+    rows = [OCRText(value, .99, RESOURCE_ROIS[k]) for k, value in data.items()]
+    initial = [OCRText("828548" if fault == "too_short" else "3 828548", .94, (1100, 22, 1220, 52)),
+               OCRText("838" if fault == "suffix" else "837", .99, (1124, 74, 1170, 100)),
+               OCRText("074", .99, (1170, 74, 1219, 100)), *rows[2:]]
+    crop = [OCRText(r.text, .99, tuple(2 * v for v in r.bbox)) for r in rows]
+    other = crop.copy()
+    if fault == "split":
+        other[1] = OCRText("837074", .99, crop[1].bbox)
+    lines = []
+    if fault.startswith("weak_dark"):
+        other[1] = OCRText("22837074", .94, crop[1].bbox)
+        other[2] = OCRText("322076", .93, crop[2].bbox)
+        lines = [[crop[1]], [OCRText("322075" if fault.endswith("conflict") else "322076", .97,
+                                     crop[1].bbox if fault.endswith("shift") else crop[2].bbox)]]
+    provider.recognize.side_effect = [crop, other]
+    provider.recognize_line.side_effect = lines + [
+        [OCRText("3828547" if fault == "gold" else "3828548", .99, crop[0].bbox)],
+        [OCRText("23837074" if fault == "prefix" else "22837074", .97 if fault == "weak" else .99,
+                 crop[0].bbox if fault == "shift" else crop[1].bbox)]]
+    def glyphs(path, center, right, **kwargs):
+        r = rows[{75: 0, 173: 1, 272: 2}[center]]
+        if center == 272 and fault.startswith("weak_dark"):
+            r = OCRText("322076", .94, r.bbox)
+        return r, dict(native_reads=[1, 2], digit_count=6 if fault == "count" else len(r.text))
+    reader._native_amount = glyphs
+    checked = reader._clipped_home_hud(tmp_path / "hud.png", initial, (2560, 1440))
+    if fault not in ("", "weak_dark"):
+        assert checked is None
+    else:
+        assert checked[0]["elixir"]["value"] == 22837074
+        assert checked[2] == [[1950, 0, 2560, 550], [1900, 0, 2560, 510]]
+
+
 @pytest.mark.parametrize("fault", ["", "price", "title", "stale", "account", "repeat"])
 def test_phase_notice_rechecks_at_most_once(tmp_path, monkeypatch, fault):
     from types import SimpleNamespace

@@ -2445,8 +2445,10 @@ class ScreenshotRecognizer:
         if len(groups) == 3 and (not re.fullmatch("[1-9][0-9]", groups[0].text)
                                  or groups[0].confidence < .95 or groups[0].bbox[0] >= groups[1].bbox[0]):
             return None
+        short_gold = (len(gold) == 1 and 1090 <= gold[0].bbox[0] <= 1115
+                      and bool(re.fullmatch("[1-9][0-9]{6}", gold[0].text.replace(" ", ""))))
         if len(gold) == 1 and (not 1070 <= gold[0].bbox[0] <= 1120 or not 1205 <= gold[0].bbox[2] <= 1225
-                               or not re.fullmatch("[0-9]{8}", gold[0].text.replace(" ", ""))):
+                               or not (short_gold or re.fullmatch("[0-9]{8}", gold[0].text.replace(" ", "")))):
             return None
         if len(gold) == 2 and (
                 not all(.95 <= r.confidence <= 1 and re.fullmatch("[0-9 ]+", r.text) for r in gold)
@@ -2455,6 +2457,10 @@ class ScreenshotRecognizer:
             return None
         suffix = "".join(r.text for r in groups)
         regions = [(1920, 0, 2560, 470), (1970, 0, 2560, 510)]
+        if short_gold:
+            # A shorter gold label changes the OCR detector's grouping. Both
+            # complete crops and both fixed lines must include the leading digits.
+            regions = [(1950, 0, 2560, 550), (1900, 0, 2560, 510)]
         pairs = []
         for region in regions:
             rows = self._upright_hud_rows(path, region, resolution)
@@ -2480,6 +2486,20 @@ class ScreenshotRecognizer:
                     found = located(rows, key)
                     if len(found) != 1 or found[0].confidence >= .95:
                         continue
+                    if short_gold and key == "dark_elixir":
+                        # Require the full-screen dark row and an independent
+                        # fixed line to agree with this weak regional detection.
+                        full = located(texts, key)
+                        box = tuple(v * 2 for v in RESOURCE_ROIS[key])
+                        read = getattr(self.provider, "recognize_line", None)
+                        line = read(path, box) if callable(read) else None
+                        if (len(full) == 1 and .95 <= full[0].confidence <= 1
+                                and isinstance(line, list) and len(line) == 1 and line[0].bbox == box
+                                and .95 <= line[0].confidence <= 1
+                                and parse_resource_number(full[0].text) == parse_resource_number(found[0].text)
+                                == parse_resource_number(line[0].text)):
+                            verified[verified.index(found[0])] = full[0]
+                            continue
                     native = self._native_amount(path, center, 2440, hud=True)
                     if (not native or not .95 <= native[0].confidence <= 1
                             or parse_resource_number(found[0].text) != parse_resource_number(native[0].text)
@@ -2499,6 +2519,15 @@ class ScreenshotRecognizer:
         elixir = str(first["elixir"]["value"])
         if len(elixir) != 8 or not elixir.endswith(suffix):
             return None
+        if short_gold:
+            read = getattr(self.provider, "recognize_line", None)
+            for key in ("gold", "elixir"):
+                box = tuple(v * 2 for v in RESOURCE_ROIS[key])
+                check = read(path, box) if callable(read) else None
+                if (not isinstance(check, list) or len(check) != 1 or check[0].bbox != box
+                        or not .98 <= check[0].confidence <= 1
+                        or parse_resource_number(check[0].text) != first[key]["value"]):
+                    return None
         for name in ("dark_elixir", "gems"):
             full = located(texts, name)
             if not full and name == "dark_elixir" and len(groups) == 3:
