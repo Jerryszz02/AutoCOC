@@ -507,6 +507,25 @@ def test_one_frozen_restart_after_verified_reload(scenario, monkeypatch, fault):
                                                          serial=device.SERIAL, timeout_sec=6)
 
 
+@pytest.mark.parametrize("fault", ["partial", "moved", "wrong", "duplicate", "weak", "missing_file"])
+def test_clipped_loading_caption_alone_is_not_proof(tmp_path, fault):
+    from autococ.agent.device import _loading_caption
+    import cv2
+    import numpy as np
+
+    path = tmp_path / "wrong.png"
+    cv2.imencode(".png", np.zeros((1440, 2560, 3), np.uint8))[1].tofile(str(path))
+    frame = SimpleNamespace(screenshot_path=path if fault != "missing_file" else None)
+    row = dict(text="正在载", confidence=.999, bbox=[601, 595, 670, 619])
+    if fault == "moved":
+        row["bbox"][0] = 540
+    if fault == "wrong":
+        row["text"] = "正在登"
+    if fault == "weak":
+        row["confidence"] = .98
+    assert not _loading_caption(frame, [row] * (2 if fault == "duplicate" else 1))
+
+
 @pytest.mark.parametrize("fault", ["", "other_pid", "old_frame", "changed", "same_run", "too_soon", "expired",
                                    "repeated", "stopped", "account", "second_restart"])
 def test_post_restart_network_recheck_requires_two_fresh_sessions(scenario, monkeypatch, fault):

@@ -73,6 +73,25 @@ def ordinary_disconnect(frame):
         and 305 <= r["bbox"][0] < r["bbox"][2] <= 975 and 320 <= r["bbox"][1] <= 380 for r in rows)
 
 
+def _loading_caption(frame, rows):
+    if any(r["text"] == "正在载入" and r["confidence"] >= .95
+           and 580 <= r["bbox"][1] <= 620 for r in rows):
+        return True
+    # Whole-screen OCR occasionally clips the fourth character. Require
+    # the exact native crop of all four glyphs, including that character.
+    hits = [r for r in rows if r["text"] == "正在载" and .99 <= r["confidence"] <= 1
+            and 596 <= r["bbox"][0] < r["bbox"][2] <= 677
+            and 590 <= r["bbox"][1] < r["bbox"][3] <= 625]
+    if len(hits) != 1 or not getattr(frame, "screenshot_path", None):
+        return False
+    import hashlib
+    from ..images import read_frame
+    pixels = read_frame(frame.screenshot_path)
+    return (pixels is not None and pixels.shape == (1440, 2560, 3)
+            and hashlib.sha256(pixels[1190:1232, 1200:1360].tobytes()).hexdigest()
+            == "b5b931e1b2be27e7fa372233903f8f61a4c2903272f8e7ee8fd0a07715b7a54b")
+
+
 def transient_load_failure(frame):
     """Recognize a dropped connection during loading, never an account choice."""
     o = frame.observations
@@ -86,8 +105,7 @@ def transient_load_failure(frame):
                      else "".join(r["text"].split())) for r in rows):
         return False
     dialog = [r for r in rows if r.get("bbox") and 265 <= r["bbox"][1] <= 465]
-    if len(dialog) != 3 or not any(r["text"] == "正在载入" and r["confidence"] >= .95
-                                   and 580 <= r["bbox"][1] <= 620 for r in rows):
+    if len(dialog) != 3 or not _loading_caption(frame, rows):
         return False
     for label, y in (("登录失败", 294), ("请稍后重试。", 334), ("重试", 408)):
         hit = [r for r in dialog if r["text"] == label and .97 <= r["confidence"] <= 1
