@@ -46,8 +46,14 @@ def close_view(frame, expected):
     if native is None or native.shape != (1440, 2560, 3):
         return False
     image = cv2.resize(native, (1280, 720), interpolation=cv2.INTER_AREA)
-    return all(_gradient_signature(image[y:y+h, x:x+w]) == signature
-               for x, y, w, h, signature in _CLOSE_VIEW)
+    for x, y, w, h, signature in _CLOSE_VIEW:
+        found = _gradient_signature(image[y:y+h, x:x+w])
+        # A second static shadow on unobstructed grass at the left contact.
+        if (x, y) == (314, 345) and found == 0xa7c81c9086301c11e01f01f96dcf9ef9f7ffa14908000010000000000006206b03201220:
+            continue
+        if found != signature:
+            return False
+    return True
 
 
 # A sixth post-battle zoom. Require both independently located landmarks, each
@@ -466,6 +472,11 @@ def _open(session, detector, label, end):
             previous = None
             continue
         item = _proof(frame, detector)
+        # Check while the roof is out of view, after the normal balance
+        # and menu checks. A passing troop may obscure the first frame.
+        if (detector is _roof and attempt < 10 and not item
+                and getattr(session, "inspect_ore_zoom", None) is not None):
+            session.inspect_ore_zoom()
         if (item and previous and item["point"] == previous["point"]
                 and item.get("scale") == previous.get("scale")):
             session.pending.check()

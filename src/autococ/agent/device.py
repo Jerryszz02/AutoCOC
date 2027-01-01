@@ -802,8 +802,12 @@ class Device:
         session.battle_id = token
         session.progress_callback = self.phase
         if kind == "ore_inventory":
-            self.inspect_ore_zoom(token, values)
-        result = runner._handler("battle" if battle else kind)(session)
+            session.inspect_ore_zoom = lambda: self.inspect_ore_zoom(token, values)
+        try:
+            result = runner._handler("battle" if battle else kind)(session)
+        finally:
+            if kind == "ore_inventory":
+                del session.inspect_ore_zoom
         m = result.metrics
         d = m.get("deployment") or {}
         row = dict(status=result.status, reason=result.reason[:240], ended=bool(m.get("rounds_completed")

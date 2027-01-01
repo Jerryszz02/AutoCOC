@@ -65,3 +65,22 @@ def test_single_pinch_requires_current_ore_owner(monkeypatch, fault):
     else:
         zoom.assert_not_called()
     session.tap.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["", "changed", "selected", "equipment", "hero"])
+def test_zoom_hook_only_while_looking_for_roof(monkeypatch, fault):
+    session = Mock()
+    session.expected_balance = {"gems": 4}
+    frame = SimpleNamespace(observations={"ocr": []})
+    if fault == "hero":
+        frame.observations["ocr"].append(dict(text="英雄殿堂", bbox=(450, 560, 490, 589)))
+    monkeypatch.setattr(ore, "_home", lambda f: True)
+    monkeypatch.setattr(ore, "_looks_selected", lambda f: fault == "selected")
+    monkeypatch.setattr(ore, "_missing_gems_only", lambda *args: False)
+    monkeypatch.setattr(ore, "inventory", lambda f: {"gems": 5 if fault == "changed" else 4})
+    monkeypatch.setattr(ore, "_proof", lambda *args: None)
+    session.observe.side_effect = [frame, frame, FlowError("stop")]
+    with pytest.raises(FlowError):
+        ore._open(session, ore._menu if fault == "equipment" else ore._roof, "test", time.monotonic() + 120)
+    assert session.inspect_ore_zoom.call_count == (0 if fault else 2)
+    session.tap.assert_not_called()
