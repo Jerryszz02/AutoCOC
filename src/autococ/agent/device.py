@@ -395,6 +395,11 @@ class Device:
         if scene == "popup" and phase_end_notice(frame):
             self.dismiss_phase_end(frame)
             return
+        if (scene in ("unknown", "popup") and action.get("kind") == "ore_inventory"
+                and any(r.get("text") == "英雄装备" for r in frame.observations.get("ocr", []))):
+            from .ore_return import resume
+            resume(self, action)
+            return
         if scene == "popup" and candidate(frame):
             session.recovery.recover(session, frame)
             return
@@ -732,7 +737,20 @@ class Device:
             pending.confirm(pending.action)
         if self.strict and kind in ("regular", "event") and action["deployed"]:
             raise Refused("已复核回村，但本场严格核账未完成")
-        if kind in ("ore_inventory", "train"):
+        if kind == "ore_inventory":
+            # open() may have just recovered the panel. The pre-open snapshot
+            # cannot contain that receipt, so read it before deciding to retry.
+            current = self.store.load(self.task)
+            if current.get("action") != action or current["status"] != "running":
+                raise FlowError("盘点任务已变化")
+            receipt = current.get("ore_return")
+            if not receipt:
+                return None
+            if (receipt["token"] != action["id"] or not self.session.verified_home
+                    or values != current["last_home"] or values != s["last_home"]):
+                raise Refused("查矿石返回后的账号或库存未核实")
+            return dict(status="succeeded", recovered=True, ores=receipt["amounts"])
+        if kind == "train":
             return None
         if kind in ("collect", "request") and not action.get("sent"):
             # Re-observe free maintenance only if its irreversible boundary was never reached.

@@ -398,6 +398,7 @@ class ScreenshotRecognizer:
                 and scene in {SCENE_UNKNOWN, SCENE_POPUP}
                 and any(normalize_label(item.text) == "英雄装备" for item in texts)):
             from .ore_inventory import observe_ore_inventory
+            texts = self._verify_ore_cross(path, texts)
             ore_inventory = observe_ore_inventory(
                 path, [asdict(item) for item in texts], client_version=self.client_version,
                 baseline_resolution=self.baseline_resolution,
@@ -731,6 +732,27 @@ class ScreenshotRecognizer:
         observations["recognition_seconds"] = round(time.monotonic() - started, 3)
         observations["recognition_timings_sec"]["details"] = time.monotonic() - ocr_finished
         return snapshot
+
+    def _verify_ore_cross(self, path, texts):
+        # Only the upper-right X is a control. A weak X on the starry ore
+        # icon must remain untouched and can never contribute to the proof.
+        candidates = [t for t in texts if self._in_observed_roi(t, (1195, 55, 1250, 110))]
+        if (len(candidates) != 1 or candidates[0].text != "X"
+                or not .75 <= candidates[0].confidence < .90):
+            return texts
+        from .images import read_frame
+        import cv2
+        source = read_frame(path)
+        if source is None or source.shape != (1440, 2560, 3):
+            return texts
+        image = cv2.resize(source, (1280, 720), interpolation=cv2.INTER_AREA)
+        if (hashlib.sha256(image[66:95, 1210:1238].tobytes()).hexdigest()
+                != "4bbe43835f1fe6d06022342179d33ee0a4bff822dcbddaaf50ebafab6a526df4"):
+            return texts
+        local = self.recognize_region(path, (1206, 61, 1243, 99), single_line=True)
+        if len(local) != 1 or local[0].text != "X" or not .98 <= local[0].confidence <= 1:
+            return texts
+        return [local[0] if t is candidates[0] else t for t in texts]
 
     @staticmethod
     def _startup_logo(path: Path) -> dict | None:
