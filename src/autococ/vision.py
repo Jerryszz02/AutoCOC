@@ -334,6 +334,7 @@ class ScreenshotRecognizer:
         self.client_version = "unknown"
         self.recognize_announcements = False
         self.recognize_defense_result = False
+        self.recognize_scroll = False
         from .battle_vision import BattleObserver
 
         self.battle_observer = BattleObserver(self)
@@ -719,7 +720,15 @@ class ScreenshotRecognizer:
             # Only local geometry, title and icon checks can establish a popup.
             from .overlay import candidate, phase_end_notice
             from .agent.defense import defender
-            if self.recognize_defense_result and defender(snapshot):
+            scroll = None
+            if self.recognize_scroll:
+                from .agent.scroll import stage
+                scroll = stage(path, observations)
+            if scroll:
+                observations["victory_scroll"] = scroll
+                observations["matched_reasons"] = ["verified_victory_scroll"]
+                snapshot = SceneSnapshot(SCENE_POPUP, .99, path, observations)
+            elif self.recognize_defense_result and defender(snapshot):
                 observations["matched_reasons"] = ["verified_live_defense_result"]
                 snapshot = SceneSnapshot(SCENE_POPUP, .99, path, observations)
             elif phase_end_notice(snapshot):

@@ -219,6 +219,7 @@ class Device:
         self.session = session
         session.agent_daily = True
         session.recognizer.recognize_defense_result = True
+        session.recognizer.recognize_scroll = recover == "battle"
         session.agent_home = self.home_reference
         session.desktop_allowance = self.wallet
         session.collection_guard = session.pending
@@ -391,6 +392,12 @@ class Device:
         if scene == "popup" and frame.observations.get("matched_reasons") == ["verified_live_defense_result"]:
             from .defense import review
             review(self, frame, live=False)
+            return
+        if ((scene == "popup" and frame.observations.get("victory_scroll"))
+                or (scene == "unknown" and action.get("scroll_step")
+                    and session.pending.action == "battle")):
+            from .scroll import recover
+            recover(self, frame, action)
             return
         if scene == "popup" and phase_end_notice(frame):
             self.dismiss_phase_end(frame)
