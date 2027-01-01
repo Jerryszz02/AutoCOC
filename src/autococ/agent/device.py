@@ -217,13 +217,45 @@ class Device:
         session.begin_task()
         session.boundary = None
         if s.get("gems") is not None and inventory(session.last_snapshot)["gems"] != s["gems"]:
-            raise Refused("宝石读数变化，挂起复核")
+            self.review_increase(s)
         if not action and not self.marker.exists():
             self.remember_home(session.last_snapshot)
         if s.get("diagnosed"):
             with self.store.change(self.task) as current:
                 current.pop("diagnosed", None)
         self.log("主村账号已确认", startup=startup.log.get("total_sec"))
+
+    def review_increase(self, s):
+        from .gem_review import verify
+
+        session = self.session
+        after = inventory(session.last_snapshot)
+        if (self.strict or not s.get("action") or session.pending.action != "battle"
+                or not session.verified_home or after["gems"] <= s["gems"]):
+            raise Refused("宝石读数变化，挂起复核")
+        session.pending._check_owner("battle")
+        receipt = next((e for e in self.store.recent(self.task) if e["event"] == "工具回执"), None)
+        inputs = verify(self.folder, s, after, receipt)
+        first = session.last_snapshot.observations.get("frame_id")
+        frame = session.observe("review-battle-increase")
+        obs = frame.observations
+        if (not first or not obs.get("frame_id") or first == obs["frame_id"] or obs.get("repeated_pixels")
+                or obs.get("account_in_use") or not session.verified_home or inventory(frame) != after):
+            raise Refused("宝石读数变化，回村复核不一致")
+        session.check_device()
+        session.pending._check_owner("battle")
+        proof = dict(token=s["action"]["id"], battle=s["action"]["run"], inputs=inputs,
+                     before=s["gems"], after=after["gems"], frames=[first, obs["frame_id"]])
+        # Persist the verified increase before normal owner-checked reconciliation.
+        # Never confirm a pending marker here or treat this as strict accounting.
+        with self.store.change(self.task, version=s["version"]) as current:
+            if (current["status"] != "running" or current["action"] != s["action"]
+                    or current["gems"] != s["gems"] or self.stop.is_set()):
+                raise Refused("宝石复核期间任务已变化")
+            current["gem_review"] = proof
+            current["gems"] = after["gems"]
+        s["gems"] = after["gems"]
+        self.log("战后宝石净增加，已核对输入与主村，来源未确认", **proof)
 
     def remember_home(self, frame):
         """Keep just the latest verified HUD, independently of evidence rotation."""
