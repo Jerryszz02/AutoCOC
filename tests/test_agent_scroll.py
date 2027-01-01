@@ -22,6 +22,8 @@ def test_scroll_hash_requires_shield_text_and_surroundings(tmp_path, pixel):
     ref.write_text(hashlib.sha256(region.tobytes()).hexdigest())
     region[21:68, 30:43] = 15
     assert vision._scroll_icon(region, ref)
+    ref.write_bytes(b"0" * 64 + b"\r\n" + ref.read_bytes() + b"\r\n")
+    assert vision._scroll_icon(region, ref)
     assert not vision._scroll_icon(region[1:], ref)
     region[pixel] ^= 1
     assert not vision._scroll_icon(region, ref)

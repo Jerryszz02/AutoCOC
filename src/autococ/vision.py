@@ -125,7 +125,7 @@ def _scroll_icon(region, reference):
     fixed[12:80, 25:92] = 0
     fixed[28:66, 45:73] = region[28:66, 45:73]
     try:
-        return hashlib.sha256(fixed.tobytes()).hexdigest().encode() == reference.read_bytes().strip()
+        return hashlib.sha256(fixed.tobytes()).hexdigest().encode() in reference.read_bytes().splitlines()
     except OSError:
         return False
 
