@@ -143,6 +143,8 @@ def test_seven_digit_gold_next_to_truncated_elixir_needs_two_fixed_lines(tmp_pat
         [OCRText("3828547" if fault == "gold" else "3828548", .99, crop[0].bbox)],
         [OCRText("23837074" if fault == "prefix" else "22837074", .97 if fault == "weak" else .99,
                  crop[0].bbox if fault == "shift" else crop[1].bbox)]]
+    if fault == "weak":
+        provider.recognize_line.side_effect = [*provider.recognize_line.side_effect, []]
     def glyphs(path, center, right, **kwargs):
         r = rows[{75: 0, 173: 1, 272: 2}[center]]
         if center == 272 and fault.startswith("weak_dark"):
@@ -155,6 +157,25 @@ def test_seven_digit_gold_next_to_truncated_elixir_needs_two_fixed_lines(tmp_pat
     else:
         assert checked[0]["elixir"]["value"] == 22837074
         assert checked[2] == [[1950, 0, 2560, 550], [1900, 0, 2560, 510]]
+
+
+@pytest.mark.parametrize("fault", ["", "wrong", "extra", "weak", "box", "absent", "conflict", "low", "changed"])
+def test_two_tight_lines_can_only_verify_a_matching_hud_value(tmp_path, fault):
+    provider = Mock()
+    reader = ScreenshotRecognizer(provider=provider)
+    def read(path, box):
+        primary = box[0] != 2160
+        if primary:
+            return [OCRText("322077" if fault == "conflict" else "322076", .88 if fault == "low" else .94, box)]
+        if box[2] == 2442:
+            return [OCRText("322075" if fault == "changed" else "322076", .99, box)]
+        row = OCRText("322078" if fault == "wrong" else "322076", .97 if fault == "weak" else .99,
+                      (2160, 246, 2442, 298) if fault == "box" else box)
+        return [] if fault == "absent" else [row, row] if fault == "extra" else [row]
+    provider.recognize_line.side_effect = read
+    assert reader._confirm_hud_line(tmp_path / "hud.png", "dark_elixir", 322076, .95) is (not fault)
+    if not fault:
+        assert provider.recognize_line.call_count == 3
 
 
 @pytest.mark.parametrize("fault", ["", "price", "title", "stale", "account", "repeat"])

@@ -2429,6 +2429,29 @@ class ScreenshotRecognizer:
         extra = [OCRText(**anchors[name]["ocr"]) for name in RESOURCE_NAMES]
         return anchors, [r for r in extra if r not in texts], [list(region)]
 
+    def _confirm_hud_line(self, path, key, expected, minimum):
+        """A weak but agreeing line needs two tighter, independent high-confidence reads."""
+        reader = getattr(self.provider, "recognize_line", None)
+        if not callable(reader):
+            return False
+        roi = tuple(v * 2 for v in RESOURCE_ROIS[key])
+        def one(box, threshold):
+            result = reader(path, box)
+            if (not isinstance(result, list) or len(result) != 1 or result[0].bbox != box
+                    or not threshold <= result[0].confidence <= 1
+                    or parse_resource_number(result[0].text) != expected):
+                return None
+            return result[0].confidence
+
+        confidence = one(roi, .9)
+        if confidence is None:
+            return False
+        if confidence >= minimum:
+            return True
+        center = {"gold": 75, "elixir": 173, "dark_elixir": 272}[key]
+        return all(one((2160, center-h, right, center+h), .98) is not None
+                   for h, right in ((26, 2442), (29, 2445)))
+
     def _clipped_home_hud(self, path, texts, resolution):
         """Recheck two trailing elixir groups against the entire native HUD."""
         def located(rows, name):
@@ -2490,14 +2513,9 @@ class ScreenshotRecognizer:
                         # Require the full-screen dark row and an independent
                         # fixed line to agree with this weak regional detection.
                         full = located(texts, key)
-                        box = tuple(v * 2 for v in RESOURCE_ROIS[key])
-                        read = getattr(self.provider, "recognize_line", None)
-                        line = read(path, box) if callable(read) else None
                         if (len(full) == 1 and .95 <= full[0].confidence <= 1
-                                and isinstance(line, list) and len(line) == 1 and line[0].bbox == box
-                                and .95 <= line[0].confidence <= 1
                                 and parse_resource_number(full[0].text) == parse_resource_number(found[0].text)
-                                == parse_resource_number(line[0].text)):
+                                and self._confirm_hud_line(path, key, parse_resource_number(full[0].text), .95)):
                             verified[verified.index(found[0])] = full[0]
                             continue
                     native = self._native_amount(path, center, 2440, hud=True)
@@ -2520,13 +2538,8 @@ class ScreenshotRecognizer:
         if len(elixir) != 8 or not elixir.endswith(suffix):
             return None
         if short_gold:
-            read = getattr(self.provider, "recognize_line", None)
             for key in ("gold", "elixir"):
-                box = tuple(v * 2 for v in RESOURCE_ROIS[key])
-                check = read(path, box) if callable(read) else None
-                if (not isinstance(check, list) or len(check) != 1 or check[0].bbox != box
-                        or not .98 <= check[0].confidence <= 1
-                        or parse_resource_number(check[0].text) != first[key]["value"]):
+                if not self._confirm_hud_line(path, key, first[key]["value"], .98):
                     return None
         for name in ("dark_elixir", "gems"):
             full = located(texts, name)
