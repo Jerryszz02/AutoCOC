@@ -42,6 +42,10 @@ _IDLE = {
 _VIEWS = {
     "return": ("start", _RETURN),
     "idle": ("near", _IDLE),
+    "near169": ("near", {
+        "roof": ((726, 169), .84, 13.5, 0, 0xa789f461fd8e8638f913c027c0701f808100a659c6783ce783085c1871c12c039c1e80f8),
+        "chimney": ((731, 164), .82, 17.1, 5, 0x7f7f89f90267702f9907e1e39c34ff67cf1c2ac2ac13652348acd5866ce1c4961c39cdcc),
+    }),
     "cold": ("near", {
         "roof": ((724, 173), .821, 16, 3, 0xa7895670fcc78738f803c003c0703f808100b65dc3683c63c388ce1871c12c03ac1c80f0),
         "chimney": ((729, 168), .805, 18.4, 5, 0x7f7f89f90267702f9d0fe1e3cc367e77cf1c2acaac11652348acc5862ce164931c19c9c8),
