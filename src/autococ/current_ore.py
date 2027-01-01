@@ -22,6 +22,34 @@ def _gradient_signature(region):
     return int.from_bytes(np.packbits(bits).tobytes(), "big")
 
 
+# A close-up left after manual village navigation. The wall and both ends
+# of the existing native pinch must all be visible. No map tap is inferred.
+_CLOSE_VIEW = (
+    (510, 298, 64, 50, 0xfd30600ccf1ffad60602c3f33fb86081203f5ced6cfc6f87ce42de86c878cccf27787385),
+    (594, 291, 34, 35, 0xe389d72ff7fd0bb016c4c700fc3be1f1263320f80722cd2ccabf547743f8e7391e716216),
+    (314, 345, 12, 10, 0xa7c81c9086301011e11e01f861cf9ef9f77fb14b883902300e10c1087386387b83301230),
+    (952, 342, 16, 16, 0xcc7c05c7127cc1fde130c600c6187703c03856154c31a11e4921b3336610d1199738c78),
+)
+
+
+def close_view(frame, expected):
+    if not _home(frame) or _looks_selected(frame) or inventory(frame) != expected:
+        return False
+    o = frame.observations
+    if (o.get("repeated_pixels") or not o.get("frame_id")
+            or any(word in row["text"] for row in o["ocr"]
+                   for word in ("确认", "支付", "购买", "账号", "取消", "信息", "强化英雄"))
+            or any(_overlaps(row["bbox"], (x - 20, 330, x + 20, 370))
+                   for x in (320, 960) for group in ("collectibles", "ocr", "buttons") for row in o[group])):
+        return False
+    native = read_frame(frame.screenshot_path)
+    if native is None or native.shape != (1440, 2560, 3):
+        return False
+    image = cv2.resize(native, (1280, 720), interpolation=cv2.INTER_AREA)
+    return all(_gradient_signature(image[y:y+h, x:x+w]) == signature
+               for x, y, w, h, signature in _CLOSE_VIEW)
+
+
 # A sixth post-battle zoom. Require both independently located landmarks, each
 # at its pinned position and with a matching 288-bit edge signature.
 _RETURN = {

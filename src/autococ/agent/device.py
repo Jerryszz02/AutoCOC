@@ -741,6 +741,41 @@ class Device:
             return dict(ended=True, deployed=action["deployed"], recovered=True)
         return dict(recovered=True, skipped=True)
 
+    def inspect_ore_zoom(self, token, values):
+        from ..current_ore import close_view
+        from ..device_reader import _check_home
+        from ..session import issue_zoom
+
+        session = self.session
+        first = getattr(session, "last_snapshot", None)
+        if first is None or not close_view(first, values):
+            return
+        if (not session.verified_home or session.searches_left or session.capture.serial != SERIAL
+                or (session.client_version, session.client_version_code) != ("19.32.21", 190032022)):
+            raise FlowError("未确认查矿石的主村视角")
+        session.check_device()
+        frame = session.observe("ore-close-view")
+        a, b = first.observations, frame.observations
+        if (not close_view(frame, values) or a["frame_id"] == b["frame_id"]
+                or first.screenshot_path == frame.screenshot_path
+                or not 0 < b["observed_at_monotonic"] - a["observed_at_monotonic"] <= 12):
+            raise FlowError("主村近景变化，未调整镜头")
+        _check_home(self.reference.read_bytes(), frame.screenshot_path.read_bytes())
+        check_maa()
+        session.pending.check()
+        session._validate_snapshot(frame)
+        with self.store.change(self.task) as s:
+            action = s.get("action") or {}
+            if (s.get("ore_zoom") or s["status"] != "running" or self.stop.is_set()
+                    or action.get("kind") != "ore_inventory" or action.get("id") != token
+                    or action.get("version") != s["version"] or action.get("run") != self.run
+                    or not 0 <= time.monotonic() - b["observed_at_monotonic"] <= 8):
+                raise FlowError("主村近景已调整或计划变化，禁止重复缩放")
+            s["ore_zoom"] = dict(run=self.run, frames=[a["frame_id"], b["frame_id"]])
+        issue_zoom(session)
+        self.log("盘点前缩小已核验的主村近景")
+        raise Reloaded("缩放后重新核实主村与资源")
+
     def perform(self, kind, token, values):
         if [SERIAL, file_hash(self.reference), file_hash(self.path)] != self.binding:
             raise Refused("启动后配置或账号参考发生变化")
@@ -766,6 +801,8 @@ class Device:
         session.searches_left = session.battle_search_limit = int(battle)
         session.battle_id = token
         session.progress_callback = self.phase
+        if kind == "ore_inventory":
+            self.inspect_ore_zoom(token, values)
         result = runner._handler("battle" if battle else kind)(session)
         m = result.metrics
         d = m.get("deployment") or {}
