@@ -1,8 +1,9 @@
-"""Startup only: acknowledge an exact offline-defense summary once.
+"""Startup only: acknowledge a verified offline summary once.
 
 A partly dimmed village is never authorization for a task. After acknowledging
 the summary the startup controller still needs two independent, complete HUDs.
 """
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -22,6 +23,8 @@ from .account_guard import digest
 
 def _reference(session):
     """Use a previous verified full HUD, never enroll the partly covered name."""
+    if getattr(session, "agent_daily", False) is True:
+        return session.agent_home()
     folder = session.directory.parent.resolve()
     for report in sorted(folder.glob("run-*.json"), reverse=True)[:20]:
         if (report.is_symlink() or not re.fullmatch(r"run-\d{8}-\d{6}-\d{6}-[0-9a-f]{8}\.json", report.name)
@@ -59,13 +62,30 @@ def _reference(session):
     raise FlowError("没有近期同一账号的已核验主村，未关闭战报")
 
 
-def _target(frame, reference, gems):
+def _completed_mine(rows, image):
+    """The read-only offline summary, never a village upgrade confirmation."""
+    inside = [r for r in rows if 207 <= r["bbox"][0] <= 1073 and 189 <= r["bbox"][1] <= 554]
+    if len(inside) != 3:
+        raise FlowError("离线升级报告包含未核实的内容")
+    _one(inside, "完成的升级", (580, 244, 706, 295))
+    _one(inside, "地雷", (605, 428, 677, 467))
+    _one(inside, "9级", (605, 465, 677, 500))
+    if (hashlib.sha256(image[238:496, 548:732].tobytes()).hexdigest()
+            != "4ddfb4c22ab370c8bd95bed589da595a313be1edf70bc52793450296c5f19d21"):
+        raise FlowError("离线报告的完成标记未通过校验")
+
+
+def _target(frame, reference, gems, *, agent=False):
     defense.safe(frame)
     point = welcome_back_point(frame)
     if not point or not (651 <= point[0] <= 659 and 598 <= point[1] <= 605):
         raise FlowError("离线防守战报标题或按钮未核实")
     rows = frame.observations["ocr"]
-    _one(rows, "您的村庄被袭击了", (562, 244, 718, 286))
+    image = image_at(frame.screenshot_path)
+    if agent and any(r["text"] == "完成的升级" for r in rows):
+        _completed_mine(rows, image)
+    else:
+        _one(rows, "您的村庄被袭击了", (562, 244, 718, 286))
     _one(rows, str(gems), (1130, 164, 1240, 208))
     # Shop may still be recognized underneath the dimmed overlay on 19.32.21.
     buttons = frame.observations["buttons"]
@@ -75,7 +95,6 @@ def _target(frame, reference, gems):
             or any(b["name"] == "shop" and not (1180 <= b["point"][0] <= 1240
                                                   and 360 <= b["point"][1] <= 410) for b in buttons)):
         raise FlowError("防守战报出现其他操作，未点击")
-    image = image_at(frame.screenshot_path)
     defense.match(image, reference, BACKGROUND)
     for x, y, r, b in BACKGROUND:
         if not .47 < image[y:b, x:r].mean() / reference[y:b, x:r].mean() < .54:
@@ -95,7 +114,13 @@ def dismiss(session):
     for _ in range(2):
         session.check_device()
         frame = session.observe("desktop-defense")
-        proofs.append(_target(frame, reference, gems))
+        if getattr(session, "agent_daily", False) is True and session.client_version == "19.32.21":
+            proofs.append(_target(frame, reference, gems, agent=True))
+        else:
+            proofs.append(_target(frame, reference, gems))
+        proofs[-1]["completed_upgrade"] = any(r["text"] == "完成的升级" for r in frame.observations["ocr"])
+    if proofs[0]["completed_upgrade"] != proofs[1]["completed_upgrade"]:
+        raise FlowError("离线摘要内容发生变化")
     point = defense.pair(proofs)
     session.check_device()
     session.pending.check()
@@ -103,5 +128,7 @@ def dismiss(session):
             or not 0 <= time.monotonic() - proofs[-1]["captured"] < 8):
         raise FlowError("战报确认依据已过期")
     session.event("desktop_defense", reference_run=uid, frames=proofs)
-    session.tap(frame, point, reason="Dismiss verified idle defense summary")
+    reason = ("Dismiss verified completed upgrade report" if proofs[0]["completed_upgrade"]
+              else "Dismiss verified idle defense summary")
+    session.tap(frame, point, reason=reason)
     return dict(reference_run=uid, frames=proofs, confirm_actions=1)

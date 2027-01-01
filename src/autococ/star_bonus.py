@@ -144,12 +144,33 @@ def _current(session, frame):
     return proof
 
 
-def finish_star_bonus(session, frame, evidence, receipt):
+def bonus_step(proof):
+    stage = proof["stage"]
+    if stage == "strike":
+        remaining = proof["remaining"]
+        if type(remaining) is int and 1 <= remaining <= 4:
+            return remaining
+    elif stage in ("claim", "skip", "confirm", "continue"):
+        return stage
+    raise FlowError("无法核实胜利之星步骤")
+
+
+def follows(previous, stage):
+    if previous in (None, "claim"):
+        return stage in (4, "skip") or previous is None and stage == "claim"
+    if type(previous) is int and 2 <= previous <= 4:
+        return stage == previous - 1
+    if previous == "skip":
+        return stage == "confirm"
+    return (previous == "confirm" or type(previous) is int and previous == 1) and stage == "continue"
+
+
+def finish_star_bonus(session, frame, evidence, receipt, *, previous=None):
     """Each unique stage authorizes one tap. A stalled animation never authorizes another."""
     end = time.monotonic() + 75
     receipt.update(kind="battle_chest_ui", source="star_bonus", actions=[], status="pending",
                    returned_home=False, currency_reward_observed=False, reward_inventory_verified=False)
-    previous = candidate = chest_seen = None
+    candidate = chest_seen = None
     for _ in range(32):
         session.check_deadline()
         if time.monotonic() >= end:
@@ -190,7 +211,7 @@ def finish_star_bonus(session, frame, evidence, receipt):
             return confirmed
         if frame.scene == "battle_reward":
             proof = _current(session, frame)
-            stage = proof["remaining"] if proof["stage"] == "strike" else proof["stage"]
+            stage = bonus_step(proof)
             frame_id = frame.observations.get("frame_id")
             if not frame_id:
                 raise FlowError("胜利之星缺少当前帧标识")
@@ -204,13 +225,7 @@ def finish_star_bonus(session, frame, evidence, receipt):
             if not waiting_for_skip and stage != previous and candidate and identity == candidate[0]:
                 if frame_id == candidate[1] or frame.screenshot_path == candidate[2]:
                     raise FlowError("胜利之星重复使用同一帧")
-                if ((previous is None and stage not in ("claim", 4, "skip"))
-                        or (previous == "claim" and stage not in (4, "skip"))
-                        or (previous == "skip" and stage != "confirm")
-                        or (previous == "confirm" and stage != "continue")
-                        or (previous == 1 and stage != "continue")
-                        or previous == "continue"
-                        or (isinstance(previous, int) and previous > 1 and stage != previous - 1)):
+                if not follows(previous, stage):
                     raise FlowError("胜利之星奖励步骤变化异常")
                 if session.pending.action != "battle":
                     raise FlowError("缺少已确认的战斗上下文")

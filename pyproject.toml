@@ -17,10 +17,12 @@ dev = ["pytest>=8"]
 autococ = "autococ.cli:main"
 
 [project.gui-scripts]
+autococ-agent = "autococ.agent.desktop:main"
 autococ-gui = "autococ.gui:main"
 
 [tool.setuptools.package-data]
-autococ = ["ui/*.png"]
+autococ = ["ui/*.png", "agent/ui/*"]
+
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -335,6 +335,9 @@ class DeepSeekClient:
             record["phase"] = "parse"
             response_part = "envelope"
             response = decode(raw)
+            allowance = getattr(self._session, "desktop_allowance", None)
+            if hasattr(allowance, "settle"):
+                allowance.settle(record["reservation"], response.get("usage"))
             if "usage" in response:
                 response_part = "usage"
                 info = response["usage"]

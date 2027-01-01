@@ -131,7 +131,12 @@ class RoundSession(GameSession):
     def connect(cls, config, adb, serial, directory, **options):
         from .mumu import verify_instance
         pending = PendingAction(Path.home() / ".autococ" / "single-pending.json", directory.name)
-        pending.check()
+        recovering = options.pop("recover_action", None)
+        if recovering is None:
+            pending.check()
+        else:
+            pending._check_owner(recovering)
+            pending.action = recovering
         if config.routine and uses_model_queue(config.routine):
             needs_ai = any(t.enabled and (
                 t.strategy == "edrag_hybrid" and config.hybrid_ai.battle_enabled

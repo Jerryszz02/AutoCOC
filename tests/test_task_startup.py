@@ -106,6 +106,47 @@ class Rig:
         self.tasks += 1
 
 
+@pytest.mark.parametrize("count", [1, 2])
+def test_stale_adb_server_state_is_not_a_running_guest(tmp_path, monkeypatch, count):
+    import subprocess
+    from autococ.errors import AdbError
+
+    rig = Rig(monkeypatch, tmp_path, "village")
+    original = rig.run
+    reads = []
+    def query(args, *a, **kw):
+        if "getprop" in args and len(reads) < count:
+            reads.append(args)
+            raise AdbError("timeout") from subprocess.TimeoutExpired(["adb"], 5)
+        return original(args, *a, **kw)
+    monkeypatch.setattr(rig, "run", query)
+    if count == 1:
+        rig.execute()
+        assert rig.tasks == 1
+    else:
+        with pytest.raises(FlowError, match="Android 连续无响应"):
+            rig.execute()
+        assert not rig.tasks
+    assert not rig.commands and len(reads) == count
+
+
+def test_startup_waits_for_shutdown_then_launches_once(tmp_path, monkeypatch):
+    rig = Rig(monkeypatch, tmp_path, "off")
+    command = rig.command
+    first = [True]
+    def staged(*args):
+        if first:
+            first.clear()
+            return dict(index=1, error_code=0, is_process_started=True, is_android_started=False,
+                        player_state="stopping")
+        return command(*args)
+    monkeypatch.setattr(rig.runner, "command", staged)
+    monkeypatch.setattr(boot, "check_maa", Mock())
+    rig.execute()
+    assert rig.runner.log["initial"] == "stopping"
+    assert rig.commands == ["emulator", "game"]
+
+
 @pytest.mark.parametrize("fault", ["settings", "path", "home", "system", "changed", "off", "valid"])
 def test_only_preinstalled_lawnchair_home(tmp_path, monkeypatch, fault):
     rig = Rig(monkeypatch, tmp_path, "ready", emu=False, game=fault != "off")
@@ -504,6 +545,34 @@ def test_defense_confirm_is_not_an_arbitrary_popup(tmp_path, monkeypatch, fault)
             w._target(sample, ref, 180 if fault == "gems" else 128)
 
 
+@pytest.mark.parametrize("fault", ["", "level", "action", "unknown", "extra", "weak", "moved"])
+def test_offline_mine_report_needs_exact_completed_card(monkeypatch, fault):
+    import numpy as np
+    from autococ import task_welcome as w
+    from types import SimpleNamespace
+    rows = [dict(text=t, bbox=b, confidence=.99) for t, b in (
+        ("完成的升级", [596, 258, 685, 282]), ("地雷", [624, 440, 657, 462]), ("9级", [624, 467, 656, 491]))]
+    if fault == "level":
+        rows[-1]["text"] = "10级"
+    if fault == "action":
+        rows[0]["text"] = "立即升级"
+    if fault == "extra":
+        rows.append(dict(text="免费", bbox=[560, 300, 612, 324], confidence=1))
+    if fault == "weak":
+        rows[0]["confidence"] = .91
+    if fault == "moved":
+        rows[-1]["bbox"][0] = 577
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    if fault != "unknown":
+        digest = "4ddfb4c22ab370c8bd95bed589da595a313be1edf70bc52793450296c5f19d21"
+        monkeypatch.setattr(w, "hashlib", SimpleNamespace(sha256=lambda raw: SimpleNamespace(hexdigest=lambda: digest)))
+    if fault:
+        with pytest.raises(FlowError):
+            w._completed_mine(rows, image)
+    else:
+        w._completed_mine(rows, image)
+
+
 def test_defense_must_still_observe_two_homes(tmp_path, monkeypatch):
     from autococ import task_welcome, recovery
     rig = Rig(monkeypatch, tmp_path, "village")
@@ -779,3 +848,11 @@ def test_balance_clipped_gem_digit_requires_original_pixels_and_two_new_homes(mo
                 assert len(seen) == 3
     assert session.action_count == 0 and session.searches_left == (1 if task == "battle" else 2)
     assert session.pending.path.exists() == (case == "lost_pending" or task == "battle" and case != "clipped")
+
+def test_agent_needs_two_new_home_frames_after_ocr_gap(tmp_path, monkeypatch):
+    rig = Rig(monkeypatch, tmp_path, "village")
+    rig.session.agent_daily = True
+    rig.scenes = ["village", "unknown", "village", "village"]
+    rig.execute()
+    assert len(rig.frames) == 4 and not rig.commands
+    assert rig.runner.log["verified"]

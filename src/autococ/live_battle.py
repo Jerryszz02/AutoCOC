@@ -371,10 +371,24 @@ class Battle:
                 self.watch.result()
 
     def execute(self):
+        skipped = set()
         for item in self.plan.actions:
-            if item.select:
-                self.action(item.select,item.at_ms-self.plan.timing.select_ms)
-            self.action(item.command,item.at_ms)
+            if item.command.unit_id in skipped:
+                continue
+            try:
+                if item.select:
+                    self.action(item.select,item.at_ms-self.plan.timing.select_ms)
+                self.action(item.command,item.at_ms)
+            except FlowError as exc:
+                # Never repeat a doubtful tap or reuse this group's card selection.
+                if (not getattr(self.s, "agent_daily", False) or self.s._uncertain_input
+                        or not self.log["offensive_actions"] or self.current.scene != "battle"
+                        or not str(exc).startswith(("Card not confirmed before ", "Unconfirmed effect ",
+                                                    "Timeline expired at "))):
+                    raise
+                skipped.add(item.command.unit_id)
+                self.s.event("agent_skip_group", unit=item.command.unit_id, reason=str(exc))
+        require(not skipped, "Partial deployment, skipped uncertain groups")
         require(all(row["status"]=="confirmed" for row in self.log["actions"]), "Skill unavailable")
         self.log.update(verified=True,completed=True)
         self.current.observations["deployment"]=self.log

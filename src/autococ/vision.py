@@ -16,9 +16,9 @@ from .history_resources import current_history
 from .images import read_frame, read_template
 from .errors import LocatorError, OCRError, SceneError
 from .locator import find_color_feature, find_template, scale_box
-from .ocr import OCRProvider, OCRText, create_ocr_provider, filter_ocr_results
+from .ocr import OCRProvider, OCRText, RapidOCRProvider, create_ocr_provider, filter_ocr_results
 from .scene import SCENE_ACCOUNT_IN_USE, SCENE_BATTLE, SCENE_BATTLE_REWARD, SCENE_CLAN_CHAT, SCENE_DISCONNECTED, SCENE_ENEMY_VILLAGE, SCENE_MAINTENANCE, SCENE_POPUP, SCENE_REQUEST, SCENE_SEARCH, SCENE_SETTLEMENT, SCENE_STARTING, SCENE_TRAINING, SCENE_UNKNOWN, SCENE_VILLAGE, SceneSnapshot, account_in_use_dialog_evidence, classify_scene_text, surrender_dialog_evidence
-from .home_evidence import CURRENT_ICON_FILES, RESOURCE_NAMES, RESOURCE_ROIS, ocr_sha256
+from .home_evidence import CURRENT_ICON_FILES, RESOURCE_NAMES, RESOURCE_ROIS, SCROLL_ICON, ocr_sha256
 
 
 BUTTON_LABELS: dict[str, tuple[str, ...]] = {
@@ -117,6 +117,19 @@ def parse_countdown(text: str) -> int | None:
     return None
 
 
+def _scroll_icon(region, reference):
+    """Require exact rim, map, shield and caption pixels outside the animated glow."""
+    if region.shape != (130, 120, 3):
+        return False
+    fixed = region.copy()
+    fixed[12:80, 25:92] = 0
+    fixed[28:66, 45:73] = region[28:66, 45:73]
+    try:
+        return hashlib.sha256(fixed.tobytes()).hexdigest().encode() in reference.read_bytes().splitlines()
+    except OSError:
+        return False
+
+
 def recognize_village_type(screenshot_path: str | Path, *, client_version: str | None = None) -> dict[str, object]:
     """Require a positive Home/Builder Base attack-icon match on this frame."""
     import cv2
@@ -138,6 +151,11 @@ def recognize_village_type(screenshot_path: str | Path, *, client_version: str |
           for name in sorted(CURRENT_ICON_FILES.get(client_version, ()))),
         ("builder_base", "village_builder_attack.png", cv2.TM_CCOEFF_NORMED),
     ):
+        if filename == SCROLL_ICON:
+            if source.shape == (1440, 2560, 3) and _scroll_icon(region, root / filename):
+                scores["home"] = 1.0
+                matched_templates["home"] = (filename, (20, 20), (75, 75))
+            continue
         template = read_template(root / filename)
         if template is None or template.shape[0] > region.shape[0] or template.shape[1] > region.shape[1]:
             continue
@@ -315,6 +333,8 @@ class ScreenshotRecognizer:
         self.provider = provider or create_ocr_provider(self.ocr_config)
         self.client_version = "unknown"
         self.recognize_announcements = False
+        self.recognize_defense_result = False
+        self.recognize_scroll = False
         from .battle_vision import BattleObserver
 
         self.battle_observer = BattleObserver(self)
@@ -379,6 +399,7 @@ class ScreenshotRecognizer:
                 and scene in {SCENE_UNKNOWN, SCENE_POPUP}
                 and any(normalize_label(item.text) == "英雄装备" for item in texts)):
             from .ore_inventory import observe_ore_inventory
+            texts = self._verify_ore_cross(path, texts)
             ore_inventory = observe_ore_inventory(
                 path, [asdict(item) for item in texts], client_version=self.client_version,
                 baseline_resolution=self.baseline_resolution,
@@ -432,7 +453,15 @@ class ScreenshotRecognizer:
                     hud_recheck = None
                     if (anchors is None and self.client_version == "19.32.21"
                             and resolution == (2560, 1440)):
-                        hud_recheck = self._recheck_home_hud(path, texts, resolution)
+                        hud_recheck = self._full_bars_hud(path, texts, resolution)
+                        if not hud_recheck:
+                            hud_recheck = self._recheck_home_hud(path, texts, resolution)
+                        if not hud_recheck:
+                            hud_recheck = self._clipped_home_hud(path, texts, resolution)
+                        if not hud_recheck:
+                            hud_recheck = self._rotated_zero_hud(path, texts, resolution)
+                        if not hud_recheck:
+                            hud_recheck = self._fragmented_home_hud(path, texts, resolution)
                         if hud_recheck:
                             anchors, extra, regions = hud_recheck
                     if anchors is not None:
@@ -689,14 +718,50 @@ class ScreenshotRecognizer:
         if (self.recognize_announcements and self.client_version == "19.32.21"
                 and scene == SCENE_UNKNOWN and not account_claim_visible):
             # Only local geometry, title and icon checks can establish a popup.
-            from .overlay import candidate
-            if candidate(snapshot) is not None:
+            from .overlay import candidate, phase_end_notice
+            from .agent.defense import defender
+            scroll = None
+            if self.recognize_scroll:
+                from .agent.scroll import stage
+                scroll = stage(path, observations)
+            if scroll:
+                observations["victory_scroll"] = scroll
+                observations["matched_reasons"] = ["verified_victory_scroll"]
+                snapshot = SceneSnapshot(SCENE_POPUP, .99, path, observations)
+            elif self.recognize_defense_result and defender(snapshot):
+                observations["matched_reasons"] = ["verified_live_defense_result"]
+                snapshot = SceneSnapshot(SCENE_POPUP, .99, path, observations)
+            elif phase_end_notice(snapshot):
+                observations["matched_reasons"] = ["verified_phase_end_notice"]
+                snapshot = SceneSnapshot(SCENE_POPUP, .99, path, observations)
+            elif candidate(snapshot) is not None:
                 observations["matched_reasons"] = ["bounded_announcement_with_close_icon"]
                 snapshot = SceneSnapshot(SCENE_POPUP, .95, path, observations)
         attach_preparation_countdown(snapshot, self.baseline_resolution)
         observations["recognition_seconds"] = round(time.monotonic() - started, 3)
         observations["recognition_timings_sec"]["details"] = time.monotonic() - ocr_finished
         return snapshot
+
+    def _verify_ore_cross(self, path, texts):
+        # Only the upper-right X is a control. A weak X on the starry ore
+        # icon must remain untouched and can never contribute to the proof.
+        candidates = [t for t in texts if self._in_observed_roi(t, (1195, 55, 1250, 110))]
+        if (len(candidates) != 1 or candidates[0].text != "X"
+                or not .75 <= candidates[0].confidence < .90):
+            return texts
+        from .images import read_frame
+        import cv2
+        source = read_frame(path)
+        if source is None or source.shape != (1440, 2560, 3):
+            return texts
+        image = cv2.resize(source, (1280, 720), interpolation=cv2.INTER_AREA)
+        if (hashlib.sha256(image[66:95, 1210:1238].tobytes()).hexdigest()
+                != "4bbe43835f1fe6d06022342179d33ee0a4bff822dcbddaaf50ebafab6a526df4"):
+            return texts
+        local = self.recognize_region(path, (1206, 61, 1243, 99), single_line=True)
+        if len(local) != 1 or local[0].text != "X" or not .98 <= local[0].confidence <= 1:
+            return texts
+        return [local[0] if t is candidates[0] else t for t in texts]
 
     @staticmethod
     def _startup_logo(path: Path) -> dict | None:
@@ -1005,6 +1070,24 @@ class ScreenshotRecognizer:
                 item = min(readings, key=lambda row: row.confidence)
                 return self._baseline_result(item, (2560, 1440)), {
                     "digit_count": len(boxes) - int(bonus), "native_reads": [asdict(row) for row in readings]}
+        # The thousands gap can be read as a dash on a colored HUD. Never
+        # strip punctuation or trust a longer full-screen guess. Require one
+        # complete raw crop plus a second, differently padded glyph-only read.
+        masked_read = getattr(self.provider, "recognize_line_image", None)
+        if (hud and not bonus and self.client_version == "19.32.21" and len(readings) == 1
+                and callable(masked_read)):
+            first = readings[0]
+            region = (start-6, center-height+2, end+6, center+height-2)
+            roi = image[region[1]:region[3], region[0]:region[2]]
+            white = cv2.inRange(roi, (216, 216, 216), (255, 255, 255))
+            rows = masked_read(cv2.cvtColor(white, cv2.COLOR_GRAY2BGR))
+            if (isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], OCRText)
+                    and .98 <= rows[0].confidence <= 1 and re.sub(r"\s", "", rows[0].text) == first.text):
+                second = OCRText(first.text, rows[0].confidence, region)
+                item = min((first, second), key=lambda row: row.confidence)
+                return self._baseline_result(item, (2560, 1440)), {
+                    "digit_count": len(boxes), "native_reads": [asdict(first), asdict(second)],
+                    "second_source": "white_glyphs"}
         return None
 
     def _settlement_observation(
@@ -2160,6 +2243,355 @@ class ScreenshotRecognizer:
                 "bbox": list(box), "point": [(box[0] + box[2]) // 2, (box[1] + box[3]) // 2],
                 "confidence": match.confidence, "template": str(template)}
 
+    def _upright_hud_rows(self, path, region, resolution):
+        # Only the fixed HUD is known to be upright. Preserve rotation detection
+        # for the rest of the screen and the interface of custom OCR providers.
+        opts = {"upright": True} if isinstance(self.provider, RapidOCRProvider) else {}
+        return [self._baseline_result(r, resolution) for r in self.provider.recognize(path, region, **opts)]
+
+    def _full_bars_hud(self, path, texts, resolution):
+        """Cross-check two round balances when the full-frame OCR missed the dark row."""
+        read = getattr(self.provider, "recognize_line", None)
+        if not callable(read) or self.client_version != "19.32.21" or resolution != (2560, 1440):
+            return None
+        original = {name: [x for x in texts if x.bbox and x.confidence >= .9 and self._in_observed_roi(x, roi)]
+                    for name, roi in RESOURCE_ROIS.items()}
+        if (len(original["gems"]) != 1 or original["gems"][0].confidence < .95
+                or any(len(v) > 1 for v in original.values())
+                or not any(group and re.fullmatch("[1-9][0-9]0{6}", group[0].text.replace(" ", ""))
+                           for group in (original["gold"], original["elixir"]))):
+            return None
+        regions = []
+        pair = []
+        for region in ((1920, 0, 2560, 470), (2000, 0, 2560, 520),
+                       (1880, 0, 2560, 540), (1940, 0, 2560, 500)):
+            rows = self._upright_hud_rows(path, region, resolution)
+            proof = _current_home_full_ocr_resources(rows, path, resolution, read)
+            if not proof:
+                # Two slightly weak rows cannot both be supplemented. Try another
+                # crop only if every row is complete and independently agrees.
+                weak = 0
+                for name, roi in RESOURCE_ROIS.items():
+                    hits = [x for x in rows if x.bbox and self._in_observed_roi(x, roi) and .9 <= x.confidence <= 1]
+                    if len(hits) != 1:
+                        return None
+                    weak += hits[0].confidence < .95
+                    value = parse_resource_number(hits[0].text)
+                    fixed = tuple(v * 2 for v in roi)
+                    line = read(path, fixed)
+                    if (value is None or not isinstance(line, list) or len(line) != 1 or line[0].bbox != fixed
+                            or not .95 <= line[0].confidence <= 1 or parse_resource_number(line[0].text) != value
+                            or pair and pair[0][name]["value"] != value):
+                        return None
+                if weak < 2:
+                    return None
+                continue
+            regions.append(region)
+            pair.append(proof)
+            if len(pair) == 2:
+                break
+        if len(pair) != 2:
+            return None
+        first, second = sorted(pair, key=lambda p: sum("line_verification" in a for a in p.values()))
+        for name, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272), ("gems", None)):
+            value = first[name]["value"]
+            round_bar = name in ("gold", "elixir")
+            if (second[name]["value"] != value or
+                    (round_bar and not re.fullmatch("[1-9][0-9]0{6}", str(value)))):
+                return None
+            for row in original[name]:
+                if (parse_resource_number(row.text) != value and not
+                        (round_bar and re.fullmatch("0{6}[0-9A-Z]{2}", row.text.replace(" ", "")))):
+                    return None
+            fixed = tuple(v * 2 for v in RESOURCE_ROIS[name])
+            line = read(path, fixed)
+            minimum = .98 if name == "gems" else .95
+            if (not isinstance(line, list) or len(line) != 1 or line[0].bbox != fixed
+                    or not minimum <= line[0].confidence <= 1 or parse_resource_number(line[0].text) != value):
+                return None
+            if center:
+                native = self._native_amount(path, center, 2440, hud=True)
+                if (not native or native[0].text != str(value) or native[1].get("digit_count") != len(str(value))
+                        or len(native[1].get("native_reads", ())) != 2):
+                    return None
+        extra = [OCRText(**first[name]["ocr"]) for name in RESOURCE_NAMES]
+        return first, [r for r in extra if r not in texts], list(map(list, regions))
+
+    def _fragmented_home_hud(self, path, texts, resolution):
+        """Match split full-screen labels against two complete, independent detections."""
+        if self.client_version != "19.32.21" or resolution != (2560, 1440):
+            return None
+        fragments = {
+            key: sorted((r for r in texts if r.bbox and r.confidence >= .9 and self._in_observed_roi(r, roi)),
+                        key=lambda r: r.bbox[0]) for key, roi in RESOURCE_ROIS.items()
+        }
+        # A full gold bar can be read upside down while the elixir line is split.
+        # Do not infer the leading gold digits from that reversed label.
+        gold = [r for r in texts if r.bbox and .8 <= r.confidence <= 1
+                and self._in_observed_roi(r, RESOURCE_ROIS["gold"])]
+        rotated = (len(gold) == 1 and re.fullmatch("0{6}[0-9A-Z]{2}", gold[0].text.replace(" ", ""))
+                   and len(fragments["elixir"]) >= 2)
+        if rotated:
+            del fragments["gold"]
+        if (len(fragments["gems"]) != 1 or not any(len(group) >= 2 for group in fragments.values())
+                or any(not 1 <= len(group) <= 3 for group in fragments.values())):
+            return None
+        regions = [(1950, 0, 2560, 550), (1990, 0, 2560, 460) if rotated else (1920, 0, 2560, 470)]
+        # When a full elixir bar splits before the trailing zeroes, the
+        # animated shop can clip the lower row of the narrow OCR crop.
+        # Choose the two independent views before reading either score.
+        if (not rotated and len(fragments["elixir"]) == 2
+                and re.fullmatch(r"[1-9][0-9]", fragments["elixir"][0].text)
+                and fragments["elixir"][1].text.replace(" ", "") == "000000"):
+            regions[0] = (1880, 0, 2560, 540)
+        anchors = None
+        for region in regions:
+            rows = self._upright_hud_rows(path, region, resolution)
+            proof = _current_home_full_ocr_resources(rows, path, resolution, None)
+            if not proof or anchors and any(anchors[k]["value"] != proof[k]["value"] for k in RESOURCE_NAMES):
+                return None
+            anchors = proof
+        for name, group in fragments.items():
+            expected = str(anchors[name]["value"])
+            if any(not re.fullmatch("[0-9 ]+", r.text) or not .9 <= r.confidence <= 1 for r in group):
+                return None
+            digits = group[0].text.replace(" ", "")
+            for previous, item in zip(group, group[1:]):
+                gap = item.bbox[0] - previous.bbox[2]
+                if (not -14 <= gap <= 16 or item.bbox[2] <= previous.bbox[2]
+                        or abs(item.bbox[1] - previous.bbox[1]) > 6):
+                    return None
+                digits += item.text.replace(" ", "")
+            if digits != expected:
+                # Adjacent detections can both include the boundary digit.
+                if (len(group) != 2 or group[1].bbox[0] >= group[0].bbox[2]
+                        or len(digits) != len(expected) + 1
+                        or not expected.startswith(group[0].text.replace(" ", ""))
+                        or not expected.endswith(group[1].text.replace(" ", ""))):
+                    return None
+        fixed = tuple(v * 2 for v in RESOURCE_ROIS["gems"])
+        read = getattr(self.provider, "recognize_line", None)
+        if rotated:
+            box = tuple(v * 2 for v in RESOURCE_ROIS["gold"])
+            check = read(path, box) if callable(read) else None
+            value = anchors["gold"]["value"]
+            if (not re.fullmatch("[1-9][0-9]0{6}", str(value)) or not isinstance(check, list)
+                    or len(check) != 1 or check[0].bbox != box or not .98 <= check[0].confidence <= 1
+                    or parse_resource_number(check[0].text) != value):
+                return None
+        gem = read(path, fixed) if callable(read) else None
+        if (not isinstance(gem, list) or len(gem) != 1 or gem[0].bbox != fixed
+                or not .98 <= gem[0].confidence <= 1 or parse_resource_number(gem[0].text) != anchors["gems"]["value"]):
+            return None
+        for name, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272)):
+            value = str(anchors[name]["value"])
+            native = self._native_amount(path, center, 2440, hud=True)
+            if (not native or native[0].text != value or native[1].get("digit_count") != len(value)
+                    or len(native[1].get("native_reads", ())) != 2):
+                return None
+        extra = [OCRText(**anchors[name]["ocr"]) for name in RESOURCE_NAMES]
+        return anchors, [r for r in extra if r not in texts], list(map(list, regions))
+
+    def _rotated_zero_hud(self, path, texts, resolution):
+        """A full bar can make the OCR orientation classifier rotate the zeroes."""
+        if self.client_version != "19.32.21" or resolution != (2560, 1440):
+            return None
+        region = (1970, 0, 2560, 510)
+        rows = self._upright_hud_rows(path, region, resolution)
+        anchors = _current_home_full_ocr_resources(rows, path, resolution, None)
+        read = getattr(self.provider, "recognize_line", None)
+        if not anchors or not callable(read):
+            return None
+        if not any(re.fullmatch("[1-9][0-9]0{6}", str(anchors[n]["value"])) for n in ("gold", "elixir")):
+            return None
+        for name, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272), ("gems", None)):
+            roi = RESOURCE_ROIS[name]
+            original = [r for r in texts if r.bbox and self._in_observed_roi(r, roi) and r.confidence >= .9]
+            value = str(anchors[name]["value"])
+            if len(original) > 1 or name == "gems" and not original:
+                return None
+            if original and parse_resource_number(original[0].text) != int(value):
+                if (name not in ("gold", "elixir") or not re.fullmatch("[1-9][0-9]0{6}", value)
+                        or not re.fullmatch("0{6}[0-9A-Z]{2}", original[0].text.replace(" ", ""))):
+                    return None
+            if name == "gems" or value.endswith("000000") or not original:
+                fixed = tuple(v * 2 for v in roi)
+                check = read(path, fixed)
+                minimum = .95 if name == "dark_elixir" else .98
+                if (not isinstance(check, list) or len(check) != 1 or check[0].bbox != fixed
+                        or not minimum <= check[0].confidence <= 1 or parse_resource_number(check[0].text) != int(value)):
+                    return None
+            if center:
+                native = self._native_amount(path, center, 2440, hud=True)
+                if (not native or native[0].text != value or native[1].get("digit_count") != len(value)
+                        or len(native[1].get("native_reads", ())) != 2):
+                    return None
+        extra = [OCRText(**anchors[name]["ocr"]) for name in RESOURCE_NAMES]
+        return anchors, [r for r in extra if r not in texts], [list(region)]
+
+    def _confirm_hud_line(self, path, key, expected, minimum):
+        """A weak but agreeing line needs two tighter, independent high-confidence reads."""
+        reader = getattr(self.provider, "recognize_line", None)
+        if not callable(reader):
+            return False
+        roi = tuple(v * 2 for v in RESOURCE_ROIS[key])
+        def one(box, threshold):
+            result = reader(path, box)
+            if (not isinstance(result, list) or len(result) != 1 or result[0].bbox != box
+                    or not threshold <= result[0].confidence <= 1
+                    or parse_resource_number(result[0].text) != expected):
+                return None
+            return result[0].confidence
+
+        confidence = one(roi, .9)
+        if confidence is None:
+            return False
+        if confidence >= minimum:
+            return True
+        center = {"gold": 75, "elixir": 173, "dark_elixir": 272}[key]
+        return all(one((2160, center-h, right, center+h), .98) is not None
+                   for h, right in ((26, 2442), (29, 2445)))
+
+    def _clipped_home_hud(self, path, texts, resolution):
+        """Recheck two trailing elixir groups against the entire native HUD."""
+        def located(rows, name):
+            return sorted((r for r in rows if r.bbox and self._in_observed_roi(r, RESOURCE_ROIS[name])
+                           and r.confidence >= .9), key=lambda r: r.bbox[0])
+
+        groups = located(texts, "elixir")
+        gold = located(texts, "gold")
+        short_gold = (len(gold) == 1 and 1090 <= gold[0].bbox[0] <= 1115
+                      and bool(re.fullmatch("[1-9][0-9]{6}", gold[0].text.replace(" ", ""))))
+        # Sometimes all eight digits survive but the detector combines the
+        # last two groups. Keep the prefix and require the entire value.
+        full_split = (short_gold and len(groups) == 2
+                      and re.fullmatch("[1-9][0-9]", groups[0].text)
+                      and re.fullmatch("[0-9]{3} ?[0-9]{3}", groups[1].text)
+                      and .95 <= groups[0].confidence <= 1 and .9 <= groups[1].confidence <= 1
+                      and 1080 <= groups[0].bbox[0] <= 1105 and 1115 <= groups[1].bbox[0] <= 1135
+                      and -12 <= groups[1].bbox[0] - groups[0].bbox[2] <= 8
+                      and abs(groups[1].bbox[1] - groups[0].bbox[1]) <= 5)
+        if (self.client_version != "19.32.21" or resolution != (2560, 1440)
+                or len(gold) > 2 or len(groups) not in (2, 3)
+                or not 1205 <= groups[-1].bbox[2] <= 1225):
+            return None
+        if not full_split and (not 1115 <= groups[-2].bbox[0] <= 1135
+                or not all(.95 <= r.confidence <= 1 and re.fullmatch("[0-9]{3}", r.text) for r in groups[-2:])):
+            return None
+        if len(groups) == 3 and (not re.fullmatch("[1-9][0-9]", groups[0].text)
+                                 or groups[0].confidence < .95 or groups[0].bbox[0] >= groups[1].bbox[0]):
+            return None
+        if len(gold) == 1 and (not 1070 <= gold[0].bbox[0] <= 1120 or not 1205 <= gold[0].bbox[2] <= 1225
+                               or not (short_gold or re.fullmatch("[0-9]{8}", gold[0].text.replace(" ", "")))):
+            return None
+        if len(gold) == 2 and (
+                not all(.95 <= r.confidence <= 1 and re.fullmatch("[0-9 ]+", r.text) for r in gold)
+                or abs(gold[0].bbox[1] - gold[1].bbox[1]) > 6
+                or not -14 <= gold[1].bbox[0] - gold[0].bbox[2] <= 16):
+            return None
+        suffix = "".join(r.text.replace(" ", "") for r in groups)
+        regions = [(1920, 0, 2560, 470), (1970, 0, 2560, 510)]
+        if short_gold:
+            # A shorter gold label changes the OCR detector's grouping. Both
+            # complete crops and both fixed lines must include the leading digits.
+            regions = [(1950, 0, 2560, 550), (1900, 0, 2560, 510)]
+        pairs = []
+        for region in regions:
+            rows = self._upright_hud_rows(path, region, resolution)
+            # A partly clipped gem label must agree with both the full-frame
+            # digits and an independent, complete fixed line. Never infer a gem count.
+            gems = located(texts, "gems")
+            if not located(rows, "gems") and len(gems) == 1 and gems[0].confidence >= .95:
+                fixed = tuple(v * 2 for v in RESOURCE_ROIS["gems"])
+                read = getattr(self.provider, "recognize_line", None)
+                check = read(path, fixed) if callable(read) else None
+                if (not isinstance(check, list) or len(check) != 1 or check[0].bbox != fixed
+                        or not .99 <= check[0].confidence <= 1 or check[0].text != gems[0].text):
+                    return None
+                rows.append(gems[0])
+            anchors = _current_home_full_ocr_resources(
+                rows, path, resolution, getattr(self.provider, "recognize_line", None))
+            if not anchors:
+                # A weak row must still match two high-confidence native reads.
+                # Keep its original box in the captured OCR, and use only the
+                # independently located, complete line for the extra anchor.
+                verified = rows.copy()
+                for key, center in (("gold", 75), ("dark_elixir", 272), ("elixir", 173)):
+                    found = located(rows, key)
+                    if len(found) != 1 or found[0].confidence >= .95:
+                        continue
+                    if full_split and key == "elixir" and parse_resource_number(found[0].text) == int(suffix):
+                        # Keep this one weak row for independent line verification.
+                        continue
+                    if short_gold and key == "dark_elixir":
+                        # Require the full-screen dark row and an independent
+                        # fixed line to agree with this weak regional detection.
+                        full = located(texts, key)
+                        if (len(full) == 1 and .95 <= full[0].confidence <= 1
+                                and parse_resource_number(full[0].text) == parse_resource_number(found[0].text)
+                                and self._confirm_hud_line(path, key, parse_resource_number(full[0].text), .95)):
+                            verified[verified.index(found[0])] = full[0]
+                            continue
+                    native = self._native_amount(path, center, 2440, hud=True)
+                    if (not native or not .95 <= native[0].confidence <= 1
+                            or parse_resource_number(found[0].text) != parse_resource_number(native[0].text)
+                            or native[1].get("digit_count") != len(native[0].text)
+                            or len(native[1].get("native_reads", [])) != 2):
+                        return None
+                    verified[verified.index(found[0])] = native[0]
+                reader = getattr(self.provider, "recognize_line", None) if full_split else None
+                anchors = _current_home_full_ocr_resources(verified, path, resolution, reader)
+            if not anchors:
+                return None
+            pairs.append(anchors)
+        first, second = sorted(pairs, key=lambda p: sum("line_verification" in a for a in p.values()))
+        if any(first[k]["value"] != second[k]["value"] for k in RESOURCE_NAMES):
+            return None
+        if gold and "".join(r.text.replace(" ", "") for r in gold) != str(first["gold"]["value"]):
+            return None
+        elixir = str(first["elixir"]["value"])
+        if len(elixir) != 8 or not elixir.endswith(suffix):
+            return None
+        if short_gold:
+            for key in ("gold", "elixir"):
+                if not self._confirm_hud_line(path, key, first[key]["value"], .98):
+                    return None
+        for name in ("dark_elixir", "gems"):
+            full = located(texts, name)
+            if not full and name == "dark_elixir" and len(groups) == 3:
+                # A split elixir row may suppress detection of the next row.
+                # Require two strong complete detections plus a fixed line,
+                # in addition to the two glyph-counted reads below.
+                fixed = tuple(v * 2 for v in RESOURCE_ROIS[name])
+                read = getattr(self.provider, "recognize_line", None)
+                if not gold:
+                    # An upside-down string of zeros can also hide the gold
+                    # label. Require an independent complete upright line.
+                    box = tuple(v * 2 for v in RESOURCE_ROIS["gold"])
+                    check = read(path, box) if callable(read) else None
+                    if (not re.fullmatch("[1-9][0-9]0{6}", str(first["gold"]["value"]))
+                            or not isinstance(check, list) or len(check) != 1 or check[0].bbox != box
+                            or not .98 <= check[0].confidence <= 1
+                            or parse_resource_number(check[0].text) != first["gold"]["value"]):
+                        return None
+                check = read(path, fixed) if callable(read) else None
+                if (any(p[name]["ocr"]["confidence"] < .95 for p in pairs)
+                        or not isinstance(check, list) or len(check) != 1 or check[0].bbox != fixed
+                        or not .9 <= check[0].confidence <= 1
+                        or parse_resource_number(check[0].text) != first[name]["value"]):
+                    return None
+                continue
+            if len(full) != 1 or parse_resource_number(full[0].text) != first[name]["value"]:
+                return None
+        for name, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272)):
+            value = str(first[name]["value"])
+            native = self._native_amount(path, center, 2440, hud=True)
+            if (not native or native[0].text != value or native[1].get("digit_count") != len(value)
+                    or len(native[1].get("native_reads", ())) != 2):
+                return None
+        extra = [OCRText(**first[name]["ocr"]) for name in RESOURCE_NAMES]
+        return first, [r for r in extra if r not in texts], list(map(list, regions))
+
     def _recheck_home_hud(self, path, texts, resolution):
         """Recover a single missing row from four independently located HUD labels."""
         regions = []
@@ -2191,7 +2623,7 @@ class ScreenshotRecognizer:
             return None
         for region in ((1950, 0, 2560, 550), (1970, 0, 2560, 510)):
             regions.append(list(region))
-            rows = [self._baseline_result(row, resolution) for row in self.provider.recognize(path, region)]
+            rows = self._upright_hud_rows(path, region, resolution)
             for name, roi in RESOURCE_ROIS.items():
                 located = [row for row in rows if row.bbox and self._in_observed_roi(row, roi)
                            and .9 <= row.confidence <= 1]
@@ -2351,7 +2783,8 @@ class ScreenshotRecognizer:
                     candidates = [(item.confidence, int(item.text), item)]
                     source = "native_digits"
                     tight_evidence = proof
-                elif len(candidates) == 1 and re.match(r"^0\d", candidates[0][2].text):
+                elif len(candidates) == 1 and (re.match(r"^0\d", candidates[0][2].text)
+                                               or candidates[0][0] < .9):
                     candidates = []
             if new_home_hud and source != "line_roi" and len(candidates) != 1:
                 # The new wide balance can be split into overlapping OCR fragments.

@@ -18,6 +18,10 @@ from .task_plans import digest, save_json
 TOTAL = Decimal("20")
 
 
+class BalanceUnavailable(FlowError):
+    """A transient failure of the read-only provider check, before any reservation."""
+
+
 def balance(key_env):
     """Read only the existing service's CNY balance. Never log the response or credentials."""
     key = os.environ.get(key_env, "")
@@ -27,6 +31,8 @@ def balance(key_env):
     try:
         connection.request("GET", "/user/balance", headers={"Authorization": "Bearer " + key})
         response = connection.getresponse()
+        if response.status in (408, 429) or 500 <= response.status < 600:
+            raise BalanceUnavailable("DeepSeek 余额服务暂时不可用")
         if response.status != 200:
             raise ValueError()
         data = json.loads(response.read(8192))
@@ -34,6 +40,8 @@ def balance(key_env):
         if data["is_available"] is not True or not money.is_finite() or money < RESERVE_CNY:
             raise ValueError()
         return money
+    except (OSError, http.client.HTTPException, BalanceUnavailable):
+        raise BalanceUnavailable("DeepSeek 余额查询暂时失败，未发送模型请求") from None
     except Exception:
         raise FlowError("DeepSeek 可用余额不足或无法核实，未启动任务") from None
     finally:

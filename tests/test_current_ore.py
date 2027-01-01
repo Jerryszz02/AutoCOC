@@ -150,6 +150,43 @@ def test_roof_can_wait_for_two_new_clear_frames_within_task_time(monkeypatch, ca
         session.tap.assert_not_called()
 
 
+@pytest.mark.parametrize("case", ["transient", "persistent", "changed", "popup", "account", "other_base"])
+def test_unknown_shop_animation_resets_both_position_proofs(monkeypatch, case):
+    session = Mock(expected_balance={"gems": 8})
+    now = [0]
+    monkeypatch.setattr(ore.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(ore, "_home", lambda f: f.scene == "village")
+    monkeypatch.setattr(ore, "_looks_selected", lambda _: False)
+    monkeypatch.setattr(ore, "inventory", lambda _: session.expected_balance)
+    monkeypatch.setattr("autococ.vision.recognize_village_type",
+                        lambda *a, **k: {"type": "builder" if case == "other_base" else "home"})
+    monkeypatch.setattr(ore, "_proof", lambda f, _: dict(
+        frame=str(f.index), frame_id=f.index, captured=f.index, point=[710, 551]))
+
+    def observe(label):
+        now[0] += 1
+        i = now[0]
+        resources = dict(gold=None, elixir=None, dark_elixir=None, gems=7 if case == "changed" else None)
+        rows = [dict(text="建造", confidence=1, bbox=[1170, 665, 1230, 700])]
+        if case == "popup":
+            rows.append(dict(text="确认购买"))
+        session.last_snapshot = NS(scene="unknown" if i == 2 or case == "persistent" else "village",
+                                   index=i, screenshot_path=str(i), observations=dict(
+                                       frame_id=str(i), resources=resources, ocr=rows,
+                                       account_in_use=True if case == "account" else None))
+        return session.last_snapshot
+
+    session.observe.side_effect = observe
+    if case == "transient":
+        assert [x["frame_id"] for x in ore._open(session, ore._menu, "menu", 180)] == [3, 4]
+        session.tap.assert_called_once_with(session.last_snapshot, (710, 551), reason="menu")
+    else:
+        with pytest.raises(FlowError):
+            ore._open(session, ore._menu, "menu", 180)
+        assert now[0] == (5 if case == "persistent" else 2)
+        session.tap.assert_not_called()
+
+
 @pytest.mark.parametrize("case", ["missing", "persistent", "changed", "wrong_home", "menu"])
 def test_incomplete_gem_read_never_supplies_an_ore_position(monkeypatch, case):
     expected = dict(gold=100, elixir=120, dark_elixir=55, gems=22)
@@ -201,6 +238,15 @@ def test_motion_around_roof_vetoes_even_with_visible_roof():
     b[300:345, 1422:1450] = 200
     assert ore._moving(a, b, [739, 175])
     assert ore._moving(b, a, [739, 175])
+
+
+def test_moving_unit_below_the_roof_also_vetoes_the_tap():
+    a = np.zeros((1440, 2560, 3), np.uint8)
+    b = a.copy()
+    b[390:408, 1460:1482] = 220
+    assert ore._moving(a, b, [736, 181])
+    assert ore._moving(b, a, [736, 181])
+    assert not ore._moving(b, b, [736, 181])
 
 
 @pytest.mark.parametrize("fault", ["blocked", "new_motion", "stale", "duplicate", "menu", "clear"])
@@ -359,3 +405,146 @@ def test_ore_dispatch_free_and_balanced(window, device, monkeypatch):
     assert "闪亮 14,108，璀璨 461，星辉 96" in task_reason(task)
     assert task_reason(task) == stop_summary(dict(task_results=[task]))
     assert "14,108" not in task_reason(dict(task, status="failed"))
+
+def test_return_zoom_requires_unique_dual_signatures_and_position(monkeypatch):
+    image = np.zeros((720, 1280, 3), np.uint8)
+    image[164:186, 729:747] = tile("start_roof")
+    image[159:176, 734:758] = tile("start_chimney")
+    assert not ore._match(image, "return_roof")
+    assert not ore._match(image, "return_chimney")
+    monkeypatch.setattr(ore, "_gradient_signature", lambda a: ore._RETURN["roof" if a.shape[0] == 22
+                                                                          else "chimney"][-1])
+    assert ore._match(image, "return_roof") and ore._match(image, "return_chimney")
+    assert not ore._match(np.roll(image, 1, axis=0), "return_roof")
+    image[260:282, 460:478] = tile("start_roof")
+    assert not ore._match(image, "return_roof")
+
+
+def test_idle_zoom_requires_both_signatures_and_rejects_duplicates(monkeypatch):
+    image = np.zeros((720, 1280, 3), np.uint8)
+    image[170:192, 726:744] = tile("near_roof")
+    image[165:182, 731:755] = tile("near_chimney")
+    assert not ore._match(image, "idle_roof")
+    assert not ore._match(image, "idle_chimney")
+    monkeypatch.setattr(ore, "_gradient_signature", lambda a: ore._IDLE[
+        "roof" if a.shape[0] == 22 else "chimney"][-1])
+    assert ore._match(image, "idle_roof") and ore._match(image, "idle_chimney")
+    assert not ore._match(np.roll(image, 1, axis=1), "idle_chimney")
+    image[260:282, 460:478] = tile("near_roof")
+    assert not ore._match(image, "idle_roof")
+
+
+@pytest.mark.parametrize("view", list(ore._VIEWS))
+@pytest.mark.parametrize("landmark", ["roof", "chimney"])
+def test_post_battle_zoom_rejects_shifted_duplicate_or_changed_landmark(monkeypatch, view, landmark):
+    family, specs = ore._VIEWS[view]
+    (x, y), _, _, distance, signature = specs[landmark]
+    image = np.zeros((720, 1280, 3), np.uint8)
+    part = tile(f"{family}_{landmark}")
+    h, w = part.shape[:2]
+    image[y:y+h, x:x+w] = part
+    name = f"{view}_{landmark}"
+    monkeypatch.setattr(ore, "_gradient_signature", lambda _: signature ^ ((1 << (distance + 1)) - 1))
+    assert not ore._match(image, name)
+    monkeypatch.setattr(ore, "_gradient_signature", lambda _: signature)
+    assert ore._match(image, name)
+    assert not ore._match(np.roll(image, 1, axis=1), name)
+    image[300:300+h, 480:480+w] = part
+    assert not ore._match(image, name)
+
+
+def test_level_eleven_pinned_return_labels_reject_other_pixel_changes():
+    image = np.zeros((720, 1280, 3), np.uint8)
+    # Each integer is one row of the white lettering only, MSB first.
+    for x, y, width, rows in (
+            (548, 590, 45, [0x4002000, 0x10403ff80, 0x17fc20080, 0x200030080,
+                            0x220020080, 0x600020080, 0xe00020080, 0x23fc20080,
+                            0x20001ff80, 0x23f800000, 0x220429880, 0x220448840,
+                            0x220c48240, 0x220c0fe00]),
+            (689, 589, 42, [0x108020000, 0xd0803fc00, 0x108060c00, 0x3080b1800,
+                            0x1d0c00f000, 0x10001f000, 0x1e0700, 0x1fff000000,
+                            0x1a00ffc00, 0x332084200, 0xe1c0ffe00, 0x140c084200,
+                            0xc3084600, 0x2010c0600])):
+        for offset, row in enumerate(rows):
+            image[y + offset, x:x + width] = ((row >> np.arange(width - 1, -1, -1)) & 1)[:, None] * 255
+    assert ore._level_eleven_labels(image)
+    alternate = image.copy()
+    alternate[594, 563] = alternate[597:601, 559] = alternate[602, 559] = 0
+    alternate[597, 700] = 255
+    assert ore._level_eleven_labels(alternate)
+    alternate[597, 701] ^= 255
+    assert not ore._level_eleven_labels(alternate)
+    image[603, 559] = 0
+    assert ore._level_eleven_labels(image)
+    image[603, 560] ^= 255
+    assert not ore._level_eleven_labels(image)
+    image[603, 560] ^= 255
+    image[597:603, 559] = 0
+    image[594, 563] = image[596, 557] = image[598, 585] = 0
+    assert ore._level_eleven_labels(image)
+    image[597, 559] = 255
+    assert not ore._level_eleven_labels(image)
+    image[597, 559] = 0
+    image[596, 557] = 255
+    assert ore._level_eleven_labels(image)
+    # The independent cold start and post-reload menus share one extra
+    # edge pixel on Equipment. Changes elsewhere must still fail.
+    image[597, 721] = 255
+    assert ore._level_eleven_labels(image)
+    image[599, 710] ^= 255
+    assert not ore._level_eleven_labels(image)
+    image[599, 710] ^= 255
+    image[597, 721] = 0
+    image[599, 710] ^= 255
+    assert not ore._level_eleven_labels(image)
+
+
+def test_anvil_requires_the_fixed_position_even_when_its_neighbour_wins():
+    scores = np.zeros((59, 494), np.float32)
+    scores[25, 311:313] = (.9578, .957)
+    assert ore._anvil_score(scores.copy()) == pytest.approx(.957)
+    for x, y, value in [(311, 25, .96), (312, 25, .954), (313, 25, .958),
+                        (312, 26, .958), (400, 25, .9)]:
+        altered = scores.copy()
+        altered[y, x] = value
+        assert ore._anvil_score(altered) is None
+
+
+@pytest.mark.parametrize("label", ["铁匠铺(11级)", "铁匠铺（11级)", "铁匠铺(11级）", "铁匠铺（11级"])
+def test_eleven_normalizes_only_the_parentheses(label):
+    assert ore._eleven_title(label)
+    assert not ore._eleven_title(label.replace("11", "10"))
+    assert not ore._eleven_title(label + "升级")
+    assert not ore._eleven_title(label.replace("铁匠铺", "英雄殿堂"))
+
+
+def test_only_verified_pet_house_badge_outside_the_menu_is_exempt():
+    badge = dict(text="战宠升级", bbox=[939, 400, 992, 422], confidence=.999)
+    assert not ore._unsafe_label(badge)
+    for text in ["升级", "确认战宠升级", "花费", "购买", "升级战宠"]:
+        assert ore._unsafe_label(dict(badge, text=text))
+    assert ore._unsafe_label(dict(badge, confidence=.96))
+    assert ore._unsafe_label(dict(badge, bbox=[680, 576, 738, 611]))
+
+
+@pytest.mark.parametrize("text", ["战宠升级", "确认战宠升级", "升级", "购买"])
+def test_weak_pet_badge_without_exact_strokes_always_blocks(text):
+    image = np.zeros((720, 1280, 3), np.uint8)
+    badge = dict(text=text, bbox=[951, 400, 1006, 418], confidence=.96)
+    assert ore._unsafe_label(badge, image)
+    image[400:417, 951:1006] = 255
+    assert ore._unsafe_label(badge, image)
+    assert ore._unsafe_label(dict(badge, bbox=[680, 576, 738, 611]), image)
+
+
+def test_level_eleven_never_uses_the_upgrade_position_based_on_ocr_alone():
+    rows = [dict(text="铁匠铺（11级）", bbox=[546, 457, 719, 502], confidence=.95),
+            dict(text="信息", bbox=[552, 584, 592, 612], confidence=1),
+            dict(text="装备", bbox=[689, 585, 731, 611], confidence=1)]
+    image = np.zeros((720, 1280, 3), np.uint8)
+    image[527:575, 684:736] = tile("equipment")
+    assert not ore._menu(image, dict(ocr=rows))
+    rows.append(dict(text="升级", bbox=[678, 584, 731, 611], confidence=1))
+    assert not ore._menu(image, dict(ocr=rows))
+    rows[0]["text"] = "铁匠铺（10级）"
+    assert not ore._menu(image, dict(ocr=rows))
