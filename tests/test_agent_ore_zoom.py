@@ -11,6 +11,15 @@ from autococ.agent.device import Device, Reloaded, SERIAL
 from autococ.errors import FlowError
 
 
+def test_shadow_requires_grass_and_close_signature():
+    grass = np.full((10, 12, 3), (62, 145, 105), np.uint8)
+    assert ore._grass_shadow(grass, 9)
+    assert not ore._grass_shadow(grass, 11)
+    assert not ore._grass_shadow(grass[:-1], 1)
+    grass[5, 5] = (62, 145, 139)
+    assert not ore._grass_shadow(grass, 1)
+
+
 @pytest.mark.parametrize("fault", ["", "foreign", "menu", "overlap", "label", "stale", "wall", "left", "right"])
 def test_close_view_needs_both_landmarks_and_contacts(monkeypatch, fault):
     image = np.zeros((1440, 2560, 3), np.uint8)

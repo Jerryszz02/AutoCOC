@@ -32,6 +32,16 @@ _CLOSE_VIEW = (
 )
 
 
+def _grass_shadow(contact, distance):
+    # The grass darkens under a passing shadow. A troop, building or
+    # collector in front of it must still veto the gesture.
+    if contact.shape != (10, 12, 3) or distance > 10:
+        return False
+    b, g, red = cv2.split(contact.astype(np.int16))
+    return (bool(np.all(g >= red + 7)) and bool(np.all(g >= b - 5))
+            and 61 <= b.mean() <= 65 and 144 <= g.mean() <= 151 and 104 <= red.mean() <= 109)
+
+
 def close_view(frame, expected):
     if not _home(frame) or _looks_selected(frame) or inventory(frame) != expected:
         return False
@@ -47,9 +57,12 @@ def close_view(frame, expected):
         return False
     image = cv2.resize(native, (1280, 720), interpolation=cv2.INTER_AREA)
     for x, y, w, h, signature in _CLOSE_VIEW:
-        found = _gradient_signature(image[y:y+h, x:x+w])
+        patch = image[y:y+h, x:x+w]
+        found = _gradient_signature(patch)
         # A second static shadow on unobstructed grass at the left contact.
-        if (x, y) == (314, 345) and found == 0xa7c81c9086301c11e01f01f96dcf9ef9f7ffa14908000010000000000006206b03201220:
+        if (x, y) == (314, 345) and (
+                found == 0xa7c81c9086301c11e01f01f96dcf9ef9f7ffa14908000010000000000006206b03201220
+                or _grass_shadow(patch, (found ^ signature).bit_count())):
             continue
         if found != signature:
             return False
@@ -474,7 +487,7 @@ def _open(session, detector, label, end):
         item = _proof(frame, detector)
         # Check while the roof is out of view, after the normal balance
         # and menu checks. A passing troop may obscure the first frame.
-        if (detector is _roof and attempt < 10 and not item
+        if (detector is _roof and not item
                 and getattr(session, "inspect_ore_zoom", None) is not None):
             session.inspect_ore_zoom()
         if (item and previous and item["point"] == previous["point"]
