@@ -343,9 +343,9 @@ class Startup:
             verify_reload(self.config, session)
         self.left()
         from .task_welcome import dismiss
-        self.step("核对离线防守战报")
+        self.step("核对离线摘要")
         self.log["defense"] = dismiss(session)
-        self.step("战报已关闭，重新确认主村")
+        self.step("离线摘要已关闭，重新确认主村")
         return True
 
     def confirm(self, session, expected=None):

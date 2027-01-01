@@ -545,6 +545,34 @@ def test_defense_confirm_is_not_an_arbitrary_popup(tmp_path, monkeypatch, fault)
             w._target(sample, ref, 180 if fault == "gems" else 128)
 
 
+@pytest.mark.parametrize("fault", ["", "level", "action", "unknown", "extra", "weak", "moved"])
+def test_offline_mine_report_needs_exact_completed_card(monkeypatch, fault):
+    import numpy as np
+    from autococ import task_welcome as w
+    from types import SimpleNamespace
+    rows = [dict(text=t, bbox=b, confidence=.99) for t, b in (
+        ("完成的升级", [596, 258, 685, 282]), ("地雷", [624, 440, 657, 462]), ("9级", [624, 467, 656, 491]))]
+    if fault == "level":
+        rows[-1]["text"] = "10级"
+    if fault == "action":
+        rows[0]["text"] = "立即升级"
+    if fault == "extra":
+        rows.append(dict(text="免费", bbox=[560, 300, 612, 324], confidence=1))
+    if fault == "weak":
+        rows[0]["confidence"] = .91
+    if fault == "moved":
+        rows[-1]["bbox"][0] = 577
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    if fault != "unknown":
+        digest = "4ddfb4c22ab370c8bd95bed589da595a313be1edf70bc52793450296c5f19d21"
+        monkeypatch.setattr(w, "hashlib", SimpleNamespace(sha256=lambda raw: SimpleNamespace(hexdigest=lambda: digest)))
+    if fault:
+        with pytest.raises(FlowError):
+            w._completed_mine(rows, image)
+    else:
+        w._completed_mine(rows, image)
+
+
 def test_defense_must_still_observe_two_homes(tmp_path, monkeypatch):
     from autococ import task_welcome, recovery
     rig = Rig(monkeypatch, tmp_path, "village")
