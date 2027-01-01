@@ -258,12 +258,19 @@ def _anvil_score(scores):
         return pinned
 
 
-def _unsafe_label(row):
+def _unsafe_label(row, image=None):
     # A pet house status badge on the map is outside the selected building
     # menu. Never exempt a button, a partial label or a confirmation dialog.
     if (row["text"] == "战宠升级" and .98 <= row.get("confidence", 0) <= 1
             and _inside(row["bbox"], (920, 380, 1010, 442))):
         return False
+    if (image is not None and row["text"] == "战宠升级" and .90 <= row.get("confidence", 0) < .98
+            and _inside(row["bbox"], (945, 395, 1013, 425))):
+        # Only the precise out-of-menu glyph strokes at the pinched zoom
+        # may corroborate a weak full-screen reading.
+        mask = cv2.inRange(image[395:425, 945:1013], (195,) * 3, (255,) * 3)
+        if hashlib.sha256(mask).hexdigest() == "62bc0adfb0e63ced5069659a3e54b4fd542be7ede2d5816a0457c61a55e8bd49":
+            return False
     return any(word in row["text"] for word in ("升级", "购买", "花费", "确认"))
 
 
@@ -278,7 +285,7 @@ def _level_eleven(image, rows):
     if (len(titles) != 1 or not _eleven_title(titles[0])
             or not _exact(rows, titles[0], (535, 450, 730, 508), .90)
             or not _exact(rows, "信息", (544, 575, 603, 620), .99)
-            or any(_unsafe_label(r)
+            or any(_unsafe_label(r, image)
                    or (_overlaps(r["bbox"], (400, 510, 910, 625)) and r["text"] not in ("信息", "装备"))
                    for r in rows)):
         return None

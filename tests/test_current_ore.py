@@ -527,6 +527,16 @@ def test_only_verified_pet_house_badge_outside_the_menu_is_exempt():
     assert ore._unsafe_label(dict(badge, bbox=[680, 576, 738, 611]))
 
 
+@pytest.mark.parametrize("text", ["战宠升级", "确认战宠升级", "升级", "购买"])
+def test_weak_pet_badge_without_exact_strokes_always_blocks(text):
+    image = np.zeros((720, 1280, 3), np.uint8)
+    badge = dict(text=text, bbox=[951, 400, 1006, 418], confidence=.96)
+    assert ore._unsafe_label(badge, image)
+    image[400:417, 951:1006] = 255
+    assert ore._unsafe_label(badge, image)
+    assert ore._unsafe_label(dict(badge, bbox=[680, 576, 738, 611]), image)
+
+
 def test_level_eleven_never_uses_the_upgrade_position_based_on_ocr_alone():
     rows = [dict(text="铁匠铺（11级）", bbox=[546, 457, 719, 502], confidence=.95),
             dict(text="信息", bbox=[552, 584, 592, 612], confidence=1),
