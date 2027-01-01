@@ -200,6 +200,7 @@ class Device:
                           recover_action=recover)
         self.session = session
         session.agent_daily = True
+        session.recognizer.recognize_defense_result = True
         session.agent_home = self.home_reference
         session.desktop_allowance = self.wallet
         session.collection_guard = session.pending
@@ -364,6 +365,15 @@ class Device:
             self.log("已点击重新载入")
             self.stop.wait(6)
             raise Reloaded("重连后重新绑定设备与账号")
+        if scene == "battle" and not session.pending.action:
+            from .defense import defender, review
+            if defender(frame, live=True):
+                review(self, frame, live=True)
+                raise NetworkReview("正在防守，等待实时战报")
+        if scene == "popup" and frame.observations.get("matched_reasons") == ["verified_live_defense_result"]:
+            from .defense import review
+            review(self, frame, live=False)
+            return
         if scene == "popup" and phase_end_notice(frame):
             self.dismiss_phase_end(frame)
             return

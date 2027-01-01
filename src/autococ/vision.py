@@ -315,6 +315,7 @@ class ScreenshotRecognizer:
         self.provider = provider or create_ocr_provider(self.ocr_config)
         self.client_version = "unknown"
         self.recognize_announcements = False
+        self.recognize_defense_result = False
         from .battle_vision import BattleObserver
 
         self.battle_observer = BattleObserver(self)
@@ -698,7 +699,11 @@ class ScreenshotRecognizer:
                 and scene == SCENE_UNKNOWN and not account_claim_visible):
             # Only local geometry, title and icon checks can establish a popup.
             from .overlay import candidate, phase_end_notice
-            if phase_end_notice(snapshot):
+            from .agent.defense import defender
+            if self.recognize_defense_result and defender(snapshot):
+                observations["matched_reasons"] = ["verified_live_defense_result"]
+                snapshot = SceneSnapshot(SCENE_POPUP, .99, path, observations)
+            elif phase_end_notice(snapshot):
                 observations["matched_reasons"] = ["verified_phase_end_notice"]
                 snapshot = SceneSnapshot(SCENE_POPUP, .99, path, observations)
             elif candidate(snapshot) is not None:
