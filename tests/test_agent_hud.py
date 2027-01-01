@@ -239,6 +239,37 @@ def test_fragmented_rows_need_joint_proof(tmp_path, fault):
     else:
         assert proof is None
 
+@pytest.mark.parametrize("fault", ["", "weak_dark", "wrong_elixir", "wrong_gold", "wrong_native"])
+def test_split_round_elixir_needs_two_complete_views_and_native_digits(tmp_path, fault):
+    from dataclasses import replace
+    from autococ.home_evidence import RESOURCE_ROIS
+
+    provider = Mock()
+    reader = ScreenshotRecognizer(provider=provider)
+    reader.client_version = "19.32.21"
+    values = ["32500000", "33000000", "530000", "1437"]
+    rows = [OCRText(x, .99, box) for x, box in zip(values, RESOURCE_ROIS.values())]
+    crop = [replace(r, bbox=tuple(v * 2 for v in r.bbox)) for r in rows]
+    full = [rows[0], OCRText("33", .99, (1094, 76, 1121, 98)),
+            OCRText("000 000", .93, (1121, 74, 1220, 100)), *rows[2:]]
+    other = crop.copy()
+    if fault == "weak_dark":
+        other[2] = replace(other[2], confidence=.94)
+    if fault == "wrong_elixir":
+        other[1] = replace(other[1], text="32000000")
+    if fault == "wrong_gold":
+        full[0] = replace(full[0], text="32000000")
+    provider.recognize.side_effect = [crop, other]
+    provider.recognize_line.return_value = [crop[-1]]
+    reader._native_amount = Mock(side_effect=[
+        (replace(r, text="12000000" if fault == "wrong_native" else r.text),
+         dict(digit_count=len(r.text), native_reads=[1, 2])) for r in rows[:3]])
+    proof = reader._fragmented_home_hud(tmp_path / "test.png", full, (2560, 1440))
+    assert bool(proof) == (not fault)
+    if proof:
+        assert proof[2] == [[1880, 0, 2560, 540], [1920, 0, 2560, 470]]
+
+
 @pytest.mark.parametrize("fault", ["", "wrong_gold", "not_full", "weak", "wrong_prefix", "stray", "weak_gem"])
 def test_split_elixir_with_an_upside_down_full_gold_label(tmp_path, fault):
     from dataclasses import replace

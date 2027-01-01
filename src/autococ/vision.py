@@ -2283,6 +2283,13 @@ class ScreenshotRecognizer:
                 or any(not 1 <= len(group) <= 3 for group in fragments.values())):
             return None
         regions = [(1950, 0, 2560, 550), (1990, 0, 2560, 460) if rotated else (1920, 0, 2560, 470)]
+        # When a full elixir bar splits before the trailing zeroes, the
+        # animated shop can clip the lower row of the narrow OCR crop.
+        # Choose the two independent views before reading either score.
+        if (not rotated and len(fragments["elixir"]) == 2
+                and re.fullmatch(r"[1-9][0-9]", fragments["elixir"][0].text)
+                and fragments["elixir"][1].text.replace(" ", "") == "000000"):
+            regions[0] = (1880, 0, 2560, 540)
         anchors = None
         for region in regions:
             rows = self._upright_hud_rows(path, region, resolution)
