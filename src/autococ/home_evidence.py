@@ -21,8 +21,10 @@ RESOURCE_ROIS = {
     "dark_elixir": (1064, 115, 1240, 158),
     "gems": (1130, 164, 1240, 208),
 }
+SCROLL_ICON = "village_home_scroll_19_32_21.sha256"
 CURRENT_ICON_FILES = {
     "19.32.21": frozenset({
+        SCROLL_ICON,
         "village_home_battle_18_647_5.png",
         "village_home_battle_checklist_18_647_2.png",
     }),

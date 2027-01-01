@@ -18,7 +18,7 @@ from .errors import LocatorError, OCRError, SceneError
 from .locator import find_color_feature, find_template, scale_box
 from .ocr import OCRProvider, OCRText, RapidOCRProvider, create_ocr_provider, filter_ocr_results
 from .scene import SCENE_ACCOUNT_IN_USE, SCENE_BATTLE, SCENE_BATTLE_REWARD, SCENE_CLAN_CHAT, SCENE_DISCONNECTED, SCENE_ENEMY_VILLAGE, SCENE_MAINTENANCE, SCENE_POPUP, SCENE_REQUEST, SCENE_SEARCH, SCENE_SETTLEMENT, SCENE_STARTING, SCENE_TRAINING, SCENE_UNKNOWN, SCENE_VILLAGE, SceneSnapshot, account_in_use_dialog_evidence, classify_scene_text, surrender_dialog_evidence
-from .home_evidence import CURRENT_ICON_FILES, RESOURCE_NAMES, RESOURCE_ROIS, ocr_sha256
+from .home_evidence import CURRENT_ICON_FILES, RESOURCE_NAMES, RESOURCE_ROIS, SCROLL_ICON, ocr_sha256
 
 
 BUTTON_LABELS: dict[str, tuple[str, ...]] = {
@@ -117,6 +117,19 @@ def parse_countdown(text: str) -> int | None:
     return None
 
 
+def _scroll_icon(region, reference):
+    """Require exact rim, map, shield and caption pixels outside the animated glow."""
+    if region.shape != (130, 120, 3):
+        return False
+    fixed = region.copy()
+    fixed[12:80, 25:92] = 0
+    fixed[28:66, 45:73] = region[28:66, 45:73]
+    try:
+        return hashlib.sha256(fixed.tobytes()).hexdigest().encode() == reference.read_bytes().strip()
+    except OSError:
+        return False
+
+
 def recognize_village_type(screenshot_path: str | Path, *, client_version: str | None = None) -> dict[str, object]:
     """Require a positive Home/Builder Base attack-icon match on this frame."""
     import cv2
@@ -138,6 +151,11 @@ def recognize_village_type(screenshot_path: str | Path, *, client_version: str |
           for name in sorted(CURRENT_ICON_FILES.get(client_version, ()))),
         ("builder_base", "village_builder_attack.png", cv2.TM_CCOEFF_NORMED),
     ):
+        if filename == SCROLL_ICON:
+            if source.shape == (1440, 2560, 3) and _scroll_icon(region, root / filename):
+                scores["home"] = 1.0
+                matched_templates["home"] = (filename, (20, 20), (75, 75))
+            continue
         template = read_template(root / filename)
         if template is None or template.shape[0] > region.shape[0] or template.shape[1] > region.shape[1]:
             continue
