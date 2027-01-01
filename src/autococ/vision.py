@@ -2460,16 +2460,27 @@ class ScreenshotRecognizer:
 
         groups = located(texts, "elixir")
         gold = located(texts, "gold")
+        short_gold = (len(gold) == 1 and 1090 <= gold[0].bbox[0] <= 1115
+                      and bool(re.fullmatch("[1-9][0-9]{6}", gold[0].text.replace(" ", ""))))
+        # Sometimes all eight digits survive but the detector combines the
+        # last two groups. Keep the prefix and require the entire value.
+        full_split = (short_gold and len(groups) == 2
+                      and re.fullmatch("[1-9][0-9]", groups[0].text)
+                      and re.fullmatch("[0-9]{3} ?[0-9]{3}", groups[1].text)
+                      and .95 <= groups[0].confidence <= 1 and .9 <= groups[1].confidence <= 1
+                      and 1080 <= groups[0].bbox[0] <= 1105 and 1115 <= groups[1].bbox[0] <= 1135
+                      and -12 <= groups[1].bbox[0] - groups[0].bbox[2] <= 8
+                      and abs(groups[1].bbox[1] - groups[0].bbox[1]) <= 5)
         if (self.client_version != "19.32.21" or resolution != (2560, 1440)
                 or len(gold) > 2 or len(groups) not in (2, 3)
-                or not all(.95 <= r.confidence <= 1 and re.fullmatch("[0-9]{3}", r.text) for r in groups[-2:])
-                or not 1115 <= groups[-2].bbox[0] <= 1135 or not 1205 <= groups[-1].bbox[2] <= 1225):
+                or not 1205 <= groups[-1].bbox[2] <= 1225):
+            return None
+        if not full_split and (not 1115 <= groups[-2].bbox[0] <= 1135
+                or not all(.95 <= r.confidence <= 1 and re.fullmatch("[0-9]{3}", r.text) for r in groups[-2:])):
             return None
         if len(groups) == 3 and (not re.fullmatch("[1-9][0-9]", groups[0].text)
                                  or groups[0].confidence < .95 or groups[0].bbox[0] >= groups[1].bbox[0]):
             return None
-        short_gold = (len(gold) == 1 and 1090 <= gold[0].bbox[0] <= 1115
-                      and bool(re.fullmatch("[1-9][0-9]{6}", gold[0].text.replace(" ", ""))))
         if len(gold) == 1 and (not 1070 <= gold[0].bbox[0] <= 1120 or not 1205 <= gold[0].bbox[2] <= 1225
                                or not (short_gold or re.fullmatch("[0-9]{8}", gold[0].text.replace(" ", "")))):
             return None
@@ -2478,7 +2489,7 @@ class ScreenshotRecognizer:
                 or abs(gold[0].bbox[1] - gold[1].bbox[1]) > 6
                 or not -14 <= gold[1].bbox[0] - gold[0].bbox[2] <= 16):
             return None
-        suffix = "".join(r.text for r in groups)
+        suffix = "".join(r.text.replace(" ", "") for r in groups)
         regions = [(1920, 0, 2560, 470), (1970, 0, 2560, 510)]
         if short_gold:
             # A shorter gold label changes the OCR detector's grouping. Both
@@ -2505,9 +2516,12 @@ class ScreenshotRecognizer:
                 # Keep its original box in the captured OCR, and use only the
                 # independently located, complete line for the extra anchor.
                 verified = rows.copy()
-                for key, center in (("gold", 75), ("elixir", 173), ("dark_elixir", 272)):
+                for key, center in (("gold", 75), ("dark_elixir", 272), ("elixir", 173)):
                     found = located(rows, key)
                     if len(found) != 1 or found[0].confidence >= .95:
+                        continue
+                    if full_split and key == "elixir" and parse_resource_number(found[0].text) == int(suffix):
+                        # Keep this one weak row for independent line verification.
                         continue
                     if short_gold and key == "dark_elixir":
                         # Require the full-screen dark row and an independent
@@ -2525,7 +2539,8 @@ class ScreenshotRecognizer:
                             or len(native[1].get("native_reads", [])) != 2):
                         return None
                     verified[verified.index(found[0])] = native[0]
-                anchors = _current_home_full_ocr_resources(verified, path, resolution, None)
+                reader = getattr(self.provider, "recognize_line", None) if full_split else None
+                anchors = _current_home_full_ocr_resources(verified, path, resolution, reader)
             if not anchors:
                 return None
             pairs.append(anchors)

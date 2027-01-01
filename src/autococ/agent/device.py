@@ -88,8 +88,10 @@ def _loading_caption(frame, rows):
     from ..images import read_frame
     pixels = read_frame(frame.screenshot_path)
     return (pixels is not None and pixels.shape == (1440, 2560, 3)
-            and hashlib.sha256(pixels[1190:1232, 1200:1360].tobytes()).hexdigest()
-            == "b5b931e1b2be27e7fa372233903f8f61a4c2903272f8e7ee8fd0a07715b7a54b")
+            and hashlib.sha256(pixels[1190:1232, 1200:1360].tobytes()).hexdigest() in {
+                "b5b931e1b2be27e7fa372233903f8f61a4c2903272f8e7ee8fd0a07715b7a54b",
+                "0e41b6228e6864508f0914109f8f5f8e05e30af0ca3fa32e8f58b4f9d177764f",
+            })
 
 
 def transient_load_failure(frame):

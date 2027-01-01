@@ -159,6 +159,34 @@ def test_seven_digit_gold_next_to_truncated_elixir_needs_two_fixed_lines(tmp_pat
         assert checked[2] == [[1950, 0, 2560, 550], [1900, 0, 2560, 510]]
 
 
+@pytest.mark.parametrize("fault", ["", "space", "gap", "prefix", "suffix", "gold", "weak", "crop", "fixed"])
+def test_complete_two_plus_six_elixir_fragments_must_match_every_digit(tmp_path, fault):
+    from autococ.home_evidence import RESOURCE_ROIS
+    provider = Mock()
+    reader = ScreenshotRecognizer(provider=provider)
+    reader.client_version = "19.32.21"
+    data = dict(gold="3828548", elixir="22855662", dark_elixir="322076", gems="1437")
+    rows = [OCRText(value, .99, RESOURCE_ROIS[k]) for k, value in data.items()]
+    initial = [OCRText("3828547" if fault == "gold" else "3828548", .94, (1100, 22, 1220, 52)),
+               OCRText("23" if fault == "prefix" else "22", .999, (1096, 76, 1126, 98)),
+               OCRText("855663" if fault == "suffix" else "855 662" if fault == "space" else "855662",
+                       .89 if fault == "weak" else .94, (1135 if fault == "gap" else 1121, 74, 1220, 100)),
+               *rows[2:]]
+    crop = [OCRText(r.text, .99, tuple(2 * v for v in r.bbox)) for r in rows]
+    other = crop.copy()
+    other[1] = OCRText("22855663" if fault == "crop" else "22855662", .93, crop[1].bbox)
+    provider.recognize.side_effect = [crop, other]
+    def read(path, box):
+        if fault == "fixed" and box == crop[1].bbox:
+            return [OCRText("22855667", .99, box)]
+        return [r for r in crop if r.bbox == box]
+    provider.recognize_line.side_effect = read
+    reader._native_amount = Mock(side_effect=[(r, dict(native_reads=[1, 2], digit_count=len(r.text)))
+                                               for r in rows[:3]])
+    checked = reader._clipped_home_hud(tmp_path / "hud.png", initial, (2560, 1440))
+    assert bool(checked) == (fault in ("", "space"))
+
+
 @pytest.mark.parametrize("fault", ["", "wrong", "extra", "weak", "box", "absent", "conflict", "low", "changed"])
 def test_two_tight_lines_can_only_verify_a_matching_hud_value(tmp_path, fault):
     provider = Mock()
