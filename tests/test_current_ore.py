@@ -150,6 +150,43 @@ def test_roof_can_wait_for_two_new_clear_frames_within_task_time(monkeypatch, ca
         session.tap.assert_not_called()
 
 
+@pytest.mark.parametrize("case", ["transient", "persistent", "changed", "popup", "account", "other_base"])
+def test_unknown_shop_animation_resets_both_position_proofs(monkeypatch, case):
+    session = Mock(expected_balance={"gems": 8})
+    now = [0]
+    monkeypatch.setattr(ore.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(ore, "_home", lambda f: f.scene == "village")
+    monkeypatch.setattr(ore, "_looks_selected", lambda _: False)
+    monkeypatch.setattr(ore, "inventory", lambda _: session.expected_balance)
+    monkeypatch.setattr("autococ.vision.recognize_village_type",
+                        lambda *a, **k: {"type": "builder" if case == "other_base" else "home"})
+    monkeypatch.setattr(ore, "_proof", lambda f, _: dict(
+        frame=str(f.index), frame_id=f.index, captured=f.index, point=[710, 551]))
+
+    def observe(label):
+        now[0] += 1
+        i = now[0]
+        resources = dict(gold=None, elixir=None, dark_elixir=None, gems=7 if case == "changed" else None)
+        rows = [dict(text="建造", confidence=1, bbox=[1170, 665, 1230, 700])]
+        if case == "popup":
+            rows.append(dict(text="确认购买"))
+        session.last_snapshot = NS(scene="unknown" if i == 2 or case == "persistent" else "village",
+                                   index=i, screenshot_path=str(i), observations=dict(
+                                       frame_id=str(i), resources=resources, ocr=rows,
+                                       account_in_use=True if case == "account" else None))
+        return session.last_snapshot
+
+    session.observe.side_effect = observe
+    if case == "transient":
+        assert [x["frame_id"] for x in ore._open(session, ore._menu, "menu", 180)] == [3, 4]
+        session.tap.assert_called_once_with(session.last_snapshot, (710, 551), reason="menu")
+    else:
+        with pytest.raises(FlowError):
+            ore._open(session, ore._menu, "menu", 180)
+        assert now[0] == (5 if case == "persistent" else 2)
+        session.tap.assert_not_called()
+
+
 @pytest.mark.parametrize("case", ["missing", "persistent", "changed", "wrong_home", "menu"])
 def test_incomplete_gem_read_never_supplies_an_ore_position(monkeypatch, case):
     expected = dict(gold=100, elixir=120, dark_elixir=55, gems=22)
@@ -388,7 +425,7 @@ def test_idle_zoom_requires_both_signatures_and_rejects_duplicates(monkeypatch):
     assert not ore._match(image, "idle_roof")
 
 
-@pytest.mark.parametrize("view", ["midrange", "distant", "cold"])
+@pytest.mark.parametrize("view", list(ore._VIEWS))
 @pytest.mark.parametrize("landmark", ["roof", "chimney"])
 def test_post_battle_zoom_rejects_shifted_duplicate_or_changed_landmark(monkeypatch, view, landmark):
     family, specs = ore._VIEWS[view]
@@ -435,6 +472,14 @@ def test_level_eleven_pinned_return_labels_reject_other_pixel_changes():
     image[597, 559] = 0
     image[596, 557] = 255
     assert ore._level_eleven_labels(image)
+    # The independent cold start and post-reload menus share one extra
+    # edge pixel on Equipment. Changes elsewhere must still fail.
+    image[597, 721] = 255
+    assert ore._level_eleven_labels(image)
+    image[599, 710] ^= 255
+    assert not ore._level_eleven_labels(image)
+    image[599, 710] ^= 255
+    image[597, 721] = 0
     image[599, 710] ^= 255
     assert not ore._level_eleven_labels(image)
 
@@ -448,6 +493,15 @@ def test_anvil_requires_the_fixed_position_even_when_its_neighbour_wins():
         altered = scores.copy()
         altered[y, x] = value
         assert ore._anvil_score(altered) is None
+
+
+def test_only_verified_pet_house_badge_outside_the_menu_is_exempt():
+    badge = dict(text="战宠升级", bbox=[939, 400, 992, 422], confidence=.999)
+    assert not ore._unsafe_label(badge)
+    for text in ["升级", "确认战宠升级", "花费", "购买", "升级战宠"]:
+        assert ore._unsafe_label(dict(badge, text=text))
+    assert ore._unsafe_label(dict(badge, confidence=.96))
+    assert ore._unsafe_label(dict(badge, bbox=[680, 576, 738, 611]))
 
 
 def test_level_eleven_never_uses_the_upgrade_position_based_on_ocr_alone():

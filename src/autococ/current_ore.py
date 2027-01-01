@@ -54,6 +54,28 @@ _VIEWS = {
         "roof": ((720, 181), .85, 12, 2, 0xa799f471fe8e8638f803c007c0782c100100a6d5c6783ce78388cc1871c12c03ac1d80f1),
         "chimney": ((725, 176), .83, 15, 4, 0xffdff11269745f181fd1c69c74ffe7cf385c85d833c364546c8e8e4ce345963c39c9d9),
     }),
+    # The chimney at this scale is a weaker colour match. Require an
+    # exact roof gradient and the independently located chimney as well.
+    "reload": ("far", {
+        "roof": ((721, 179), .824, 17.3, 0, 0xe78d7470fec6873cf803e003c0f82c100180d655c2283e63c388ce1871c11cc9ac0c80f8),
+        "chimney": ((726, 174), .72, 25, 7, 0xc07ffff98265702f980fd1e3cc367e73cf1c58818c59c1264c2cc4865c6164931c19c8c0),
+    }),
+    "intermediate": ("far", {
+        "roof": ((722, 177), .84, 14.2, 0, 0xa789d471fc8e8638f803c003c0702c900100b6ddc6783ce78388cc1871c12c43ac1d80f8),
+        "chimney": ((727, 172), .74, 22.5, 5, 0x7c7f9bf9026f706f980fd1c69c767ee7cf385c858c33c5675c688c864ce345971c19c9c8),
+    }),
+    "far178": ("far", {
+        "roof": ((722, 178), .815, 16.4, 1, 0xef99f461fd8e8638f103c007c0702ca08100a699c67c3ce78708dc1871c32803ac1d80f0),
+        "chimney": ((727, 173), .797, 18.5, 7, 0x40ffdff9126d744f180fd1c69874ffe7cf385c8598bbc32654688e8e4ce3cd963c33c998),
+    }),
+    "near174": ("near", {
+        "roof": ((724, 174), .82, 15.4, 3, 0xaf89d461fc8e4638f803c003c0702ca0810096d9c6783ce38388cc1871c12c03ac1d80f0),
+        "chimney": ((729, 169), .77, 20.6, 6, 0x7f7f89fb0267702f981fd1e29c36fee7cf3c4acbac3345675ca8cd864ce344961c19c9d8),
+    }),
+    "far180": ("far", {
+        "roof": ((720, 180), .855, 12, 1, 0xa78df471fc8e8638f813c403c0f82c100180a6d5c6783ce78388cc1871c12c41ac1d80f9),
+        "chimney": ((725, 175), .818, 16.9, 4, 0x40ffdffb126d704f180fd1c69c76fee7cf385c859839c3265c6c8e864ce345963c19c9c9),
+    }),
 }
 
 
@@ -65,11 +87,17 @@ def _match(image, name, area=(300, 115, 1000, 470)):
         name = family + "_" + landmark
     tile = read_template(_TEMPLATES / f"ore_{name}_19_32_21.png")
     left, top, right, bottom = area
+    if variant:
+        (x, y), minimum, max_mad, distance, signature = variant
+        patch = image[y:y + tile.shape[0], x:x + tile.shape[1]]
+        if (patch.shape != tile.shape or cv2.absdiff(patch, tile).mean() > max_mad
+                or (_gradient_signature(patch) ^ signature).bit_count() > distance):
+            return None
     if name.endswith("_roof"):
         # Discard impossible scales cheaply before the one-second motion veto.
         # Positive matches still have to beat every other peak in the full map.
         roi = image[148:193 + tile.shape[0], 705:746 + tile.shape[1]]
-        if cv2.matchTemplate(roi, tile, cv2.TM_CCOEFF_NORMED).max() < (.82 if variant else .98):
+        if cv2.matchTemplate(roi, tile, cv2.TM_CCOEFF_NORMED).max() < (minimum if variant else .98):
             return None
     scores = cv2.matchTemplate(image[top:bottom, left:right], tile, cv2.TM_CCOEFF_NORMED)
     _, peak, _, (x, y) = cv2.minMaxLoc(scores)
@@ -80,9 +108,7 @@ def _match(image, name, area=(300, 115, 1000, 470)):
     region = image[y:y + tile.shape[0], x:x + tile.shape[1]]
     mad = float(cv2.absdiff(region, tile).mean())
     if variant:
-        position, minimum, max_mad, distance, signature = variant
-        if ((x, y) == position and peak >= minimum and peak - runner >= .30 and mad <= max_mad
-                and (_gradient_signature(region) ^ signature).bit_count() <= distance):
+        if (x, y) == variant[0] and peak >= minimum and peak - runner >= .30:
             return dict(x=x, y=y, peak=peak, runner=runner, mad=mad)
         return None
     limit, deviation = (.995, 5) if name == "equipment" else (.985, 3)
@@ -155,7 +181,8 @@ def _level_eleven_labels(image):
                         "960e8b47af7f2bac5a2c965b7b9dac0d34afdf6c723dad61347c96447b045ef7",
                         "f2ad1f893ca2f7de3456d2f7abb05de64c3d8bf33ac2db9206d99c52284a39b6",
                         "fde8284153ec8999c8da5fbd36f1e83c88c3dad581269466c81eae60650a41fc"}),
-            (689, 731, {"ba6d9284381cef7829eed11e6532730f34aae73cd0c04d71a44895a0c98954a5"})):
+            (689, 731, {"ba6d9284381cef7829eed11e6532730f34aae73cd0c04d71a44895a0c98954a5",
+                        "b1279a071f5a958cc75aaf8771bf8ff9e4361302e84df53de9164f746515cf22"})):
         mask = cv2.inRange(image[585:611, left:right], (195, 195, 195), (255, 255, 255))
         if hashlib.sha256(mask).hexdigest() not in expected:
             return False
@@ -175,6 +202,15 @@ def _anvil_score(scores):
         return pinned
 
 
+def _unsafe_label(row):
+    # A pet house status badge on the map is outside the selected building
+    # menu. Never exempt a button, a partial label or a confirmation dialog.
+    if (row["text"] == "战宠升级" and .98 <= row.get("confidence", 0) <= 1
+            and _inside(row["bbox"], (920, 380, 1010, 442))):
+        return False
+    return any(word in row["text"] for word in ("升级", "购买", "花费", "确认"))
+
+
 def _level_eleven(image, rows):
     # On level 10 this position is an upgrade. The two-button menu must
     # independently prove its title, both labels and the unique anvil icon.
@@ -182,7 +218,7 @@ def _level_eleven(image, rows):
     if (len(titles) != 1 or titles[0] not in ("铁匠铺（11级）", "铁匠铺（11级")
             or not _exact(rows, titles[0], (535, 450, 730, 508), .90)
             or not _exact(rows, "信息", (544, 575, 603, 620), .99)
-            or any(any(word in r["text"] for word in ("升级", "购买", "花费", "确认"))
+            or any(_unsafe_label(r)
                    or (_overlaps(r["bbox"], (400, 510, 910, 625)) and r["text"] not in ("信息", "装备"))
                    for r in rows)):
         return None
@@ -326,9 +362,26 @@ def _home_pair(session, end):
     raise FlowError("读取后主村或库存未核验")
 
 
+def _unreadable_hud(frame):
+    """An animated shop can hide its text. Only permit a new observation."""
+    from .vision import recognize_village_type
+
+    o = frame.observations
+    if (getattr(frame, "scene", None) != "unknown" or not o.get("frame_id")
+            or o.get("buttons") or o.get("repeated_pixels") or o.get("account_in_use") is not None
+            or o.get("resources") != dict(gold=None, elixir=None, dark_elixir=None, gems=None)
+            or not any(r["text"] == "建造" and r["confidence"] >= .95
+                       and _inside(r["bbox"], (1150, 645, 1250, 715)) for r in o.get("ocr", ()))
+            or any(word in r["text"] for r in o["ocr"]
+                   for word in ("确认", "支付", "购买", "其他设备", "账号", "充值"))):
+        return False
+    return recognize_village_type(frame.screenshot_path, client_version="19.32.21")["type"] == "home"
+
+
 def _open(session, detector, label, end):
     previous = None
     missing_gems = 0
+    missed_hud = 0
     # A patrolling hero may hide the roof for several observations. Only the
     # pre-input map wait can use extra frames. Keep time to inspect and exit.
     limit = 42 if detector is _roof else 10
@@ -341,6 +394,11 @@ def _open(session, detector, label, end):
             break
         frame = session.observe(label)
         if not _home(frame):
+            if missed_hud < 4 and _unreadable_hud(frame):
+                previous = None
+                missed_hud += 1
+                session.event("ore_hud_unreadable", attempt=missed_hud)
+                continue
             raise FlowError("铁匠铺识别期间主村或库存变化")
         if any(r["text"] in ("强化英雄", "英雄殿堂") and _inside(r["bbox"], (380, 552, 910, 630))
                for r in frame.observations.get("ocr", ())):
