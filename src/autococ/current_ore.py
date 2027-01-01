@@ -173,16 +173,17 @@ def _blacksmith_title(image, rows):
 
 
 def _level_eleven_labels(image):
-    # The translucent menu varies with the village behind it. The four
-    # verified views retain 108, 107, 98 and 99 white pixels on Information.
+    # The translucent menu varies with the village behind it.
     # Require exact strokes, never just a pixel count or a fuzzy match.
     for left, right, expected in (
             (548, 593, {"3d3c740b7211f50f8ee5f6518381e14a9e93657fb0875952fe794066ea6c5325",
                         "960e8b47af7f2bac5a2c965b7b9dac0d34afdf6c723dad61347c96447b045ef7",
                         "f2ad1f893ca2f7de3456d2f7abb05de64c3d8bf33ac2db9206d99c52284a39b6",
-                        "fde8284153ec8999c8da5fbd36f1e83c88c3dad581269466c81eae60650a41fc"}),
+                        "fde8284153ec8999c8da5fbd36f1e83c88c3dad581269466c81eae60650a41fc",
+                        "80391ed530a002b552dcd4c050c1a84e0060ad078b84242a342b57707094507b"}),
             (689, 731, {"ba6d9284381cef7829eed11e6532730f34aae73cd0c04d71a44895a0c98954a5",
-                        "b1279a071f5a958cc75aaf8771bf8ff9e4361302e84df53de9164f746515cf22"})):
+                        "b1279a071f5a958cc75aaf8771bf8ff9e4361302e84df53de9164f746515cf22",
+                        "6c8b98cad66c35080270323e35168c80f3d3551e1de176bca997ac8eeff71e50"})):
         mask = cv2.inRange(image[585:611, left:right], (195, 195, 195), (255, 255, 255))
         if hashlib.sha256(mask).hexdigest() not in expected:
             return False
@@ -211,11 +212,15 @@ def _unsafe_label(row):
     return any(word in row["text"] for word in ("升级", "购买", "花费", "确认"))
 
 
+def _eleven_title(text):
+    return text.replace("(", "（").replace(")", "）") in ("铁匠铺（11级）", "铁匠铺（11级")
+
+
 def _level_eleven(image, rows):
     # On level 10 this position is an upgrade. The two-button menu must
     # independently prove its title, both labels and the unique anvil icon.
     titles = [r["text"] for r in rows if "铁匠铺" in r["text"]]
-    if (len(titles) != 1 or titles[0] not in ("铁匠铺（11级）", "铁匠铺（11级")
+    if (len(titles) != 1 or not _eleven_title(titles[0])
             or not _exact(rows, titles[0], (535, 450, 730, 508), .90)
             or not _exact(rows, "信息", (544, 575, 603, 620), .99)
             or any(_unsafe_label(r)
@@ -243,7 +248,7 @@ def _menu(image, observations):
     # The old Equipment position is now an upgrade. Require both upgrade labels
     # elsewhere, as well as the unique rightmost Equipment label AND icon.
     rows = observations["ocr"]
-    if any("铁匠铺（11级" in r["text"] for r in rows):
+    if any(_eleven_title(r["text"]) for r in rows):
         return _level_eleven(image, rows)
     if (not _blacksmith_title(image, rows)
             or not _exact(rows, "信息", (400, 570, 472, 622), .99)
@@ -286,8 +291,16 @@ def _moving(a, b, point):
     area = (slice(2 * (y - 29), 2 * (y + 12)), slice(2 * (x - 29), 2 * (x + 29)))
     changed = (cv2.absdiff(a[area], b[area]).max(axis=2) > 45).astype("uint8")
     _, _, stats, _ = cv2.connectedComponentsWithStats(changed)
-    return (cv2.countNonZero(changed) > .04 * changed.size
-            or bool((stats[1:, cv2.CC_STAT_AREA] > .025 * changed.size).any()))
+    if (cv2.countNonZero(changed) > .04 * changed.size
+            or (stats[1:, cv2.CC_STAT_AREA] > .025 * changed.size).any()):
+        return True
+    # A hero may still intercept the tap while its body is below the
+    # roof. A separate strip keeps the original roof veto undiluted.
+    below = (slice(2 * (y + 12), 2 * (y + 28)), slice(2 * (x - 19), 2 * (x + 19)))
+    lower = (cv2.absdiff(a[below], b[below]).max(axis=2) > 45).astype("uint8")
+    _, _, stats, _ = cv2.connectedComponentsWithStats(lower)
+    return (cv2.countNonZero(lower) > .18 * lower.size
+            or bool((stats[1:, cv2.CC_STAT_AREA] > .12 * lower.size).any()))
 
 
 def _clear_approach(session, frame, previous, item, end):

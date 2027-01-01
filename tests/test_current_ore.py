@@ -240,6 +240,15 @@ def test_motion_around_roof_vetoes_even_with_visible_roof():
     assert ore._moving(b, a, [739, 175])
 
 
+def test_moving_unit_below_the_roof_also_vetoes_the_tap():
+    a = np.zeros((1440, 2560, 3), np.uint8)
+    b = a.copy()
+    b[390:408, 1460:1482] = 220
+    assert ore._moving(a, b, [736, 181])
+    assert ore._moving(b, a, [736, 181])
+    assert not ore._moving(b, b, [736, 181])
+
+
 @pytest.mark.parametrize("fault", ["blocked", "new_motion", "stale", "duplicate", "menu", "clear"])
 def test_map_tap_requires_clear_approach_and_final_veto(tmp_path, monkeypatch, fault):
     from autococ import device_reader
@@ -459,6 +468,12 @@ def test_level_eleven_pinned_return_labels_reject_other_pixel_changes():
         for offset, row in enumerate(rows):
             image[y + offset, x:x + width] = ((row >> np.arange(width - 1, -1, -1)) & 1)[:, None] * 255
     assert ore._level_eleven_labels(image)
+    alternate = image.copy()
+    alternate[594, 563] = alternate[597:601, 559] = alternate[602, 559] = 0
+    alternate[597, 700] = 255
+    assert ore._level_eleven_labels(alternate)
+    alternate[597, 701] ^= 255
+    assert not ore._level_eleven_labels(alternate)
     image[603, 559] = 0
     assert ore._level_eleven_labels(image)
     image[603, 560] ^= 255
@@ -493,6 +508,14 @@ def test_anvil_requires_the_fixed_position_even_when_its_neighbour_wins():
         altered = scores.copy()
         altered[y, x] = value
         assert ore._anvil_score(altered) is None
+
+
+@pytest.mark.parametrize("label", ["铁匠铺(11级)", "铁匠铺（11级)", "铁匠铺(11级）", "铁匠铺（11级"])
+def test_eleven_normalizes_only_the_parentheses(label):
+    assert ore._eleven_title(label)
+    assert not ore._eleven_title(label.replace("11", "10"))
+    assert not ore._eleven_title(label + "升级")
+    assert not ore._eleven_title(label.replace("铁匠铺", "英雄殿堂"))
 
 
 def test_only_verified_pet_house_badge_outside_the_menu_is_exempt():
