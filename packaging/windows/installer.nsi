@@ -23,7 +23,7 @@ VIAddVersionKey "LegalCopyright" "AutoCOC contributors"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Function .onInit
-  ${If} ${Not} ${RunningX64}
+  ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "需要 64 位 Windows。"
     Abort
   ${EndIf}
