@@ -6,11 +6,11 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 import json
 import logging
-from pathlib import Path
 from threading import Thread
 import time
 from uuid import uuid4
 
+from .runtime_paths import pending_path, state_dir
 from .config import AppConfig
 from .daily import run_routine, validate_routine_files
 from .desktop import DesktopController, desktop_config, _QueueLogHandler
@@ -126,7 +126,7 @@ def verify_child(stats, folder, expected):
     from .timeline_ledger import inputs
     from .event_line import verified
     if (stats.failures or stats.battles_completed != 1
-            or (Path.home() / ".autococ/single-pending.json").exists()):
+            or pending_path().exists()):
         raise FlowError("赠兵单场未完整核账，禁止继续")
     report = json.loads((folder / f"run-{stats.run_id}.json").read_bytes())
     receipt, = [t for t in report["task_results"] if t["metrics"].get("receipt_kind") == "battle"]
@@ -247,7 +247,7 @@ class DesktopRun:
         self.receipt.update(ended=time.time(), stop=stats.stop_reason,
                             holds=self.allowance.entries if self.allowance else [],
                             pending=not self.job.config.runtime.dry_run and
-                            (Path.home() / ".autococ/single-pending.json").exists())
+                            pending_path().exists())
         if session is not None:
             self.receipt["remaining_searches"] = getattr(session, "searches_left", 0)
             if not self.job.config.runtime.dry_run:
@@ -286,7 +286,7 @@ class DesktopRun:
                 raise FlowError("存在未续办的任务，请先复核记录")
             if self.check["model_requests"] or self.job.recovery:
                 ai = config.hybrid_ai
-                self.allowance = Allowance(Path.home() / ".autococ/task-ui-cost", self.group, ai,
+                self.allowance = Allowance(state_dir() / "task-ui-cost", self.group, ai,
                                            balance(ai.api_key_env))
             if checkpoint and not self.job.resume:
                 checkpoint.write("started")

@@ -30,6 +30,14 @@ def check(first_run):
         with tempfile.TemporaryDirectory(prefix="AutoCOC-") as temp:
             folder = Path(temp)
             os.environ["USERPROFILE"] = temp
+            os.environ["LOCALAPPDATA"] = temp
+            from autococ.runtime_paths import initialize_release, pending_path, release_dir
+            initialize_release()
+            dev = folder / ".autococ" / "single-pending.json"
+            dev.write_text("development", encoding="utf8")
+            initialize_release()
+            if pending_path().exists() or pending_path().parent != release_dir() / "state":
+                raise RuntimeError("Development state leaked into installed desktop")
             os.environ.pop("DEEPSEEK_API_KEY", None)
             config = first_run(folder)
             with config.open("a") as stream:
@@ -43,6 +51,15 @@ def check(first_run):
             job = window.snapshot()
             if not job.config.runtime.dry_run or not job.config.vision.template_dir.is_dir():
                 raise RuntimeError("Invalid defaults")
+            from autococ.preflight import offline
+            window.select("日常方案")
+            live = window.snapshot(live=True).prepare()
+            if offline(live, "desktop")["blockers"] != ["模型凭据环境变量未配置"]:
+                raise RuntimeError("Development marker blocked live preflight")
+            pending_path().touch()
+            if not any("未核清" in msg for msg in offline(live, "desktop")["blockers"]):
+                raise RuntimeError("Release marker failed to block live preflight")
+            pending_path().unlink()
             window.controller.start_job(job)
             window.controller.thread.join(45)
             if window.controller.running:
@@ -65,7 +82,7 @@ def check(first_run):
                 child.join()
             if child.exitcode != 0:
                 raise RuntimeError("Spawned OCR failed")
-            log.write_text(f"OK {pre['revision']} GUI dry-run OCR 123456\n", encoding="utf-8")
+            log.write_text(f"OK {pre['revision']} GUI dry-run isolated-preflight OCR 123456\n", encoding="utf-8")
         return 0
     except Exception:
         log.write_text(traceback.format_exc(), encoding="utf-8")

@@ -3,12 +3,12 @@ from contextlib import contextmanager
 import ctypes
 from hashlib import sha256
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
 import time
 
+from .runtime_paths import state_dir
 from .adb import ADBClient
 from .device import parse_display_targets
 from .errors import FlowError, StopRequested
@@ -46,10 +46,12 @@ def check_maa():
 
 def account_reference():
     """Import only a previously verified local HUD. Never enroll the current foreground."""
-    folder = Path.home() / ".autococ"
+    folder = state_dir()
     target = folder / "task-home.png"
     marker = folder / "task-home.json"
     if not target.exists() and not marker.exists():
+        if getattr(sys, "frozen", False):
+            raise FlowError("正式版缺少已核验的主村参考，请检查正式版数据目录")
         from .account_guard import reference_home
         from .device_reader import _check_home
         data = reference_home().read_bytes()

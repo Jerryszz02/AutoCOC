@@ -8,6 +8,7 @@ import os
 import re
 import time
 
+from .runtime_paths import pending_path
 from .config import BattleConfig, ProfileConfig
 from .device import foreground_package
 from .errors import AutoCOCError, ConfigError, FlowError
@@ -130,7 +131,7 @@ class RoundSession(GameSession):
     @classmethod
     def connect(cls, config, adb, serial, directory, **options):
         from .mumu import verify_instance
-        pending = PendingAction(Path.home() / ".autococ" / "single-pending.json", directory.name)
+        pending = PendingAction(pending_path(), directory.name)
         pending.check()
         if config.routine and uses_model_queue(config.routine):
             needs_ai = any(t.enabled and (

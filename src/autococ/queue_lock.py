@@ -2,24 +2,29 @@
 from contextlib import contextmanager
 from pathlib import Path
 
+from .runtime_paths import pending_path, state_dir
 from .errors import FlowError
 
 
 @contextmanager
 def run_lock():
-    with _lock_file("daily.lock", "已有日常正在运行"):
+    with _lock_file(device_lock_path(), "已有日常正在运行"):
         yield
+
+
+def device_lock_path():
+    # Even older development builds must not drive MuMu at the same time.
+    return Path.home() / ".autococ" / "daily.lock"
 
 
 def plan_lock():
     # Writing next round's immutable plan is independent of the device lease.
-    return _lock_file("plans.lock", "其他窗口正在保存方案")
+    return _lock_file(state_dir() / "plans.lock", "其他窗口正在保存方案")
 
 
 @contextmanager
-def _lock_file(name, message):
-    path = Path.home() / ".autococ" / name
-    path.parent.mkdir(exist_ok=True)
+def _lock_file(path, message):
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as stream:
         stream.seek(0)
         try:
@@ -42,7 +47,7 @@ def live_guard(config):
         return
     with run_lock():
         from .preflight import storage
-        if (Path.home()/".autococ/single-pending.json").exists():
+        if pending_path().exists():
             raise FlowError("Previous action unconfirmed. Review single-pending.json")
         storage(config.runtime.report_dir)
         yield

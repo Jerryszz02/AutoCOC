@@ -10,6 +10,7 @@ import subprocess
 import sys
 from tempfile import TemporaryFile
 
+from .runtime_paths import pending_path
 from .config import ProfileConfig
 from .deepseek_client import RESERVE_CNY
 from .errors import AutoCOCError, FlowError
@@ -73,16 +74,16 @@ def offline(config, profile="daily", *, free_only=False):
     except (OSError, FlowError):
         free = None
         blockers.append("报告目录不可持久写入或空间不足")
-    pending = Path.home()/".autococ"/"single-pending.json"
-    if (pending.parent/"daily.lock").exists():
-        from .queue_lock import run_lock
+    pending = pending_path()
+    from .queue_lock import device_lock_path, run_lock
+    if device_lock_path().exists():
         try:
             with run_lock():
                 pass
         except (OSError, FlowError):
             blockers.append("设备操作锁被占用或不可访问")
     if pending.exists():
-        blockers.append("存在未核清的操作")
+        blockers.append(f"存在未核清的操作，启动模拟器前请核对 {pending}")
     ai = config.hybrid_ai
     paid = [t for t in tasks if not free_only and t.kind in BATTLE_KINDS and t.games_mode != "read_only"]
     needs_battle = any(t.strategy == "edrag_hybrid" for t in paid)
