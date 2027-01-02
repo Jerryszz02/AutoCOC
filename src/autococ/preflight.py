@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryFile
 
 from .config import ProfileConfig
@@ -57,9 +58,14 @@ def offline(config, profile="daily", *, free_only=False):
     if Path.cwd().joinpath("src/autococ").is_dir() and Path.cwd().resolve() != ROOT:
         blockers.append("当前目录与加载的源码不一致")
     try:
-        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, timeout=5,
-                                           stderr=subprocess.DEVNULL, text=True).strip()
-    except (OSError, subprocess.SubprocessError):
+        if getattr(sys, "frozen", False):
+            revision = (ROOT / "REVISION").read_text(encoding="ascii").strip()
+            if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
+                raise ValueError("Invalid build revision")
+        else:
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, timeout=5,
+                                               stderr=subprocess.DEVNULL, text=True).strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
         revision = None
         blockers.append("无法确定源码提交")
     try:
