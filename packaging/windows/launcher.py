@@ -29,7 +29,15 @@ def main():
         from smoke import check
         return check(first_run)
     from autococ.gui import main as gui
-    config = first_run(Path(os.environ["LOCALAPPDATA"]) / "AutoCOC" / "1.0")
+    from autococ.runtime_paths import initialize_release, release_dir
+    from autococ.errors import AutoCOCError
+    try:
+        initialize_release()
+    except (OSError, ValueError, AutoCOCError) as exc:
+        from tkinter import messagebox
+        messagebox.showerror("AutoCOC", f"正式版数据初始化失败，请核对旧版记录后重试。\n{exc}")
+        return 1
+    config = first_run(release_dir())
     os.chdir(config.parent)
     return gui(["--config", str(config)])
 

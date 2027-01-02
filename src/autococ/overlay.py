@@ -16,6 +16,7 @@ import time
 import cv2
 import numpy as np
 
+from .runtime_paths import state_dir
 from .errors import FlowError
 from .home_evidence import home_navigation_verified
 from .images import read_frame, read_template
@@ -121,7 +122,7 @@ def parse(response):
 class Recovery:
     def __init__(self, enabled=False, *, directory=None, transport=request):
         self.enabled = enabled
-        self.directory = directory or Path.home() / ".autococ" / "exception-budget"
+        self.directory = directory or state_dir() / "exception-budget"
         self.transport = transport
         self.records = []
         self.seen = set()

@@ -1,13 +1,13 @@
 ﻿Unicode true
 RequestExecutionLevel user
-Name "AutoCOC 1.0.0"
-OutFile "AutoCOC-1.0.0-windows-x64-setup.exe"
+Name "AutoCOC 1.0.1"
+OutFile "AutoCOC-1.0.1-windows-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\AutoCOC"
 SetCompressor /SOLID lzma
-VIProductVersion "1.0.0.0"
+VIProductVersion "1.0.1.0"
 VIAddVersionKey "ProductName" "AutoCOC"
 VIAddVersionKey "FileDescription" "AutoCOC 安装程序"
-VIAddVersionKey "FileVersion" "1.0.0"
+VIAddVersionKey "FileVersion" "1.0.1"
 VIAddVersionKey "LegalCopyright" "AutoCOC contributors"
 !include "MUI2.nsh"
 !include "x64.nsh"
@@ -36,7 +36,7 @@ Section
   CreateShortcut "$SMPROGRAMS\AutoCOC.lnk" "$INSTDIR\AutoCOC.exe"
   CreateShortcut "$DESKTOP\AutoCOC.lnk" "$INSTDIR\AutoCOC.exe"
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "AutoCOC"
-  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "1.0.0"
+  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "1.0.1"
   WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\AutoCOC.exe"
   WriteRegStr HKCU "${UNKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

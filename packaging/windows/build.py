@@ -12,7 +12,7 @@ from PIL import Image, ImageOps
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = ROOT / "dist"
-NAME = "AutoCOC-1.0.0-windows-x64-setup.exe"
+NAME = "AutoCOC-1.0.1-windows-x64-setup.exe"
 
 
 def licenses(target):
@@ -33,7 +33,7 @@ def licenses(target):
         target / "RapidOCR-PaddleOCR-Apache-2.0.txt")
 
 
-def build(stage, revision):
+def build_app(stage, revision):
     os.chdir(stage)
     subprocess.run(["git", "-C", ROOT, "archive", "--format=zip", "-o", stage / "source.zip",
                     revision, "assets", "src/autococ", "config.example.toml", "packaging/windows",
@@ -57,6 +57,11 @@ def build(stage, revision):
         shutil.copyfile(file, app / file)
     (app / "REVISION").write_text(revision + "\n", encoding="ascii")
     licenses(app / "licenses")
+    return app
+
+
+def build(stage, revision):
+    app = build_app(stage, revision)
     # Delete only files owned by this version. Leave unrelated files and user data alone.
     with Path("remove.nsh").open("w", encoding="utf-8-sig") as remove:
         for entry in sorted(app.rglob("*"), reverse=True):
